@@ -1,0 +1,207 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://foundry-3d.local/contracts/tutor-bust.schema.json",
+  "title": "TutorBustManifest",
+  "description": "Canonical manifest contract for Talking-Head tutor busts enforcing Split-Head ARKit-52 morph and VRAM budgets.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "id",
+    "displayName",
+    "style",
+    "glbUrl",
+    "version",
+    "sha256",
+    "geometry",
+    "rig",
+    "clips",
+    "framing"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "displayName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "style": {
+      "type": "string",
+      "enum": ["stylized", "realistic"]
+    },
+    "glbUrl": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "geometry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "headVertices",
+        "morphTargetCount",
+        "morphVramMiB",
+        "glbSizeMB",
+        "sceneVramBudgetMB",
+        "bodyBustMorphs"
+      ],
+      "properties": {
+        "headVertices": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 7000
+        },
+        "morphTargetCount": {
+          "type": "integer",
+          "const": 52
+        },
+        "morphVramMiB": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 7.5
+        },
+        "glbSizeMB": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 6.0
+        },
+        "sceneVramBudgetMB": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 22.0
+        },
+        "bodyBustMorphs": {
+          "type": "integer",
+          "const": 0
+        },
+        "hasHairCards": {
+          "type": "boolean"
+        },
+        "hasEyeCornea": {
+          "type": "boolean"
+        },
+        "hasTearLine": {
+          "type": "boolean"
+        },
+        "has3dLashes": {
+          "type": "boolean"
+        },
+        "has3dBrows": {
+          "type": "boolean"
+        }
+      }
+    },
+    "rig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["standard", "bones", "hasGazeJoints"],
+      "properties": {
+        "standard": {
+          "type": "string",
+          "const": "humanoid-rig-v1-bust"
+        },
+        "bones": {
+          "type": "array",
+          "minItems": 4,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "springBoneChains": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "hasGazeJoints": {
+          "type": "boolean"
+        }
+      }
+    },
+    "clips": {
+      "type": "array",
+      "description": "Upper-body study animation clip names only (no locomotion or airborne clips).",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "framing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "eyeHeightM",
+        "bustCenterY",
+        "defaultCameraDistM",
+        "cameraFovDeg",
+        "supportsCatExtras"
+      ],
+      "properties": {
+        "eyeHeightM": {
+          "type": "number"
+        },
+        "bustCenterY": {
+          "type": "number"
+        },
+        "crownHeightM": {
+          "type": "number",
+          "description": "Optional top-of-crown (or cat-ear tip) height in meters for tight headroom framing."
+        },
+        "defaultCameraDistM": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "cameraFovDeg": {
+          "type": "number",
+          "minimum": 10,
+          "maximum": 120
+        },
+        "supportsCatExtras": {
+          "type": "boolean"
+        }
+      }
+    },
+    "materials": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "skinShader": {
+          "type": "string",
+          "enum": ["avatar", "realistic-skin", "pbr"]
+        },
+        "eyeShader": {
+          "type": "string",
+          "enum": ["avatar", "realistic-eye", "pbr"]
+        },
+        "hairShader": {
+          "type": "string",
+          "enum": ["avatar-hair", "pbr"]
+        },
+        "defaultHairAlphaMode": {
+          "type": "string",
+          "enum": ["mask", "alphaHash", "opaque"]
+        }
+      }
+    },
+    "privacyZone": {
+      "type": "string",
+      "enum": ["local_only", "public_asset"]
+    }
+  }
+}

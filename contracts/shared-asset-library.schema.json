@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://foundry-3d.local/contracts/shared-asset-library.schema.json",
+  "title": "SharedAssetLibraryCatalog",
+  "description": "Canonical catalog schema for foundry-3d/assets-library/catalog.json tracking shared base rigs, wearables, and tutor busts with SHA-256 digests.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "updatedAt", "assets"],
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "updatedAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO 8601 UTC timestamp of the latest catalog update."
+    },
+    "assets": {
+      "type": "object",
+      "description": "Map of canonical assetId keys to AssetEntry definitions.",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z0-9][a-z0-9-]*$": {
+          "$ref": "#/$defs/AssetEntry"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "AssetEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "category", "version", "license", "description", "files"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]*$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["base", "wearable", "tutor"]
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$",
+          "description": "Semantic version string (e.g. 1.0.0)."
+        },
+        "license": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string"
+        },
+        "r2Prefix": {
+          "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/AssetFileEntry"
+          }
+        },
+        "metadata": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "AssetFileEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "path", "sha256", "sizeBytes"],
+      "properties": {
+        "role": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Semantic file role such as rig_glb, desktop_glb, mobile_glb, cage_bin, delete_json, tint_ktx2, sculpt_bin, manifest_json, or albedo_ktx2."
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*(?:^|/)\\.(?:/|$))(?!.*//)(?!.*/$)[^\\\\\\r\\n]+$",
+          "description": "Relative POSIX path inside assets-library/ with no leading slash and no parent directory traversal."
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["source", "desktop", "mobile", "shared"]
+        },
+        "optional": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    }
+  }
+}

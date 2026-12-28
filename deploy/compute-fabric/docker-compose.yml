@@ -1,0 +1,30 @@
+name: compute-fabric
+
+services:
+  compute-fabric:
+    build:
+      context: ../..
+      dockerfile: deploy/compute-fabric/Dockerfile
+    image: foundry-compute-fabric:latest
+    container_name: compute-fabric
+    restart: unless-stopped
+    init: true
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8790}:8790"
+    # Mount an optional user-supplied lam-int8.onnx model into /models.
+    # When absent, ComputeFabric uses its built-in pure-NumPy DeterministicAudioA2F fallback.
+    environment:
+      COMPUTE_ENDPOINT: ${COMPUTE_ENDPOINT:-vps_self_hosted}
+      COMPUTE_PRIVACY_ZONE: ${COMPUTE_PRIVACY_ZONE:-vps_self_hosted}
+      COMPUTE_FABRIC_HOST: 0.0.0.0
+      COMPUTE_FABRIC_PORT: "8790"
+      LAM_MODEL_PATH: ${LAM_MODEL_PATH:-/models/lam-int8.onnx}
+      LAM_THREADS: "${LAM_THREADS:-4}"
+      COMPUTE_ONNX_PROVIDERS: CPUExecutionProvider
+      COMPUTE_FABRIC_CACHE_DIR: /var/cache/compute-fabric
+    volumes:
+      - ${LAM_MODELS_DIR:-./models}:/models:ro
+      - compute-fabric-cache:/var/cache/compute-fabric
+
+volumes:
+  compute-fabric-cache:

@@ -1,0 +1,791 @@
+"""AvatarClipNPZ wire checks and Blender integration for the motion rig."""
+
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+from avatar_motion_rig import clip_npz
+from avatar_motion_rig.clip_npz import (
+    CORE_BONES,
+    HUMANOID_BONES,
+    AvatarClip,
+    load_clip_npz,
+    retarget_clip_height,
+    save_clip_npz,
+    validate_clip,
+)
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+@pytest.fixture
+def clip():
+    return AvatarClip(
+        clip_name="wave",
+        fps=30.0,
+        loop=True,
+        source_hips_height_m=1.0,
+        bone_names=("root", "hips", "leftHand", "jaw"),
+        rot_xyzw=np.tile(np.array([0, 0, 0, 1], np.float32), (5, 4, 1)),
+        hips_pos=np.array([[0, v, 0] for v in (1.0, 0.95, 1.1, 1.05, 1.0)], np.float32),
+    )
+
+
+def test_canonical_vrm_core_names_and_rejects_legacy_mixamo(clip):
+    schema = json.loads((ROOT / "contracts" / "humanoid-rig-v1.schema.json").read_text())
+    names = schema["x-canonical-bones"]
+    assert CORE_BONES == (names["root"], *names["core54"])
+    assert HUMANOID_BONES == (*CORE_BONES, *names["optionalHumanoid"])
+    assert not hasattr(clip_npz, "MIXAMO_TO_VRM_CORE")
+    validate_clip(clip)
+    for bad_name in (
+        "mixamorig:Hips",
+        "mixamorig:Spine1",
+        "mixamorig:Spine2",
+        "mixamorig:RightForeArm",
+        "mixamorig:LeftUpLeg",
+        "mixamorig:LeftHandThumb1",
+        "mixamorig:RightHandPinky2",
+        "mixamorig:RightToeBase",
+        "unknownCustomBone",
+    ):
+        with pytest.raises(ValueError, match="canonical humanoid bones"):
+            validate_clip(replace(clip, bone_names=(*clip.bone_names[:3], bad_name)))
+
+
+@pytest.mark.parametrize("optional", [True, False])
+def test_npz_round_trip(clip, tmp_path, optional):
+    if optional:
+        clip.root_yaw = np.linspace(0.0, 1.5, 5, dtype=np.float32)
+        clip.root_pos = np.arange(15, dtype=np.float32).reshape(5, 3)
+        clip.foot_contacts = np.array(
+            [[True, False], [False, True], [False, True], [True, True], [True, False]]
+        )
+        clip.face_arkit52 = np.linspace(0.0, 1.0, 260, dtype=np.float32).reshape(5, 52)
+        clip.meta = {"author_tool": "tests", "in_place": True, "notes": ["v1", 1]}
+    path = tmp_path / "clips" / "wave.npz"
+    save_clip_npz(path, clip)
+    with np.load(path, allow_pickle=False) as data:
+        keys = {
+            "schema_version",
+            "skeleton",
+            "clip_name",
+            "fps",
+            "loop",
+            "source_hips_height_m",
+            "bone_names",
+            "rot_xyzw",
+            "hips_pos",
+        }
+        if optional:
+            keys.update(("root_pos", "root_yaw", "foot_contacts", "face_arkit52", "meta_json"))
+        assert set(data.files) == keys
+        assert data["schema_version"].item() == "avatar-clip-npz-v1"
+        assert data["skeleton"].item() == "humanoid-rig-v1"
+        for key in data.files:
+            if key in {"schema_version", "skeleton", "clip_name", "bone_names", "meta_json"}:
+                assert data[key].dtype.kind == "U"
+            elif key in {"loop", "foot_contacts"}:
+                assert data[key].dtype == np.bool_
+            else:
+                assert data[key].dtype == np.float32
+            if key in {
+                "schema_version",
+                "skeleton",
+                "clip_name",
+                "fps",
+                "loop",
+                "source_hips_height_m",
+                "meta_json",
+            }:
+                assert data[key].shape == ()
+    restored = load_clip_npz(path)
+    for key, val in vars(clip).items():
+        if isinstance(val, np.ndarray):
+            np.testing.assert_array_equal(getattr(restored, key), val)
+        else:
+            assert getattr(restored, key) == val
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "leftUpperArmTwist",
+        "rightLowerLegTwist",
+        "Hair_01",
+        "spring_tail",
+        "Socket_Chest",
+        "mixamorig:Hips",
+        "CTRL_Root",
+        "MCH_Hand_L",
+        "root",
+    ],
+)
+def test_reject_non_humanoid_or_duplicate_tracks(clip, name):
+    clip.bone_names = (*clip.bone_names[:3], name)
+    with pytest.raises(ValueError, match="canonical|unique"):
+        validate_clip(clip)
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("schema_version", "v2"),
+        ("skeleton", "other"),
+        ("clip_name", ""),
+        ("fps", 0),
+        ("fps", float("inf")),
+        ("loop", 1),
+        ("source_hips_height_m", -0.1),
+        ("rot_xyzw", np.empty((0, 4, 4))),
+        ("rot_xyzw", np.zeros((5, 4, 4))),
+        ("hips_pos", np.zeros((4, 3))),
+        ("hips_pos", np.full((5, 3), np.nan)),
+        ("root_yaw", np.zeros((5, 1))),
+        ("root_pos", np.full((5, 3), np.inf)),
+        ("face_arkit52", np.zeros((5, 51))),
+        ("foot_contacts", np.zeros((5, 2))),
+        ("foot_contacts", np.zeros((5, 1), dtype=bool)),
+        ("meta", {"bad": float("nan")}),
+    ],
+)
+def test_reject_bad_fields(clip, field, value):
+    with pytest.raises((TypeError, ValueError), match=field):
+        validate_clip(replace(clip, **{field: value}))
+
+
+@pytest.mark.parametrize(
+    "key, value",
+    [
+        ("schema_version", np.str_("v2")),
+        ("skeleton", np.str_("arbitrary")),
+        ("fps", np.float64(30)),
+        ("loop", np.array([True])),
+        ("bone_names", np.array(["hips"], object)),
+        ("rot_xyzw", np.zeros((5, 4, 4), np.float64)),
+        ("hips_pos", None),
+        ("meta_json", np.str_("[]")),
+        ("meta_json", np.str_("oops")),
+        ("extra", np.bool_(True)),
+    ],
+)
+def test_reject_malformed_archives(tmp_path, clip, key, value):
+    path = tmp_path / "invalid.npz"
+    save_clip_npz(path, clip)
+    with np.load(path, allow_pickle=False) as data:
+        fields = dict(data)
+    if value is None:
+        del fields[key]
+    else:
+        fields[key] = value
+    np.savez(path, **fields)
+    with pytest.raises(ValueError):
+        load_clip_npz(path)
+
+
+def test_quaternion_sign_continuity(clip):
+    clip.rot_xyzw[2:, 1] *= -1
+    with pytest.raises(ValueError, match="sign-continuous"):
+        validate_clip(clip)
+    # A continuous 360 degree turn can have antipodal endpoints.
+    half = np.linspace(0, np.pi, 5)
+    clip.rot_xyzw[:, 1, 1] = np.sin(half)
+    clip.rot_xyzw[:, 1, 3] = np.cos(half)
+    validate_clip(clip)
+
+
+@pytest.mark.parametrize(
+    "angle, meters, ok",
+    [
+        (0.5, 0.002, True),
+        (0.501, 0, False),
+        (0, 0.00201, False),
+        (0.45, 0.0019, True),
+    ],
+)
+def test_loop_closure(clip, angle, meters, ok):
+    half = np.radians(angle) / 2
+    clip.rot_xyzw[-1, 2] = [np.sin(half), 0, 0, np.cos(half)]
+    clip.hips_pos[-1, 0] = meters
+    if ok:
+        validate_clip(clip)
+    else:
+        with pytest.raises(ValueError, match="loop closure"):
+            validate_clip(clip)
+        validate_clip(replace(clip, loop=False))
+
+
+@pytest.mark.parametrize("axis", [0, 2])
+def test_in_place_drift(clip, axis):
+    clip.hips_pos[2, axis] = 0.0000099
+    validate_clip(clip, in_place=True)
+    clip.hips_pos[2, axis] = -0.00001
+    validate_clip(clip)
+    with pytest.raises(ValueError, match="in-place"):
+        validate_clip(clip, in_place=True)
+    for name in ("walk", "run", "jump", "fall", "land", "hover"):
+        with pytest.raises(ValueError, match="in-place"):
+            validate_clip(replace(clip, clip_name=name))
+
+
+def test_retarget_only_hips(clip):
+    clip.hips_pos[2] = [0.5, 1.1, -0.2]
+    clip.root_pos = np.ones((5, 3), dtype=np.float32)
+    target = retarget_clip_height(clip, 1.25)
+    assert target.source_hips_height_m == 1.25 and clip.source_hips_height_m == 1
+    assert not np.shares_memory(clip.hips_pos, target.hips_pos)
+    np.testing.assert_allclose(target.hips_pos, clip.hips_pos * 1.25)
+    np.testing.assert_array_equal(target.rot_xyzw, clip.rot_xyzw)
+    np.testing.assert_array_equal(target.root_pos, clip.root_pos)
+    np.testing.assert_allclose(retarget_clip_height(target, 1).hips_pos, clip.hips_pos)
+    for bad in (0, -1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="target_hips_height_m"):
+            retarget_clip_height(clip, bad)
+
+
+def test_qa_reports_open_loop_and_excess_joint_angle(clip, tmp_path):
+    from avatar_motion_rig.anim_rig_qa import qa_clip, write_qa_report
+
+    clip.rot_xyzw[2, 2, :] = [1, 0, 0, 0]
+    clip.hips_pos[-1, 0] = 0.025
+    report = qa_clip(clip)
+    assert not report["ok"]
+    assert report["checks"] == {"loop_closure": False, "joint_limits": False}
+    assert report["metrics"]["joints"]["violations"]["leftHand"]["first_sample"] == 2
+    path = write_qa_report(tmp_path / "qa" / "failure.json", report)
+    assert json.loads(path.read_text()) == report
+    with pytest.raises(TypeError, match="loop"):
+        qa_clip(replace(clip, loop="false"))
+
+
+def test_qa_tracks_slide_and_foot_clearance():
+    from avatar_motion_rig.anim_rig_qa import check_foot_motion
+
+    points = np.zeros((6, 2, 3))
+    points[:, 0, 1] = 0.15
+    points[:4, :, 0] = np.arange(4)[:, None] * 0.007
+    points[1, 0, 2] = 0.12  # Heel rises. The toe stays planted.
+    points[2, 1, 2] = -0.013
+    points[3, :, 2] = 0.019
+    points[4, :, 2] = 0.14  # Swing phase.
+    points[5, :, 0] = 0.3
+    result = check_foot_motion(points, np.array([True, True, True, True, False, True]))
+    assert result["max_step_m"] == pytest.approx(0.007)
+    assert result["max_skate_m"] == pytest.approx(0.021)
+    assert result["max_penetration_m"] == pytest.approx(0.013)
+    assert result["max_contact_gap_m"] == pytest.approx(0.019)
+
+
+@pytest.mark.parametrize("yaw", [0, np.pi / 2])
+def test_qa_follows_a_plant_across_the_loop_seam(yaw):
+    from avatar_motion_rig.anim_rig_qa import check_foot_motion
+
+    points = np.zeros((5, 1, 3))
+    points[1, 0, 0] = 0.009
+    points[2, 0] = [0.5, 0, 0.12]
+    points[4, 0, 0] = 1.0
+    points[3, 0, :2] = points[4, 0, :2] - 0.009 * np.array([np.cos(yaw), np.sin(yaw)])
+    assert check_foot_motion(points)["max_skate_m"] == pytest.approx(0.009)
+    loop = check_foot_motion(points, loop=True, cycle_yaw_rad=yaw)
+    assert loop["max_step_m"] == pytest.approx(0.009)
+    assert loop["max_skate_m"] == pytest.approx(0.018)
+
+
+def _blender(case, tmp_path, *args, glb=None):
+    import os
+    import shutil
+    import subprocess
+
+    blender = (
+        os.environ.get("BLENDER")
+        or shutil.which("blender")
+        or "/Applications/Blender.app/Contents/MacOS/Blender"
+    )
+    if not shutil.which(blender):
+        pytest.skip("Blender 5.3.1 is required")
+    if glb is None:
+        env_glb = (os.environ.get("FOUNDRY_TEST_RIG_GLB") or "").strip()
+        candidate = Path(env_glb).expanduser() if env_glb else None
+        if candidate is None or not candidate.is_file():
+            pytest.skip("Set FOUNDRY_TEST_RIG_GLB to a local VRM-Core rig GLB to test Blender playback")
+        glb = candidate
+    script = Path(__file__).with_name("_blender_motion.py")
+    result = subprocess.run(
+        [
+            blender,
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+            str(script),
+            "--",
+            case,
+            str(glb),
+            str(tmp_path),
+            *map(str, args),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    log = result.stdout + result.stderr
+    assert result.returncode == 0, log
+    assert "MOTION_RIG_OK" in result.stdout and "Dependency cycle detected" not in log, log
+
+
+def test_blender_wave_bake_and_playback(tmp_path):
+    wave = tmp_path / "test_wave_clip.npz"
+    _blender("wave", tmp_path, wave)
+    restored = load_clip_npz(wave)
+    assert restored.bone_names == CORE_BONES
+    assert restored.loop and restored.rot_xyzw.shape == (33, 55, 4)
+    assert restored.foot_contacts.all()
+    report = json.loads((tmp_path / "wave.json").read_text())
+    assert report["ok"] and report["metrics"]["collision_frames"] == 33
+    assert all(
+        report["checks"][name]
+        for name in (
+            "self_collision",
+            "foot_skate",
+            "ground_clearance",
+            "knee_direction",
+            "loop_closure",
+            "joint_limits",
+        )
+    )
+
+
+def test_blender_rootless_canonical_rig_and_rejects_mixamo(tmp_path):
+    _blender("rootless", tmp_path)
+
+
+def test_blender_sparse_action_on_existing_nla(tmp_path):
+    _blender("sparse", tmp_path)
+
+
+def test_blender_bvh_collisions_and_coat_gap(tmp_path):
+    _blender("collisions", tmp_path)
+
+
+def _gait(full):
+    """Analytic Y-up gait with a planted heel, a swing phase and a moving root."""
+    from avatar_motion_rig.soma_to_control_rig import SOMA30, SOMA77
+
+    names = SOMA77 if full else SOMA30
+    period, stride, support = (20, 1.4, 0.35) if full else (30, 0.86, 0.55)
+    count = period * 2 + 1
+    points = np.zeros((count, len(names), 3), np.float32)
+    flags = np.zeros((count, 4), bool)
+    for k in range(count):
+        phase = k / period
+        z = stride * phase
+        y = 0.94 - (0.03 if full else 0.014) * np.cos(4 * np.pi * phase)
+        row = {
+            "Hips": [0, y, z],
+            "Spine1": [0, y + 0.065, z],
+            "Spine2": [0, y + 0.16, z],
+            "Chest": [0, y + 0.24, z],
+            "Neck1": [0, y + 0.47, z + 0.02],
+            "Head": [0, y + 0.6, z + 0.03],
+        }
+        for i, side in enumerate(("Left", "Right")):
+            sign = 1 - 2 * i
+            t = (phase + 0.5 * i) % 1
+            swing = max(0, (t - support) / (1 - support))
+            flags[k, i * 2 : i * 2 + 2] = t < support
+            ankle_z = z + stride * (0.5 * support - t + swing * swing * (3 - 2 * swing))
+            ankle_y = 0.08 + (0.22 if full else 0.12) * np.sin(np.pi * swing) ** 2
+            hip = np.array((0.103 * sign, y - 0.065, z))
+            ankle = np.array((0.103 * sign, ankle_y, ankle_z))
+            delta = ankle - hip
+            forward = np.array([0.0, delta[2], -delta[1]]) / np.linalg.norm(delta)
+            bend = np.sqrt(max(0, 0.425**2 - (delta @ delta) / 4))
+            row[side + "Leg"] = hip
+            row[side + "Shin"] = (hip + ankle) / 2 + forward * bend
+            row[side + "Foot"] = ankle
+            row[side + "ToeBase"] = ankle + [0, -0.05, 0.135]
+            swing_z = -0.095 * np.cos(t * 2 * np.pi)
+            shoulder = np.array([0.185 * sign, y + 0.425, z])
+            elbow = shoulder + [sign * 0.11, -0.22, swing_z]
+            hand = elbow + [sign * 0.04, -0.22, swing_z + 0.1]
+            row[side + "Arm"], row[side + "ForeArm"], row[side + "Hand"] = shoulder, elbow, hand
+            if full:
+                row[side + "Shoulder"] = shoulder - [0.135 * sign, 0, 0.18 * swing_z]
+                row[side + "HandMiddle1"] = hand + 0.32 * (hand - elbow) + [0, 0, 0.006]
+                for digit, bend_deg in (("Index", 10), ("Middle", 32), ("Ring", 50), ("Pinky", 65)):
+                    angle = np.radians(bend_deg)
+                    base = side + "Hand" + digit
+                    row[base + "2"] = hand + [0, -0.05, 0]
+                    row[base + "3"] = hand + [0, -0.08, 0]
+                    row[base + "4"] = row[base + "3"] + [0, -0.03 * np.cos(angle), 0.03 * np.sin(angle)]
+        for name, pos in row.items():
+            points[k, names.index(name)] = pos
+    return points, flags
+
+
+@pytest.mark.parametrize("marker", ["HandMiddle1", "HandMiddleEnd"])
+def test_soma_arm_directions_use_valid_markers_and_handle_dropouts(marker):
+    from avatar_motion_rig.soma_to_control_rig import _arm_directions
+
+    joints = {
+        "LeftShoulder": np.array([0.05, 0, 1.4]),
+        "LeftArm": np.array([0.18, 0, 1.4]),
+        "LeftForeArm": np.array([0.18, 0, 1.1]),
+        "LeftHand": np.array([0.18, -0.25, 1.1]),
+        "Left" + marker: np.array([0.18, -0.33, 1.09]),
+    }
+    upper, lower, clavicle, wrist = _arm_directions(joints, "Left")
+    np.testing.assert_allclose([upper, lower], [[0, 0, -1], [0, -1, 0]])
+    np.testing.assert_allclose([clavicle, wrist], [[0.13, 0, 0], [0, -0.08, -0.01]])
+    joints["LeftShoulder"] = np.zeros(3)
+    joints["Left" + marker] = joints["LeftHand"]
+    assert _arm_directions(joints, "Left")[2:] == (None, None)
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_soma_standalone_batched_and_manifest_names(full, tmp_path):
+    from avatar_motion_rig.soma_to_control_rig import SOMA30, SOMA77, load_soma_clip
+
+    points, flags = _gait(full)
+    path = tmp_path / "source.npz"
+    names = SOMA77 if full else SOMA30
+    assert len(names) == (77 if full else 30)
+    assert names.index("RightShin") == (73 if full else 27)
+    flags[0] = [False, True, False, False]
+    np.savez(path, posed_joints=points, foot_contacts=flags)
+    soma = load_soma_clip(path)
+    assert soma.names == names and soma.fps == 30
+    assert soma.foot_contacts[0].tolist() == [True, False]
+    np.savez(path, pos=np.stack([points, points + 1]), foot_contacts=np.stack([flags, flags]))
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({f"bone_names_{len(names)}": names, "fps": 60}))
+    soma = load_soma_clip(path, manifest, sample=1)
+    np.testing.assert_allclose(soma.joints_yup, points + 1)
+    assert soma.fps == 60
+    np.savez(path, pos=points[:, ::-1], names=names[::-1], fps=24)
+    assert load_soma_clip(path).names == names[::-1]
+    with pytest.raises(ValueError, match="sample"):
+        load_soma_clip(path, sample=2)
+
+
+@pytest.mark.parametrize(
+    "case", ["empty", "names", "contacts", "unknown", "nonfinite", "fps", "pickle", "axes", "nan_axes"]
+)
+def test_reject_invalid_soma(case, tmp_path):
+    from avatar_motion_rig.soma_to_control_rig import SOMA30, load_soma_clip
+
+    points, flags = _gait(False)
+    fields = {"posed_joints": points, "foot_contacts": flags}
+    if case == "empty":
+        fields.pop("posed_joints")
+    elif case == "names":
+        fields["bone_names"] = ["missing"] * 30
+    elif case == "contacts":
+        fields["foot_contacts"] = flags[:, :3]
+    elif case == "unknown":
+        fields["posed_joints"] = points[:, :29]
+    elif case == "nonfinite":
+        points[0, 1, 2] = np.nan
+    elif case == "fps":
+        fields["fps"] = 0
+    elif case == "pickle":
+        fields["names"] = np.array(SOMA30, object)
+    elif case == "axes":
+        fields["global_rot_mats"] = np.zeros((*points.shape[:2], 3))
+    elif case == "nan_axes":
+        fields["global_rot_mats"] = np.full((*points.shape[:2], 3, 3), np.nan)
+    path = tmp_path / "bad.npz"
+    np.savez(path, **fields)
+    with pytest.raises(ValueError):
+        load_soma_clip(path)
+
+
+@pytest.mark.parametrize("full", [False, True], ids=["walk-SOMA30", "run-SOMA77"])
+@pytest.mark.parametrize("points_only", [False, True], ids=["contacts", "positions-only"])
+def test_blender_soma_retarget_and_replay(full, points_only, tmp_path):
+    name = "run" if full else "walk"
+    points, flags = _gait(full)
+    fields = {"pos": points} if points_only else {"posed_joints": points, "foot_contacts": flags}
+    if not full and not points_only:
+        # A level gaze with a forward-sloping neck needs an independent head basis.
+        fields["global_rot_mats"] = np.tile(np.eye(3, dtype=np.float32), (*points.shape[:2], 1, 1))
+    np.savez(tmp_path / "source.npz", **fields)
+    _blender("soma", tmp_path, name)
+    clip = load_clip_npz(tmp_path / f"{name}.npz")
+    validate_clip(clip, in_place=True)
+    assert clip.loop and clip.meta["soma_joints"] == points.shape[1]
+    assert clip.meta["extracted_cycle"] and clip.fps == 24
+    assert clip.meta["contact_source"] == ("inferred" if points_only else "soma")
+    assert clip.meta["arm_mode"] == "fk" and clip.meta["root_motion"]
+    distance = np.linalg.norm(clip.root_pos[-1] - clip.root_pos[0])
+    assert clip.meta["stride_speed_mps"] == pytest.approx(distance * clip.fps / (len(clip.hips_pos) - 1))
+    meta = json.loads((tmp_path / "meta.json").read_text())
+    assert meta["clip"] == name and meta["frames"] == len(clip.hips_pos)
+    assert np.max(np.abs(clip.hips_pos[:, [0, 2]])) == 0
+    assert np.ptp(clip.hips_pos[:, 1]) > 0.01
+    assert clip.root_pos[-1, 2] > 0.5
+    assert np.all(clip.foot_contacts.any(axis=0) & ~clip.foot_contacts.all(axis=0))
+    assert np.ptp(clip.rot_xyzw[:, clip.bone_names.index("rightUpperLeg"), 0]) > 0.15
+    if full:
+        index = clip.bone_names.index("leftIndexIntermediate")
+        ring = clip.bone_names.index("leftRingIntermediate")
+        assert abs(clip.rot_xyzw[0, ring, 3]) < abs(clip.rot_xyzw[0, index, 3])
+
+
+@pytest.mark.parametrize("preset", ["scholar", "explorer", "human", "mpfb"])
+@pytest.mark.parametrize("mode", ["walk", "run"])
+def test_locomotion_presets_are_independent_and_configurable(preset, mode):
+    from avatar_motion_rig import LocomotionProfile, get_locomotion_profile
+
+    p = get_locomotion_profile(preset, mode)
+    assert isinstance(p, LocomotionProfile)
+    assert (p.preset, p.mode) == (preset, mode)
+    if mode == "walk":
+        assert (1.4 if preset == "mpfb" else 1.8) <= p.speed_mps <= 1.9
+        assert 0.18 <= 2 * p.support_fraction - 1 <= 0.24
+    else:
+        assert 4.8 <= p.speed_mps <= 5.2
+        assert 0.25 <= 1 - 2 * p.support_fraction <= 0.35
+    other = get_locomotion_profile(preset, mode, speed_mps=1.48)
+    assert other == replace(p, speed_mps=1.48)
+    assert get_locomotion_profile(preset, mode) == p
+
+
+def test_locomotion_invalid_inputs_fail_before_attaching():
+    from avatar_motion_rig import bake_locomotion_cycle, get_locomotion_profile
+    from avatar_motion_rig.soma_to_control_rig import retarget_soma_to_control_rig
+
+    with pytest.raises(ValueError, match="preset"):
+        get_locomotion_profile("typo", "walk")
+    with pytest.raises(ValueError, match="mode"):
+        bake_locomotion_cycle(None, "swim")
+    with pytest.raises(ValueError, match="mode"):
+        bake_locomotion_cycle(None, "run", get_locomotion_profile("human", "walk"))
+    with pytest.raises(ValueError, match="positive"):
+        bake_locomotion_cycle(None, fps=0)
+    with pytest.raises(ValueError, match="finite"):
+        bake_locomotion_cycle(None, profile=get_locomotion_profile("mpfb", heel_deg=np.nan))
+    with pytest.raises(ValueError, match="support_fraction"):
+        bake_locomotion_cycle(None, profile=get_locomotion_profile("mpfb", support_fraction=0.4))
+    with pytest.raises(ValueError, match="arm_mode"):
+        retarget_soma_to_control_rig(None, "absent", "absent", arm_mode="bad")
+
+
+@pytest.mark.parametrize("loop", [True, False])
+def test_knee_anticipation_limits_both_legs_without_flattening_bends(loop):
+    from avatar_motion_rig.locomotion import _anticipate_extension
+
+    flex = np.full((9, 2), 10.0)
+    flex[1, 0] = flex[-2, 1] = 45
+    original = flex.copy()
+    result = _anticipate_extension(flex, 10, loop)
+    np.testing.assert_array_equal(flex, original)
+    assert np.max(np.abs(np.diff(result, axis=0))) <= 10
+    assert np.all(result >= flex)
+    expected = [35, 45, 35, 25, 15, 10, 15, 25, 35] if loop else [35, 45, 35, 25, 15, 10, 10, 10, 10]
+    np.testing.assert_array_equal(result, np.column_stack((expected, expected[::-1])))
+
+
+def _rotations(degrees):
+    half = np.radians(np.asarray(degrees)) / 2
+    zeros = np.zeros_like(half)
+    return np.stack((np.sin(half), zeros, zeros, np.cos(half)), axis=-1)
+
+
+def _qa_stride(mode="walk", fps=30.0):
+    bones = (
+        "chest",
+        "neck",
+        *(
+            side + part
+            for side in ("left", "right")
+            for part in ("Shoulder", "UpperArm", "LowerArm", "Hand", "LowerLeg")
+        ),
+    )
+    phase = np.arange(11)
+    contacts = np.column_stack((phase % 10, (phase + 5) % 10)) < (6 if mode == "walk" else 4)
+    degrees = np.broadcast_to(10 + 3 * np.sin(np.pi * phase[:, None] / 5), (11, len(bones))).copy()
+    degrees[:, -1] = 20.0
+    return AvatarClip(
+        mode,
+        fps,
+        True,
+        1.0,
+        bones,
+        _rotations(degrees),
+        np.tile([0.0, 1.0, 0.0], (11, 1)),
+        foot_contacts=contacts,
+    )
+
+
+@pytest.mark.parametrize("mode,limit", [("walk", 12.0), ("run", 18.0)])
+@pytest.mark.parametrize("fps", [24, 30, 60, 120])
+def test_knee_velocity_limit_in_real_time(mode, limit, fps):
+    from avatar_motion_rig.anim_rig_qa import qa_clip
+
+    stride = _qa_stride(mode, fps)
+    limit *= 30 / fps
+    for delta, ok in [(limit, True), (limit + 0.01, False)]:
+        stride.rot_xyzw[1, -1] = _rotations(20 + delta)
+        report = qa_clip(stride)
+        assert report["ok"] == ok
+        assert report["checks"]["max_knee_vel_deg_per_frame"] == ok
+        assert report["metrics"]["max_knee_vel_deg_per_frame"] == pytest.approx(delta)
+        assert report["metrics"]["knee_vel_limit_deg_per_frame"] == limit
+
+
+def test_qa_rejects_hyperextension_and_counts_unique_contact_samples():
+    from avatar_motion_rig.anim_rig_qa import qa_clip
+
+    stride = _qa_stride()
+    report = qa_clip(stride)
+    assert report["ok"]
+    m = report["metrics"]
+    assert (m["double_support_frames"], m["single_support_frames"], m["flight_frames"]) == (2, 8, 0)
+    stride.rot_xyzw[:, -1] = _rotations(4)
+    assert qa_clip(stride)["ok"]
+    stride.rot_xyzw[2, -1] = _rotations(3.99)
+    assert not qa_clip(stride)["checks"]["min_knee_flex_deg"]
+    for contacts in (None, ~stride.foot_contacts, np.ones((11, 2), dtype=bool)):
+        assert not qa_clip(replace(stride, foot_contacts=contacts))["checks"]["walk_gait_phases"]
+    mismatched = stride.foot_contacts.copy()
+    mismatched[-1] = False
+    assert not qa_clip(replace(stride, foot_contacts=mismatched))["checks"]["walk_gait_phases"]
+    stride.foot_contacts[1] = False
+    assert not qa_clip(stride)["checks"]["walk_gait_phases"]
+    run = _qa_stride("run")
+    assert qa_clip(run)["metrics"]["flight_frames"] == 2
+    run.foot_contacts[:, 1] = ~run.foot_contacts[:, 0]
+    assert not qa_clip(run)["checks"]["run_gait_phases"]
+
+
+def test_qa_distinguishes_rotation_range_from_angle_to_bind_and_rejects_flips():
+    from avatar_motion_rig.anim_rig_qa import qa_clip
+
+    stride = _qa_stride()
+    for name in stride.bone_names:
+        if name.endswith("LowerLeg"):
+            continue
+        q = stride.rot_xyzw.copy()
+        q[:, stride.bone_names.index(name)] = _rotations(11.0)
+        result = qa_clip(replace(stride, rot_xyzw=q))
+        assert not result["checks"]["fk_chain_activity"]
+        assert result["metrics"]["fk_chain_activity"][name] < 1e-5
+    elbow = stride.bone_names.index("rightLowerArm")
+    for delta, ok in [(89.99, True), (90.0, False), (117.0, False)]:
+        stride.rot_xyzw[:, elbow] = _rotations(-delta / 2)
+        stride.rot_xyzw[5, elbow] = _rotations(delta / 2)
+        result = qa_clip(stride)
+        assert result["checks"]["fk_chain_activity"] == ok
+        assert result["metrics"]["fk_chain_activity"]["rightLowerArm"] == pytest.approx(delta)
+        assert result["metrics"]["elbow_flips"] == (0 if ok else 2)
+
+
+def test_blender_fk_controls_reach_and_cyclic_tangents(tmp_path):
+    _blender("fk_controls", tmp_path)
+
+
+def test_blender_soma_explicit_hand_ik(tmp_path):
+    points, flags = _gait(False)
+    np.savez(tmp_path / "source.npz", pos=points, foot_contacts=flags)
+    _blender("soma_ik", tmp_path)
+
+
+def test_blender_mpfb_speed_override_in_memory_and_offset_start(tmp_path):
+    _blender("override", tmp_path)
+
+
+@pytest.mark.parametrize(
+    "preset, fps",
+    [
+        ("scholar", 30),
+        ("explorer", 30),
+        ("mpfb", 30),
+        ("human", 30),
+        ("mpfb", 60),
+        ("mpfb", 120),
+        ("human", 24),
+    ],
+)
+@pytest.mark.parametrize("mode", ["walk", "run"])
+def test_blender_locomotion_bake_and_replay(preset, mode, fps, tmp_path):
+    from avatar_motion_rig import get_locomotion_profile
+    from avatar_motion_rig.anim_rig_qa import qa_clip
+
+    _blender("locomotion", tmp_path, preset, mode, fps)
+    clip = load_clip_npz(tmp_path / "stride.npz")
+    report = json.loads((tmp_path / "stride.json").read_text())
+    assert qa_clip(clip)["ok"] and report["ok"]
+    assert clip.loop and clip.fps == fps and clip.meta["root_motion"] and clip.meta["preset"] == preset
+    speed = get_locomotion_profile(preset, mode).speed_mps
+    period = len(clip.hips_pos) - 1
+    assert clip.meta["stride_speed_mps"] == speed
+    assert clip.meta["arm_mode"] == "fk"
+    assert clip.meta["stride_m"] == pytest.approx(speed * period / fps)
+    assert clip.root_pos[-1, 2] * fps / period == pytest.approx(speed, abs=1e-6)
+    np.testing.assert_allclose(clip.root_pos[:, 2], speed * np.arange(period + 1) / fps, atol=1e-6)
+    np.testing.assert_allclose(clip.root_pos[[0, -1], :2], 0, atol=1e-7)
+    assert not np.any(clip.root_yaw) and not np.any(clip.hips_pos[:, [0, 2]])
+    assert np.ptp(clip.root_pos[:, 0]) > 0.02
+    assert np.ptp(clip.hips_pos[:, 1]) > 0.02
+    assert np.max(np.abs(np.diff(clip.hips_pos[:, 1]))) * fps < 1.8
+    assert np.array_equal(clip.foot_contacts[0], clip.foot_contacts[-1])
+    assert np.array_equal(np.roll(clip.foot_contacts[:-1, 0], period // 2), clip.foot_contacts[:-1, 1])
+    m = report["metrics"]
+    assert m["max_knee_vel_deg_per_frame"] <= (12 if mode == "walk" else 18) * 30 / fps
+    assert min(m["min_knee_flex_deg"], m["min_anatomical_knee_flex_deg"]) >= 5
+    if mode == "walk":
+        assert 0.18 <= m["double_support_frames"] / period <= 0.24 and m["flight_frames"] == 0
+        assert clip.hips_pos[0, 1] < clip.hips_pos[round(period / 4), 1]
+    else:
+        assert 0.25 <= m["flight_frames"] / period <= 0.35 and m["double_support_frames"] == 0
+        height = clip.hips_pos[: period // 2, 1]
+        stance = clip.foot_contacts[: period // 2, 0]
+        assert not stance[height.argmax()] and stance[height.argmin()]
+        assert height[~stance].mean() > height[0] > height[stance.sum() // 2]
+    assert m["loop"]["max_angle_deg"] <= 0.5 and m["loop"]["hips_gap_m"] <= 0.002
+    assert len(m["fk_chain_activity"]) == 10 and min(m["fk_chain_activity"].values()) > 1
+    assert m["elbow_flips"] == 0 and m["max_elbow_step_deg"] < 90
+    assert m["playback_skate_m"] < 0.00001 and m["min_clearance_m"] >= 0
+    assert m["ground_substeps"] == 4 and m["lowest_vertex"]["clearance_m"] >= 0
+    assert all(foot["source"] == "mesh" for foot in m["feet"].values())
+    assert m["collision_frames"] == period + 1 and not any(m["peak_collisions"].values())
+
+
+def test_protagonist_rejects_unknown_action_before_attaching():
+    from avatar_motion_rig import bake_protagonist_clip
+
+    with pytest.raises(ValueError, match="Unknown protagonist clip"):
+        bake_protagonist_clip(None, "typo")
+
+
+def test_whole_cycle_plant_cancels_drift_without_breaking_the_seam():
+    from avatar_motion_rig.locomotion import _plant_offsets
+
+    steps = np.array([[0, 0], [2, 1], [-1, 1], [0, -3], [-1, 1]], dtype=float)
+    offsets = _plant_offsets(steps, np.ones(len(steps), dtype=bool), loop=True)
+    np.testing.assert_allclose(steps.cumsum(axis=0) + offsets, 0)
+    np.testing.assert_array_equal(offsets[0], offsets[-1])
+
+
+@pytest.mark.parametrize("names", [("walk", "run"), ("jump", "fall", "land"), ("idle", "idle_happy")])
+def test_blender_protagonist_clips(tmp_path, names):
+    glb = ROOT / "assets-sources/bases/protagonist-human-v1/p0b_protagonist_vrm_core.glb"
+    if not glb.is_file():
+        glb = ROOT / "assets-library/bases/protagonist-human-v1/p0b_protagonist_vrm_core.glb"
+    if not glb.is_file():
+        pytest.skip("Sync protagonist-human-v1 to test reference clips")
+    _blender("protagonist", tmp_path, *names, glb=glb)
+    clips = {name: load_clip_npz(tmp_path / (name + ".npz")) for name in names}
+    if "idle" in clips:
+        np.testing.assert_array_equal(clips["idle"].rot_xyzw[0], clips["idle_happy"].rot_xyzw[0])
+    if "jump" in clips:
+        jump = clips["jump"]
+        np.testing.assert_allclose(jump.rot_xyzw[16], clips["fall"].rot_xyzw[0], atol=1e-5)
+        np.testing.assert_allclose(jump.rot_xyzw[-1], clips["land"].rot_xyzw[0], atol=1e-5)
+        assert clips["land"].hips_pos[:, 1].argmin() in (5, 6, 7)

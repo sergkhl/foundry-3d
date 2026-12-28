@@ -1,0 +1,51 @@
+{
+  "name": "@foundry-3d/avatar-face-runtime",
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./recipe": {
+      "types": "./dist/avatarRecipe.d.mts",
+      "default": "./dist/avatarRecipe.mjs"
+    },
+    "./portrait": {
+      "types": "./dist/portrait/index.d.ts",
+      "default": "./dist/portrait/index.js"
+    },
+    "./driver": {
+      "types": "./dist/tutorFaceDriver.d.ts",
+      "default": "./dist/tutorFaceDriver.js"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "tsc -p tsconfig.build.json && node -e \"import('node:fs').then(fs => { fs.copyFileSync('src/avatarRecipe.mjs', 'dist/avatarRecipe.mjs'); fs.copyFileSync('src/avatarRecipe.d.mts', 'dist/avatarRecipe.d.mts'); })\""
+  },
+  "peerDependencies": {
+    "@foundry-3d/avatar-mocap-sdk": "^0.1.0",
+    "@foundry-3d/webgpu-kit": "^0.1.0",
+    "three": "0.187.0"
+  },
+  "peerDependenciesMeta": {
+    "@foundry-3d/avatar-mocap-sdk": {
+      "optional": true
+    },
+    "@foundry-3d/webgpu-kit": {
+      "optional": true
+    },
+    "three": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@foundry-3d/avatar-mocap-sdk": "workspace:*",
+    "@foundry-3d/webgpu-kit": "workspace:*"
+  }
+}

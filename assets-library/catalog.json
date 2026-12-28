@@ -1,0 +1,539 @@
+{
+  "schemaVersion": "1.0.0",
+  "updatedAt": "2026-12-27T22:30:42Z",
+  "assets": {
+    "protagonist-human-v1": {
+      "id": "protagonist-human-v1",
+      "category": "base",
+      "version": "1.0.0",
+      "license": "CC-BY-4.0",
+      "description": "Rebaked protagonist split rig with calibrated albedos, tint masks, and reference locomotion.",
+      "source": "Foundry Wave 2B / Tripo Smart Mesh P2.0 protagonist_hero",
+      "files": [
+        {
+          "role": "rest_pose_json",
+          "path": "bases/protagonist-human-v1/rest_pose.json",
+          "sha256": "c93d1097c54f8a63aa86b280d99ee03c05f3b37c7792685ae658bae24c9f5272",
+          "sizeBytes": 35421,
+          "tier": "source"
+        },
+        {
+          "role": "face_config",
+          "path": "bases/protagonist-human-v1/face3d.toml",
+          "sha256": "87899b9f4103e5c827d12c1795264c71819afaeb2be17428a5356faa13771b98",
+          "sizeBytes": 5540,
+          "tier": "source"
+        },
+        {
+          "role": "runtime_glb",
+          "path": "bases/protagonist-human-v1/protagonist_hero_desktop.glb",
+          "sha256": "1393255405b82ff86fdf8f96fbc0f5419c5015eff226c14b9244b068cf85a64a",
+          "sizeBytes": 6933744,
+          "tier": "desktop"
+        },
+        {
+          "role": "runtime_glb",
+          "path": "bases/protagonist-human-v1/protagonist_hero_mobile.glb",
+          "sha256": "4e63a0fcf94dce832be7d9cec04f13ebc919072ebf04cb16e18a29d575ac82dc",
+          "sizeBytes": 2629048,
+          "tier": "mobile"
+        },
+        {
+          "role": "head_tint_ktx2",
+          "path": "bases/protagonist-human-v1/protagonist_head_tint.ktx2",
+          "sha256": "46c62ba4e6a3b665e6d98256459339721e685ce0ac4cd47b8b44aa64c1173c51",
+          "sizeBytes": 58857,
+          "tier": "desktop"
+        },
+        {
+          "role": "head_tint_ktx2",
+          "path": "bases/protagonist-human-v1/protagonist_head_tint_mobile.ktx2",
+          "sha256": "98e1e30bc499be3f3c2a81aaf2646d736f44e82054ae95874eb80fa6186ee07d",
+          "sizeBytes": 35543,
+          "tier": "mobile"
+        },
+        {
+          "role": "body_tint_ktx2",
+          "path": "bases/protagonist-human-v1/protagonist_body_tint.ktx2",
+          "sha256": "6abdbf8222727d586ae177371d4dd0a6fdb9370974bf286ace6db4b6ae65ad2f",
+          "sizeBytes": 314033,
+          "tier": "desktop"
+        },
+        {
+          "role": "body_tint_ktx2",
+          "path": "bases/protagonist-human-v1/protagonist_body_tint_mobile.ktx2",
+          "sha256": "696ed2f23112ac17df2d88c84bc29162957aac98753c2539f18917eed78335cf",
+          "sizeBytes": 147173,
+          "tier": "mobile"
+        },
+        {
+          "role": "walk_npz",
+          "path": "bases/protagonist-human-v1/clips/walk.npz",
+          "sha256": "a617b98f30a9196285a09987447d29ae7553fa22696823e3936f618dec58285f",
+          "sizeBytes": 23554,
+          "tier": "shared"
+        },
+        {
+          "role": "run_npz",
+          "path": "bases/protagonist-human-v1/clips/run.npz",
+          "sha256": "341f3e57f0aff50ba7c0d8bebb199c43af5040cdbbb28b21e07ad298e4dca97c",
+          "sizeBytes": 17303,
+          "tier": "shared"
+        },
+        {
+          "role": "jump_npz",
+          "path": "bases/protagonist-human-v1/clips/jump.npz",
+          "sha256": "d4dc05c303258a13586ddc772e4cb2a47f7bd5353fb7b92a0da94949acd7f196",
+          "sizeBytes": 17091,
+          "tier": "shared"
+        },
+        {
+          "role": "fall_npz",
+          "path": "bases/protagonist-human-v1/clips/fall.npz",
+          "sha256": "510956d0f539f6f7ee5a02d5f536b14fb93f006d4a741aabc6e1f9720c480905",
+          "sizeBytes": 27509,
+          "tier": "shared"
+        },
+        {
+          "role": "land_npz",
+          "path": "bases/protagonist-human-v1/clips/land.npz",
+          "sha256": "677ca706931611c0d6b3c900f06271205b5e5360c772f74fa1407981813bb0a6",
+          "sizeBytes": 19028,
+          "tier": "shared"
+        },
+        {
+          "role": "idle_npz",
+          "path": "bases/protagonist-human-v1/clips/idle.npz",
+          "sha256": "cb826d4d27a8ab565473644c0a6a9e7cbe77109352b611f7f43d10d9a02fa667",
+          "sizeBytes": 115396,
+          "tier": "shared"
+        },
+        {
+          "role": "idle_happy_npz",
+          "path": "bases/protagonist-human-v1/clips/idle_happy.npz",
+          "sha256": "8bb7b86487d01d8ade825f259a79b58d3a5db476d73981a214bbdb2e906dec8d",
+          "sizeBytes": 101226,
+          "tier": "shared"
+        }
+      ],
+      "metadata": {
+        "archetype": "hero_tripo_p2",
+        "rig": "humanoid-rig-v1",
+        "expressions": "ARKit-52",
+        "motion": "avatar-clip-npz-v1",
+        "tintMode": "linear-luma"
+      }
+    },
+    "neko-scholar-v1": {
+      "id": "neko-scholar-v1",
+      "category": "base",
+      "version": "1.0.0",
+      "license": "CC-BY-4.0",
+      "description": "Neko Scholar packed companion and locomotion.",
+      "source": "Foundry face3d_kit / Neko Scholar companion",
+      "files": [
+        {
+          "role": "runtime_glb",
+          "path": "bases/neko-scholar-v1/companion_desktop.glb",
+          "sha256": "ecb82ec982a40abeaa195c2e30307643f54f897dbff2fb615455fd7b5eb8a487",
+          "sizeBytes": 8274564,
+          "tier": "desktop"
+        },
+        {
+          "role": "runtime_glb",
+          "path": "bases/neko-scholar-v1/companion_mobile.glb",
+          "sha256": "222033d85b2168ecc5c25622ac5bca09960fa85c09669b447d585f2e5ef9537f",
+          "sizeBytes": 2486780,
+          "tier": "mobile"
+        },
+        {
+          "role": "walk_npz",
+          "path": "bases/neko-scholar-v1/clips/walk.npz",
+          "sha256": "f306598591b3fbcc5ad8044876ada2a25039dffee6cebb9ee0a8e44af2997816",
+          "sizeBytes": 17321,
+          "tier": "shared"
+        },
+        {
+          "role": "run_npz",
+          "path": "bases/neko-scholar-v1/clips/run.npz",
+          "sha256": "703c330cbf2b6acfec6c89ef50fb6fb4d61e71eda092b62d9ab8906d6028ea1f",
+          "sizeBytes": 11971,
+          "tier": "shared"
+        }
+      ],
+      "metadata": {
+        "sourceSkeleton": "mixamo",
+        "rig": "humanoid-rig-v1",
+        "expressions": "ARKit-52",
+        "motion": "avatar-clip-npz-v1"
+      }
+    },
+    "explorer-tech-jacket-v1": {
+      "id": "explorer-tech-jacket-v1",
+      "category": "wearable",
+      "version": "1.0.0",
+      "license": "CC-BY-4.0",
+      "description": "Rebaked explorer tech jacket with bind-space cages, deletion masks, and linear-luma RGBA tint channels.",
+      "source": "Foundry Wave 2B rebaked explorer_tech_jacket",
+      "files": [
+        {
+          "role": "jacket_glb",
+          "path": "wearables/explorer-tech-jacket-v1/explorer_tech_jacket_desktop.glb",
+          "sha256": "e24a4c34e40e2bf281613c98d4b7e50773edcc699d216d7375797c265d793657",
+          "sizeBytes": 1009948,
+          "tier": "desktop"
+        },
+        {
+          "role": "cage_bin",
+          "path": "wearables/explorer-tech-jacket-v1/explorer_tech_jacket_desktop.cage.bin",
+          "sha256": "e34235912f0d5feedf0d31d7e0065f79040016a6e1183914648566fa843bd4fd",
+          "sizeBytes": 108840,
+          "tier": "desktop"
+        },
+        {
+          "role": "delete_json",
+          "path": "wearables/explorer-tech-jacket-v1/explorer_tech_jacket_desktop.delete.json",
+          "sha256": "6048d562fb5a362b57d2df10d49c3df791e5c55c14bea5ae0adb0e4ac442045a",
+          "sizeBytes": 136846,
+          "tier": "desktop"
+        },
+        {
+          "role": "tint_ktx2",
+          "path": "wearables/explorer-tech-jacket-v1/explorer_tech_jacket_tint.ktx2",
+          "sha256": "f1ebcd22f0fae0f41c3f5628551442c1187b7b20ad62fbac588d6dc3d0315375",
+          "sizeBytes": 157898,
+          "tier": "desktop"
+        },
+        {
+          "role": "jacket_glb",
+          "path": "wearables/explorer-tech-jacket-v1/explorer_tech_jacket_mobile.glb",
+          "sha256": "44df0e1f4db40d9c13e41c3e0403fed80023f4d4cd19e66453e2b57d65a323a4",
+          "sizeBytes": 602004,
+          "tier": "mobile"
+        },
+        {
+          "role": "cage_bin",
+          "path": "wearables/explorer-tech-jacket-v1/explorer_tech_jacket_mobile.cage.bin",
+          "sha256": "290c5708e851161c92b31628631be594e7a001217faf37b51ca695e516f9788b",
+          "sizeBytes": 99860,
+          "tier": "mobile"
+        },
+        {
+          "role": "delete_json",
+          "path": "wearables/explorer-tech-jacket-v1/explorer_tech_jacket_mobile.delete.json",
+          "sha256": "ce17a51253e7bef64e675ec6b09c499c94f78c0dd6720f2942b2f78f2a15953b",
+          "sizeBytes": 62856,
+          "tier": "mobile"
+        },
+        {
+          "role": "tint_ktx2",
+          "path": "wearables/explorer-tech-jacket-v1/explorer_tech_jacket_tint_mobile.ktx2",
+          "sha256": "d24d4ab0405b3d0745180624bf480f5bfb9d75d71caacd0be47b308f532089f3",
+          "sizeBytes": 79562,
+          "tier": "mobile"
+        }
+      ],
+      "metadata": {
+        "fits": {
+          "hero_tripo_p2": "protagonist-human-v1"
+        },
+        "cageRecordBytes": 20,
+        "tintMode": "linear-luma",
+        "fabricDeformation": {
+          "sourceTopology": "manifold, welded",
+          "loosePanels": "Keep separable by material, region or pin weight before merging.",
+          "tier0": "Barycentric .cage.bin on the unpruned body, then apply the matching delete group.",
+          "tier1": {
+            "solver": "VRMC_springBone",
+            "colliders": [
+              "sphere",
+              "capsule"
+            ],
+            "rig": "VRM-Core",
+            "keyframeSpringChains": false,
+            "maxSkinJoints": 96
+          },
+          "tier2": "Optional offline multi-layer cloth simulation on separable panels."
+        }
+      }
+    },
+    "forehead-goggles-v1": {
+      "id": "forehead-goggles-v1",
+      "category": "wearable",
+      "version": "1.0.0",
+      "license": "CC-BY-4.0",
+      "description": "Rigid CAD forehead goggles with universal and per-hairstyle Socket_Head fits.",
+      "source": "Foundry Wave 2B rebaked forehead_goggles",
+      "files": [
+        {
+          "role": "goggles_glb",
+          "path": "wearables/forehead-goggles-v1/forehead_goggles_desktop.glb",
+          "sha256": "d29c8c3c64fe4a2b52a0d0717564f0bef020bfa99f23ca18c65e5c83f0e17d65",
+          "sizeBytes": 355316,
+          "tier": "desktop"
+        },
+        {
+          "role": "goggles_glb",
+          "path": "wearables/forehead-goggles-v1/forehead_goggles_mobile.glb",
+          "sha256": "ef7e527ca9564e7744ef0df22990283c13e11f05693897ca673368e75eadb4e8",
+          "sizeBytes": 142588,
+          "tier": "mobile"
+        },
+        {
+          "role": "fit_swept_part_glb",
+          "path": "wearables/forehead-goggles-v1/fits/swept_part/forehead_goggles_desktop.glb",
+          "sha256": "d652b1b5df77a60d4ddb458b9e4738e8f9ba7ee5f6897827590c70d202d2ccb4",
+          "sizeBytes": 355688,
+          "tier": "desktop"
+        },
+        {
+          "role": "fit_swept_part_glb",
+          "path": "wearables/forehead-goggles-v1/fits/swept_part/forehead_goggles_mobile.glb",
+          "sha256": "b07a1aea314eddbff92729de6a96409285be64ef931ad0981b69a9ce5b27062e",
+          "sizeBytes": 142752,
+          "tier": "mobile"
+        },
+        {
+          "role": "fit_textured_crop_glb",
+          "path": "wearables/forehead-goggles-v1/fits/textured_crop/forehead_goggles_desktop.glb",
+          "sha256": "f89f3882f7e4ef323a87d29540e26a8c349f8c1537fc07b1020d74383b233310",
+          "sizeBytes": 355888,
+          "tier": "desktop"
+        },
+        {
+          "role": "fit_textured_crop_glb",
+          "path": "wearables/forehead-goggles-v1/fits/textured_crop/forehead_goggles_mobile.glb",
+          "sha256": "4e0814ff0564bc91f43d2dc9daf4852173cd5d1cd779740ad61bbda7a6d9f50d",
+          "sizeBytes": 142692,
+          "tier": "mobile"
+        },
+        {
+          "role": "fit_feathered_layers_glb",
+          "path": "wearables/forehead-goggles-v1/fits/feathered_layers/forehead_goggles_desktop.glb",
+          "sha256": "4501b75b025f17fbae97a3f493f9c855ff7d76a942a71155445ad76b5f361207",
+          "sizeBytes": 355516,
+          "tier": "desktop"
+        },
+        {
+          "role": "fit_feathered_layers_glb",
+          "path": "wearables/forehead-goggles-v1/fits/feathered_layers/forehead_goggles_mobile.glb",
+          "sha256": "55f59c3fbcfa09b62665559642d4be22822189be883b4fd11f8ccb6fcc857ff8",
+          "sizeBytes": 142676,
+          "tier": "mobile"
+        },
+        {
+          "role": "fit_bound_knot_glb",
+          "path": "wearables/forehead-goggles-v1/fits/bound_knot/forehead_goggles_desktop.glb",
+          "sha256": "735b976b52246c4e47d5f387954305625056696b6d5562d48af198afed546741",
+          "sizeBytes": 355660,
+          "tier": "desktop"
+        },
+        {
+          "role": "fit_bound_knot_glb",
+          "path": "wearables/forehead-goggles-v1/fits/bound_knot/forehead_goggles_mobile.glb",
+          "sha256": "9037a4a111620c6e998c3fc2989e6afe2d95f1df0e7cff65eb4c771a55329e45",
+          "sizeBytes": 142548,
+          "tier": "mobile"
+        }
+      ],
+      "metadata": {
+        "fits": {
+          "hero_tripo_p2": "protagonist-human-v1"
+        },
+        "hairFits": [
+          "swept_part",
+          "textured_crop",
+          "feathered_layers",
+          "bound_knot"
+        ],
+        "mount": "rigid",
+        "socket": "Socket_Head",
+        "parentBone": "head"
+      }
+    },
+    "protagonist-hair-v1": {
+      "id": "protagonist-hair-v1",
+      "category": "wearable",
+      "version": "1.0.0",
+      "license": "CC-BY-4.0",
+      "description": "Four canonical single-mesh sculpted protagonist hairstyles with KTX2 maps and VRMC spring physics.",
+      "source": "Foundry Wave 2B cross-family A/B winners (Offline + Tripo feathered layers)",
+      "files": [
+        {
+          "role": "hair_swept_part_glb",
+          "path": "wearables/protagonist-hair-v1/hair_swept_part_desktop.glb",
+          "sha256": "533453bd3d1be17d99136ac3507d5fd382f5635c9aca68a660931c0723ab3889",
+          "sizeBytes": 2470528,
+          "tier": "desktop"
+        },
+        {
+          "role": "hair_swept_part_glb",
+          "path": "wearables/protagonist-hair-v1/hair_swept_part_mobile.glb",
+          "sha256": "773ba79f2dbff8e2955d4b034970b0b17b51b009fa304efb79e97887a05110df",
+          "sizeBytes": 979168,
+          "tier": "mobile"
+        },
+        {
+          "role": "hair_textured_crop_glb",
+          "path": "wearables/protagonist-hair-v1/hair_textured_crop_desktop.glb",
+          "sha256": "3329832d25f2c14882106eb94760e794df58601523a3c449b009545e10b6ad70",
+          "sizeBytes": 2482880,
+          "tier": "desktop"
+        },
+        {
+          "role": "hair_textured_crop_glb",
+          "path": "wearables/protagonist-hair-v1/hair_textured_crop_mobile.glb",
+          "sha256": "58475e04b56bd0213f376f25ad901455f602d84b6a1c23323905727eb48580d0",
+          "sizeBytes": 988168,
+          "tier": "mobile"
+        },
+        {
+          "role": "hair_feathered_layers_glb",
+          "path": "wearables/protagonist-hair-v1/hair_feathered_layers_desktop.glb",
+          "sha256": "b4b896f7c566e1a8d5a733b92d8c0aca6a7caac121a2e838ffbbeffdeae7e693",
+          "sizeBytes": 1932080,
+          "tier": "desktop"
+        },
+        {
+          "role": "hair_feathered_layers_glb",
+          "path": "wearables/protagonist-hair-v1/hair_feathered_layers_mobile.glb",
+          "sha256": "71b540723d39d4e133b99858ac62d57dcaba22c111b7d579898ede89d438dac9",
+          "sizeBytes": 865228,
+          "tier": "mobile"
+        },
+        {
+          "role": "hair_bound_knot_glb",
+          "path": "wearables/protagonist-hair-v1/hair_bound_knot_desktop.glb",
+          "sha256": "0b1476eade7edceb872eb836f0299f1817e3e9e2891550b35f8eb7279f9fd6e6",
+          "sizeBytes": 2456864,
+          "tier": "desktop"
+        },
+        {
+          "role": "hair_bound_knot_glb",
+          "path": "wearables/protagonist-hair-v1/hair_bound_knot_mobile.glb",
+          "sha256": "a289748ff99fe65fc3d0982d50803ffeea06322972716545b8d1f247923a937d",
+          "sizeBytes": 973556,
+          "tier": "mobile"
+        }
+      ],
+      "metadata": {
+        "fits": {
+          "hero_tripo_p2": "protagonist-human-v1"
+        },
+        "styles": [
+          "hair_swept_part",
+          "hair_textured_crop",
+          "hair_feathered_layers",
+          "hair_bound_knot"
+        ],
+        "proxyNormal": "_PROXY_NORMAL",
+        "geometryStyle": "sculpted"
+      }
+    },
+    "neko-scholar-bust-v1": {
+      "id": "neko-scholar-bust-v1",
+      "category": "tutor",
+      "version": "1.0.0",
+      "license": "CC-BY-4.0",
+      "description": "Neko Scholar tutor bust with ARKit-52 expressions and study clips.",
+      "source": "Foundry Wave 2 / VRM-Core bust baker",
+      "files": [
+        {
+          "role": "bust_glb",
+          "path": "tutors/neko-scholar-bust-v1/neko_scholar_bust_v1.glb",
+          "sha256": "db3fe265e3681d8cb398f1d4502709162657c24311cc143d7cd0eef350eb9cf7",
+          "sizeBytes": 4207488,
+          "tier": "shared"
+        },
+        {
+          "role": "manifest_json",
+          "path": "tutors/neko-scholar-bust-v1/manifest.json",
+          "sha256": "79450ac56cffcdbca7b08df8137dff071f9a5e60b85d78d989807f91429e9ed1",
+          "sizeBytes": 2298,
+          "tier": "shared"
+        }
+      ],
+      "metadata": {
+        "style": "stylized",
+        "rig": "humanoid-rig-v1-bust",
+        "expressions": "ARKit-52",
+        "materials": {
+          "skinShader": "avatar",
+          "eyeShader": "avatar",
+          "hairShader": "pbr",
+          "defaultHairAlphaMode": "opaque"
+        }
+      }
+    },
+    "stylized-human-bust-v1": {
+      "id": "stylized-human-bust-v1",
+      "category": "tutor",
+      "version": "1.0.0",
+      "license": "CC-BY-4.0",
+      "description": "Stylized Explorer tutor bust with ARKit-52 expressions and study clips.",
+      "source": "Foundry Wave 2 / VRM-Core bust baker",
+      "files": [
+        {
+          "role": "bust_glb",
+          "path": "tutors/stylized-human-bust-v1/stylized_human_bust_v1.glb",
+          "sha256": "3856e876dbfebc68a6492715df4d7f0bf4fee6388b780771f0053d28cc582fae",
+          "sizeBytes": 4936352,
+          "tier": "shared"
+        },
+        {
+          "role": "manifest_json",
+          "path": "tutors/stylized-human-bust-v1/manifest.json",
+          "sha256": "7c1b161c60d9d85f42ec0ff826d16a41950918af062d7ff9c91f2dcc320010a9",
+          "sizeBytes": 1851,
+          "tier": "shared"
+        }
+      ],
+      "metadata": {
+        "style": "stylized",
+        "rig": "humanoid-rig-v1-bust",
+        "expressions": "ARKit-52",
+        "materials": {
+          "skinShader": "avatar",
+          "eyeShader": "avatar",
+          "hairShader": "avatar-hair",
+          "defaultHairAlphaMode": "mask"
+        }
+      }
+    },
+    "realistic-female-v1": {
+      "id": "realistic-female-v1",
+      "category": "tutor",
+      "version": "1.0.0",
+      "license": "CC-BY-4.0 (delivery), Apache-2.0 (GNM)",
+      "description": "Studio Tutor tutor bust with ARKit-52 expressions and study clips.",
+      "source": "Foundry Wave 2 / GNM v4",
+      "files": [
+        {
+          "role": "bust_glb",
+          "path": "tutors/realistic-female-v1/realistic_female_v1.glb",
+          "sha256": "5c8dbb88b70ef30d7938e20116e135771ccef3f4b1ff788b7c51791ace122862",
+          "sizeBytes": 5817324,
+          "tier": "shared"
+        },
+        {
+          "role": "manifest_json",
+          "path": "tutors/realistic-female-v1/manifest.json",
+          "sha256": "2bafe5f11c24a76910296e67b977a97efdcca20585667503c2bdacdee31a5c43",
+          "sizeBytes": 3261,
+          "tier": "shared"
+        }
+      ],
+      "metadata": {
+        "style": "realistic",
+        "rig": "humanoid-rig-v1-bust",
+        "expressions": "ARKit-52",
+        "materials": {
+          "skinShader": "realistic-skin",
+          "eyeShader": "realistic-eye",
+          "hairShader": "avatar-hair",
+          "defaultHairAlphaMode": "mask"
+        }
+      }
+    }
+  }
+}

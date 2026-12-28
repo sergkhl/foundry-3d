@@ -1,0 +1,51 @@
+import { DataTexture, type SkinnedMesh } from 'three/webgpu';
+/**
+ * CPU-only bind-space surface frames for POSITION-only morphs. The position
+ * attribute stays at rest for Three's GPU morph and skinning stages. Call
+ * after writing influences, before rendering. No per-frame scratch objects.
+ */
+export declare class PoseCorrectNormalsUpdater {
+    readonly vertexCount: number;
+    /** Distinct vertices with a nonzero delta in at least one currently active target. */
+    activeMorphVertices: number;
+    lastUpdateMs: number;
+    updateCount: number;
+    private readonly normal;
+    private readonly tangent?;
+    private readonly rest;
+    private readonly restNormals;
+    private readonly restTangents?;
+    readonly mesh: SkinnedMesh;
+    private readonly frames;
+    private readonly morphs;
+    private readonly weights;
+    private readonly posed;
+    private readonly active;
+    private readonly masks;
+    private readonly dirty;
+    private dirtyCount;
+    private disposed;
+    constructor(mesh: SkinnedMesh);
+    updateIfChanged(epsilon?: number): boolean;
+    update(weights?: ArrayLike<number> | undefined, epsilon?: number): boolean;
+    private rebuildFrames;
+    private flagUpload;
+    private restore;
+    private rotate;
+    /** Restore authored data if the geometry outlives this updater. */
+    dispose(): void;
+}
+export declare function createPoseCorrectNormalsUpdater(mesh: SkinnedMesh): PoseCorrectNormalsUpdater;
+export interface ArkitWrinkleWeights {
+    nasolabial: number;
+    glabella: number;
+    forehead: number;
+    crowsFeet: number;
+    jawOpen: number;
+}
+type Dictionary = Readonly<Record<string, number>> | undefined;
+/** Use a caller-owned result for allocation-free sampling in the frame loop. */
+export declare function computeArkitWrinkleWeights(influences: ArrayLike<number> | undefined, dictionary: Dictionary, out?: ArkitWrinkleWeights): ArkitWrinkleWeights;
+/** Independent linear crease masks on the portrait head UV chart, with glTF's top-left origin. */
+export declare function createDefaultArkitWrinkleTexture(): DataTexture;
+export {};

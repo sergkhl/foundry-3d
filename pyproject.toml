@@ -1,0 +1,43 @@
+[project]
+name = "foundry-3d-workspace"
+version = "0.1.0"
+description = "Foundry 3D shared Avatar Creator, Mocap SDK, VRM-Core Rig, GLB Packer & ComputeFabric Python workspace"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.0",
+    "pillow>=11.0",
+    "httpx>=0.28",
+    "pydantic>=2.10",
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+    "websockets>=14.0",
+]
+
+[dependency-groups]
+dev = [
+    "jsonschema>=4.23",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.8",
+]
+
+[tool.uv.workspace]
+members = [
+    "python/avatar_rig_kit",
+    "python/avatar_motion_rig",
+    "python/avatar_mocap_py",
+    "python/compute_fabric",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["python"]
+pythonpath = [
+    "python/avatar_rig_kit",
+    "python/avatar_motion_rig",
+    "python/avatar_mocap_py",
+    "python/compute_fabric",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"

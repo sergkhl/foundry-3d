@@ -1,0 +1,625 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  Bone, BufferGeometry, Float32BufferAttribute, Group, Matrix4, Object3D, Quaternion, Skeleton, SkinnedMesh,
+  Uint16BufferAttribute, Vector3,
+} from 'three/webgpu';
+import schema from '../../../../contracts/avatar-recipe.schema.json' with { type: 'json' };
+import {
+  BODY_BONE_BOUNDS, CANONICAL_AVATAR_ARCHETYPE, CANONICAL_HAIRSTYLE_IDS, DEFAULT_BODY_BONES,
+  DEFAULT_PROPORTIONS, PROPORTION_BOUNDS, migrateAvatarRecipe, migrateHairstyleId,
+  sanitizeBodyBones, sanitizeProportions, type AvatarRecipeV1_0,
+} from '../avatarRecipe.js';
+import { AvatarHairMaterial } from '../hairMaterialTsl.js';
+import { AvatarProportionSolver } from '../proportionSolver.js';
+import { VrmCoreSolver } from '../vrmCoreSolver.js';
+
+const legacy: AvatarRecipeV1_0 = {
+  schemaVersion: '1.0.0', baseArchetype: 'hero_tripo_p2', heroAssetId: 'protagonist-human-v1',
+  displayName: 'Explorer', shaderMode: 'cel', celStrength: 0.7,
+  proportions: { cartoon01: 0.55, heightM: 1.74, gender: 0.5, age: 0.32, muscle: 0.45, weight: 0.45 },
+  palette: {
+    skinHex: '#e6be9e', hairHex: '#2f2926', irisHex: '#4e9eb9', irisRimHex: '#1C3B4A',
+    suitPrimaryHex: '#24313f', suitAccentHex: '#e5c37a', metalTrimHex: '#9aa8b4',
+  },
+  wearables: { hair: 'crop', undersuit: 'base', boots: 'boots', outerwear: null, headAccessory: 'visor' },
+  bakedAsset: { glbUrl: 'avatars/hero.glb', recipeHash: '123', tier: 'mobile' },
+};
+
+describe('AvatarRecipe v1.1', () => {
+  it('keeps every numeric default and bound in sync with the shared contract', () => {
+    const { bodyBones, ...controls } = schema.properties.proportions.properties;
+    for (const key of Object.keys(controls) as (keyof typeof controls)[]) {
+      const field = controls[key];
+      expect(PROPORTION_BOUNDS[key]).toEqual([field.minimum, field.maximum]);
+      expect(DEFAULT_PROPORTIONS[key]).toBe(field.default);
+      expect(sanitizeProportions({ [key]: -100 })[key]).toBe(field.minimum);
+      expect(sanitizeProportions({ [key]: 100 })[key]).toBe(field.maximum);
+    }
+    for (const key of Object.keys(bodyBones.properties) as (keyof typeof BODY_BONE_BOUNDS)[]) {
+      const field = bodyBones.properties[key];
+      expect(BODY_BONE_BOUNDS[key]).toEqual([field.minimum, field.maximum]);
+      expect(DEFAULT_BODY_BONES[key]).toBe(field.default);
+      expect(sanitizeBodyBones({ [key]: -100 })[key]).toBe(field.minimum);
+      expect(sanitizeBodyBones({ [key]: 100 })[key]).toBe(field.maximum);
+    }
+  });
+
+  it('upgrades old rows without mutating nested fields and is idempotent on v1.1', () => {
+    const old = structuredClone(legacy);
+    const upgraded = migrateAvatarRecipe(old);
+    expect(upgraded).toEqual({
+      ...legacy, schemaVersion: '1.1.0', proportions: { ...DEFAULT_PROPORTIONS, bodyBones: DEFAULT_BODY_BONES },
+    });
+    expect(migrateAvatarRecipe(upgraded)).toEqual(upgraded);
+    upgraded.palette.skinHex = '#000000';
+    upgraded.wearables.hair = 'other';
+    upgraded.bakedAsset!.tier = 'desktop';
+    upgraded.proportions.bodyBones.armLength = 1.12;
+    expect(old).toEqual(legacy);
+    expect(sanitizeBodyBones().armLength).toBe(1);
+  });
+
+  it('preserves negative refinements, fills partial bones, auto-migrates legacy archetype and hair IDs, clamps celStrength and ignores non-numbers', () => {
+    const upgraded = migrateAvatarRecipe({
+      ...legacy, schemaVersion: '1.1.0', celStrength: 9, baseArchetype: 'mpfb2_anny_hm08',
+      wearables: { ...legacy.wearables, hair: 'hair_explorer_crop' },
+      proportions: {
+        jawWidth: -0.62, noseBridge: -2, browHeight: -0.23, age: NaN, muscle: '1', weight: Infinity,
+        cartoon01: 0.11, heightM: 45, bodyBones: { shoulderWidth: 2, waistWidth: 0, legLength: 0.91, bad: 7 },
+      },
+    });
+    expect(upgraded.baseArchetype).toBe(CANONICAL_AVATAR_ARCHETYPE);
+    expect(upgraded.wearables.hair).toBe('hair_textured_crop');
+    expect(upgraded.celStrength).toBe(1);
+    expect(upgraded.proportions).toEqual({
+      ...DEFAULT_PROPORTIONS, jawWidth: -0.62, noseBridge: -1, browHeight: -0.23, cartoon01: 0.11, heightM: 2,
+      bodyBones: { ...DEFAULT_BODY_BONES, shoulderWidth: 1.22, waistWidth: 0.78, legLength: 0.91 },
+    });
+    expect(CANONICAL_HAIRSTYLE_IDS).toEqual([
+      'hair_swept_part', 'hair_textured_crop', 'hair_feathered_layers', 'hair_bound_knot',
+    ]);
+    expect(migrateHairstyleId('hair_explorer_crop')).toBe('hair_textured_crop');
+    expect(migrateHairstyleId('hair_short_crop')).toBe('hair_textured_crop');
+    expect(migrateHairstyleId('hair_swept_hero_cards')).toBe('hair_swept_part');
+    expect(migrateHairstyleId('hair_side_part')).toBe('hair_swept_part');
+    expect(migrateHairstyleId('hair_windswept_bob')).toBe('hair_feathered_layers');
+    for (const id of CANONICAL_HAIRSTYLE_IDS) expect(migrateHairstyleId(id)).toBe(id);
+    expect(sanitizeProportions(null)).toEqual({ ...DEFAULT_PROPORTIONS, bodyBones: DEFAULT_BODY_BONES });
+    expect(() => migrateAvatarRecipe({ ...legacy, schemaVersion: '2.0.0' })).toThrow(/schemaVersion/);
+    expect(() => migrateAvatarRecipe({ ...legacy, palette: { ...legacy.palette, hairHex: 'blue' } })).toThrow(/color/);
+  });
+});
+
+const archetypes = ['hero_tripo_p2', 'mpfb2_anny_hm08'] as const;
+const world = (node: Object3D) => node.getWorldPosition(new Vector3());
+const scale = (node: Object3D) => node.getWorldScale(new Vector3());
+
+// Synthetic world-aligned T-poses with the different pelvis, shin and clavicle
+// offsets of the two shipped rigs. Keep the palette out of hierarchy order.
+function rig(archetype: typeof archetypes[number] = 'hero_tripo_p2') {
+  const hero = archetype === 'hero_tripo_p2';
+  const scene = new Group(), nodes: Bone[] = [];
+  function add(name: string, parent: Object3D, x = 0, y = 0, z = 0) {
+    const node = new Bone();
+    node.name = name;
+    node.position.set(x, y, z);
+    parent.add(node);
+    nodes.unshift(node);
+    return node;
+  }
+  const root = add('root', scene);
+  const hips = add('hips', root, 0, hero ? 0.966 : 0.918);
+  const spine = add('spine', hips, 0, 0.086, -0.015);
+  const chest = add('chest', spine, 0, hero ? 0.124 : 0.071, 0.011);
+  const upperChest = add('upperChest', chest, 0, hero ? 0.11 : 0.065, -0.004);
+  const neck = add('neck', upperChest, 0, hero ? 0.151 : 0.339, 0.01);
+  const head = add('head', neck, 0, hero ? 0.11 : 0.101, 0.034);
+  const forehead = new Group();
+  forehead.name = 'Socket_Forehead';
+  forehead.position.set(0, 0.113, 0.087);
+  head.add(forehead);
+  for (const side of ['left', 'right']) {
+    const s = side === 'left' ? 1 : -1;
+    add(side + 'Eye', head, s * 0.033, 0.04, 0.069);
+    const shoulder = add(side + 'Shoulder', upperChest, s * 0.04, hero ? 0.138 : 0.266, -0.01);
+    const arm = add(side + 'UpperArm', shoulder, s * (hero ? 0.11 : 0.162), 0.01);
+    const elbow = add(side + 'LowerArm', arm, s * 0.26);
+    const hand = add(side + 'Hand', elbow, s * 0.22);
+    const twist = add(side + 'UpperArmTwist', arm, s * 0.13);
+    twist.userData.source = arm;
+    for (const digit of ['Thumb', 'Index', 'Middle', 'Ring', 'Little']) {
+      let last = hand;
+      for (const part of digit === 'Thumb' ? ['Metacarpal', 'Proximal', 'Distal'] : ['Proximal', 'Intermediate', 'Distal']) {
+        last = add(side + digit + part, last, s * 0.02);
+      }
+    }
+    const thigh = add(side + 'UpperLeg', hips, s * (hero ? 0.089 : 0.107), hero ? 0 : -0.004, -0.009);
+    const knee = add(side + 'LowerLeg', thigh, s * (hero ? 0.034 : -0.003), hero ? -0.413 : -0.414, 0.038);
+    const foot = add(side + 'Foot', knee, s * (hero ? 0.021 : -0.001), -0.426, -0.022);
+    add(side + 'Toes', foot, 0, hero ? -0.083 : -0.064, 0.11);
+  }
+  scene.updateMatrixWorld(true);
+  const humanBones: Record<string, { node: number }> = {};
+  for (const [i, node] of nodes.entries()) {
+    if (node.userData.source) {
+      node.userData.gltfExtensions = { VRMC_node_constraint: { constraint: {
+        roll: { source: nodes.indexOf(node.userData.source), rollAxis: 'X', weight: 0.5 },
+      } } };
+    } else if (node !== root) humanBones[node.name] = { node: i };
+  }
+  const vrm = new VrmCoreSolver({ scene, nodes, userData: { VRMC_vrm: { humanoid: { humanBones } } } });
+  const skeleton = new Skeleton(nodes);
+  const bone = (name: string) => skeleton.getBoneByName(name)!;
+  return { scene, skeleton, vrm, nodes, bone, hips, head, forehead, root,
+    baseHeightM: hero ? 1.76 : 1.74, offset: hero ? 0.044 : 0.01 };
+}
+
+function verifyUniform(node: Object3D, factor: number) {
+  expect(scale(node).distanceTo(new Vector3().setScalar(factor))).toBeLessThan(1e-10);
+  const x = new Vector3(), y = new Vector3(), z = new Vector3();
+  node.matrixWorld.extractBasis(x, y, z);
+  expect(Math.abs(x.dot(y)) + Math.abs(y.dot(z)) + Math.abs(z.dot(x))).toBeLessThan(1e-10);
+}
+
+describe.each(archetypes)('AvatarProportionSolver on %s', archetype => {
+  it('limits cross-section jumps through the pelvis, rib cage and sleeves at opposing extremes', () => {
+    const { skeleton, bone, baseHeightM } = rig(archetype);
+    const solver = new AvatarProportionSolver(skeleton, { baseHeightM });
+    const ratio = (a: number, b: number) => Math.max(a / b, b / a);
+    for (const [shoulderWidth, waistWidth, hipWidth] of [
+      [1.16, 0.82, 1.14], [1.22, 0.78, 1.25], [0.82, 1.25, 0.82], [1, 1, 1],
+    ] as const) for (const limbThickness of [0.82, 1, 1.24]) {
+      const params = { heightM: baseHeightM, muscle: 0.85, weight: 0.72,
+        bodyBones: { shoulderWidth, waistWidth, hipWidth, limbThickness } };
+      solver.apply(params);
+      const chain = ['hips', 'spine', 'chest', 'upperChest'].map(name => scale(bone(name)));
+      for (const axis of ['x', 'z'] as const) {
+        const [hip, waist, chest, upper] = chain.map(s => s[axis]) as [number, number, number, number];
+        expect(ratio(hip, waist)).toBeLessThanOrEqual(1.26);
+        expect(ratio(waist, chest)).toBeLessThanOrEqual(1.18);
+        expect(chest ** 2).toBeCloseTo(waist * upper, 9);
+        if (shoulderWidth !== waistWidth) {
+          expect(Math.sign(upper - waist)).toBe(Math.sign(shoulderWidth - waistWidth));
+        }
+      }
+      for (const side of ['left', 'right']) {
+        const [shoulder, arm, twist, forearm] = ['Shoulder', 'UpperArm', 'UpperArmTwist', 'LowerArm']
+          .map(name => scale(bone(side + name)).x) as [number, number, number, number];
+        const widths = [chain[3]!.x, shoulder, arm, twist, forearm];
+        for (let i = 1; i < widths.length; i++) {
+          expect(ratio(widths[i]!, widths[i - 1]!)).toBeLessThan(1.18);
+          expect(widths[i]! / widths[i - 1]!).toBeCloseTo(arm / shoulder, 9);
+        }
+        expect(forearm).toBeCloseTo(limbThickness * (1 + 0.24 * 0.4 + 0.18 * 0.27), 9);
+      }
+    }
+  });
+
+  it('produces clearly visible ~+-16-22% torso/segment, muscle, weight and cartoon01 changes without over-clamping', () => {
+    const { skeleton, bone, head, baseHeightM } = rig(archetype);
+    const solver = new AvatarProportionSolver(skeleton, { baseHeightM });
+    const span = (joint: string) => world(bone('left' + joint)).x - world(bone('right' + joint)).x;
+    const baseShoulderSpan = span('UpperArm');
+
+    solver.apply({ heightM: baseHeightM, bodyBones: { hipWidth: 1.25 } });
+    expect(scale(bone('hips')).x).toBeGreaterThan(1.16);
+    expect(scale(bone('hips')).x).toBeLessThan(1.25);
+
+    solver.apply({ heightM: baseHeightM, bodyBones: { shoulderWidth: 1.22 } });
+    expect(scale(bone('upperChest')).x).toBeGreaterThan(1.15);
+    expect(span('UpperArm') / baseShoulderSpan).toBeGreaterThan(1.18);
+
+    solver.apply({ heightM: baseHeightM, bodyBones: { waistWidth: 0.78 } });
+    expect(scale(bone('spine')).x).toBeLessThan(0.84);
+
+    solver.apply({ heightM: baseHeightM, muscle: 0 });
+    const leanChest = scale(bone('upperChest')).x;
+    const leanArm = scale(bone('leftLowerArm')).x;
+    solver.apply({ heightM: baseHeightM, muscle: 1 });
+    expect(scale(bone('upperChest')).x / leanChest).toBeGreaterThan(1.25);
+    expect(scale(bone('leftLowerArm')).x / leanArm).toBeGreaterThan(1.22);
+
+    solver.apply({ heightM: baseHeightM, weight: 0 });
+    const lightWaist = scale(bone('spine')).x;
+    solver.apply({ heightM: baseHeightM, weight: 1 });
+    expect(scale(bone('spine')).x / lightWaist).toBeGreaterThan(1.32);
+
+    solver.apply({ heightM: baseHeightM, cartoon01: 0.45 });
+    const lowCartoonHead = scale(head).x;
+    const lowCartoonWaist = scale(bone('spine')).x;
+    solver.apply({ heightM: baseHeightM, cartoon01: 0.65 });
+    expect(scale(head).x / lowCartoonHead).toBeGreaterThan(1.08);
+    expect(scale(bone('spine')).x).toBeLessThan(lowCartoonWaist);
+  });
+
+  it('separates lateral socket spacing from arm length and the depth of the jacket hem', () => {
+    const { skeleton, bone, baseHeightM } = rig(archetype);
+    const solver = new AvatarProportionSolver(skeleton, { baseHeightM });
+    const span = (joint: string) => world(bone('left' + joint)).x - world(bone('right' + joint)).x;
+    const originalArms = span('UpperArm'), originalLegs = span('UpperLeg');
+    const bodyBones = { shoulderWidth: 1.16, waistWidth: 0.82, hipWidth: 1.14 };
+    solver.apply({ heightM: baseHeightM, bodyBones });
+    const arms = span('UpperArm'), legs = span('UpperLeg');
+    expect(arms / originalArms).toBeGreaterThan(1.10);
+    expect(arms / originalArms).toBeLessThan(1.16);
+    expect(legs / originalLegs).toBeGreaterThan(1.10);
+    expect(legs / originalLegs).toBeLessThan(1.14);
+    expect(Math.abs(scale(bone('hips')).z - scale(bone('spine')).z)).toBeLessThan(0.08);
+    solver.apply({ heightM: baseHeightM, bodyBones: { ...bodyBones, armLength: 1.14, torsoLength: 0.88 } });
+    expect(span('UpperArm')).toBeCloseTo(arms, 9);
+    expect(span('UpperLeg')).toBeCloseTo(legs, 9);
+    solver.reset();
+    expect(span('UpperArm')).toBe(originalArms);
+    expect(span('UpperLeg')).toBe(originalLegs);
+  });
+
+  it('keeps the inner thigh seam ordered without losing limb thickness or moving the knee', () => {
+    const { skeleton, bone, baseHeightM } = rig(archetype);
+    const solver = new AvatarProportionSolver(skeleton, { baseHeightM });
+    const thigh = bone('leftUpperLeg'), knee = bone('leftLowerLeg');
+    const index = skeleton.bones.indexOf(thigh);
+    const pivot = world(thigh), kneeY = world(knee).y;
+    // Two adjacent seam points straddle the center line. Both blend
+    // influences from the two legs, as on the HM08 trousers.
+    const seamY = pivot.y - pivot.x;
+    const points = [new Vector3(0.006, seamY, 0), new Vector3(-0.006, seamY, 0)];
+    const opposite = skeleton.bones.indexOf(bone('rightUpperLeg'));
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', new Float32BufferAttribute(points.flatMap(p => p.toArray()), 3));
+    geometry.setAttribute('skinIndex', new Uint16BufferAttribute([index, opposite, 0, 0, opposite, index, 0, 0], 4));
+    geometry.setAttribute('skinWeight', new Float32BufferAttribute([0.75, 0.25, 0, 0, 0.75, 0.25, 0, 0], 4));
+    const mesh = new SkinnedMesh(geometry);
+    mesh.bind(skeleton, new Matrix4());
+    for (const [hipWidth, limbThickness] of [[1, 1.2], [1.15, 0.85]] as const) {
+      solver.apply({ heightM: baseHeightM, bodyBones: { hipWidth, limbThickness } });
+      const a = mesh.getVertexPosition(0, new Vector3()), b = mesh.getVertexPosition(1, new Vector3());
+      expect(a.x).toBeGreaterThan(b.x);
+      expect(a.x - b.x).toBeCloseTo(0.012 * limbThickness, 6);
+      const palette = new Matrix4().multiplyMatrices(thigh.matrixWorld, skeleton.boneInverses[index]!);
+      const center = new Vector3(pivot.x, kneeY, pivot.z).applyMatrix4(palette);
+      expect(center.x).toBeCloseTo(world(thigh).x, 7);
+    }
+    geometry.dispose();
+  });
+
+  it('keeps weighted cuffs on the correct side of the wrist and ankle after shortening', () => {
+    const { skeleton, bone, baseHeightM } = rig(archetype);
+    const original = skeleton.boneInverses, saved = original.map(m => m.clone());
+    const solver = new AvatarProportionSolver(skeleton, { baseHeightM });
+    const hand = world(bone('leftHand')), foot = world(bone('leftFoot'));
+    const footLength = world(bone('leftToes')).distanceTo(foot);
+    const geometry = new BufferGeometry();
+    // Points along the two cuffs. The first point in each pair is farther
+    // up the limb and gets more weight from the forearm or shin.
+    const points = [hand.clone().add(new Vector3(-0.04, 0, 0)), hand.clone().add(new Vector3(-0.01, 0, 0)),
+      foot.clone().add(new Vector3(0, 0.04, 0)), foot.clone().add(new Vector3(0, 0.01, 0))];
+    const index = (name: string) => skeleton.bones.indexOf(bone('left' + name));
+    const wrist = [index('LowerArm'), index('Hand'), 0, 0], ankle = [index('LowerLeg'), index('Foot'), 0, 0];
+    const weights = [0.875, 0.125, 0, 0, 0.25, 0.75, 0, 0];
+    geometry.setAttribute('position', new Float32BufferAttribute(points.flatMap(p => p.toArray()), 3));
+    geometry.setAttribute('skinIndex', new Uint16BufferAttribute([...wrist, ...wrist, ...ankle, ...ankle], 4));
+    geometry.setAttribute('skinWeight', new Float32BufferAttribute([...weights, ...weights], 4));
+    const mesh = new SkinnedMesh(geometry);
+    mesh.bind(skeleton, new Matrix4());
+    const at = (i: number) => mesh.getVertexPosition(i, new Vector3());
+    const params = { heightM: 1.54, muscle: 0.95, weight: 0.65, bodyBones: { legLength: 0.9, limbThickness: 1.2 } };
+    solver.apply(params);
+    const ratio = params.heightM / baseHeightM;
+    expect(at(0).x).toBeLessThan(at(1).x);
+    expect(at(1).x).toBeLessThan(world(bone('leftHand')).x);
+    expect(at(2).y).toBeGreaterThan(at(3).y);
+    expect(at(3).y).toBeGreaterThan(world(bone('leftFoot')).y);
+    expect(world(bone('leftToes')).distanceTo(world(bone('leftFoot')))).toBeCloseTo(footLength * ratio, 8);
+    const first = points.map((_, i) => at(i));
+    solver.apply({ heightM: 1.92, bodyBones: { legLength: 1.12 } });
+    solver.apply(params);
+    expect(points.map((_, i) => at(i))).toEqual(first);
+    expect(at(1).x - at(0).x).toBeCloseTo(0.03 * ratio, 6);
+    solver.reset();
+    expect(skeleton.boneInverses).toBe(original);
+    expect(original).toEqual(saved);
+    geometry.dispose();
+  });
+
+  it('grounds soles and measures both actual leg chains across the height and length limits', () => {
+    const { skeleton, bone, hips, baseHeightM, offset } = rig(archetype);
+    const solver = new AvatarProportionSolver(skeleton, { baseHeightM });
+    const canonicalHips = world(hips).y;
+    const length = () => ['left', 'right'].reduce((sum, side) => {
+      const knee = world(bone(side + 'LowerLeg'));
+      return sum + knee.distanceTo(world(bone(side + 'UpperLeg'))) + knee.distanceTo(world(bone(side + 'Foot')));
+    }, 0);
+    const canonicalLegs = length();
+    let worstSole = 0, worstSpeed = 0;
+    for (const heightM of [1.45, 1.54, 1.74, 1.87, 2]) {
+      for (const legLength of [0.88, 1, 1.14]) for (const torsoLength of [0.88, 1, 1.14]) {
+        for (const wide of [true, false]) {
+          const result = solver.apply({
+            heightM, headScale: 1, muscle: wide ? 1 : 0, weight: wide ? 1 : 0, bodyBones: {
+              legLength, torsoLength, hipWidth: wide ? 1.25 : 0.82, limbThickness: wide ? 1.24 : 0.82,
+              shoulderWidth: wide ? 1.22 : 0.82, waistWidth: wide ? 0.78 : 1.25,
+            },
+          });
+          const ratio = heightM / baseHeightM;
+          const y = Math.min(world(bone('leftToes')).y, world(bone('rightToes')).y) - offset * ratio;
+          worstSole = Math.max(worstSole, result.soleDriftM, Math.abs(y));
+          expect(result.hipsRestY).toBe(hips.position.y);
+          expect(result.hipsHeightRatio).toBeCloseTo(world(hips).y / canonicalHips, 10);
+          expect(result.strideLengthScale).toBeCloseTo(length() / canonicalLegs, 10);
+          expect(result.strideLengthScale).toBeCloseTo(ratio * legLength, 10);
+          if (legLength === 1 && torsoLength === 1) expect(result.effectiveHeightM).toBeCloseTo(heightM, 9);
+          for (const speed of [2.1, 6.2]) {
+            const timeScale = speed / (speed * result.strideLengthScale);
+            worstSpeed = Math.max(worstSpeed, Math.abs(timeScale - 1 / (ratio * legLength)));
+          }
+        }
+      }
+    }
+    expect(worstSole).toBeLessThan(0.002);
+    expect(worstSpeed).toBeLessThan(0.02);
+  });
+
+  it('compensates before animated rotations, including bent elbows, knees, shoulders and fingers', () => {
+    const { vrm, bone, head, forehead, baseHeightM } = rig(archetype);
+    const solver = new AvatarProportionSolver(vrm, { baseHeightM });
+    const ratio = 1.94 / baseHeightM;
+    const oldFinger = bone('leftIndexDistal').position.x, oldArm = bone('leftLowerArm').position.x;
+    const oldShoulder = bone('rightShoulder').position.x, oldHip = bone('leftUpperLeg').position.x;
+    const socket = forehead.position.clone();
+    solver.apply({ heightM: 1.94, muscle: 1, weight: 0.95, cartoon01: 0.65, headScale: 1.21, bodyBones: {
+      shoulderWidth: 1.22, waistWidth: 0.78, hipWidth: 1.25, armLength: 1.14, legLength: 0.88, limbThickness: 1.24,
+    } });
+    expect(bone('leftLowerArm').position.x).toBeCloseTo(oldArm * ratio * 1.14);
+    expect(bone('rightShoulder').position.x).toBeCloseTo(oldShoulder * scale(bone('upperChest')).x, 9);
+    expect(bone('leftUpperLeg').position.x / oldHip).toBeGreaterThan(ratio);
+    expect(bone('leftUpperLeg').position.x / oldHip).toBeLessThan(ratio * 1.32);
+    expect(bone('leftIndexDistal').position.x).toBeCloseTo(oldFinger * (1 + (ratio - 1) / 2));
+    expect(scale(bone('leftLowerLeg')).x).toBeGreaterThan(1.24);
+    expect(scale(bone('upperChest')).x).toBeGreaterThan(scale(bone('spine')).x);
+    for (const name of ['hips', 'spine', 'chest', 'upperChest', 'neck']) {
+      bone(name).rotation.set(0.11, -0.07, 0.13);
+      expect(bone(name).scale.y).toBe(1);
+    }
+    for (const side of ['left', 'right']) {
+      for (const part of ['Shoulder', 'UpperArm', 'LowerArm', 'UpperLeg', 'LowerLeg']) {
+        const n = bone(side + part);
+        n.rotation.set(0.33, -0.78, 1.03);
+        expect(n.scale.y).toBe(1);
+        expect(scale(n).y).toBeCloseTo(1, 10);
+      }
+      for (const part of ['Hand', 'Foot', 'Toes', 'ThumbDistal']) {
+        bone(side + part).rotation.set(-0.23, 0.54, 0.42);
+        verifyUniform(bone(side + part), ratio);
+      }
+      expect(world(bone(side + 'LowerArm')).distanceTo(world(bone(side + 'UpperArm'))))
+        .toBeCloseTo(oldArm * ratio * 1.14, 10);
+    }
+    head.rotation.set(-0.2, 0.61, 0);
+    verifyUniform(head, ratio * 1.21 * 1.045);
+    expect(forehead.position).toEqual(socket);
+    expect(world(forehead).distanceTo(world(head))).toBeCloseTo(socket.length() * ratio * 1.21 * 1.045, 10);
+  });
+
+  it('solves from canonical local deltas without drift and restores the exact mixer baseline', () => {
+    const { nodes, bone, vrm, baseHeightM } = rig(archetype);
+    const snapshot = nodes.map(n => ({
+      position: n.position.clone(), scale: n.scale.clone(), rotation: n.quaternion.clone(), update: n.updateMatrix,
+    }));
+    const solver = new AvatarProportionSolver(new Map(nodes.map(n => [n.name, n])), { baseHeightM });
+    const deltas = new Map<string, [number, number, number]>([
+      ['leftEye', [0.008, -0.003, 0.004]], ['leftLowerLeg', [0, -0.025, 0]], ['leftUpperArmTwist', [0.006, 0, 0]],
+    ]);
+    const options = { jointPositionDeltas: deltas, vrmSolver: vrm };
+    const params = { heightM: 1.82, bodyBones: { shoulderWidth: 1.18, armLength: 1.08 } };
+    const first = solver.apply(params, options);
+    expect(first.strideLengthScale).toBeGreaterThan(1.82 / baseHeightM);
+    const rest = solver.getBoneRestPosition('hips')!;
+    const elbow = bone('leftLowerArm');
+    elbow.rotation.x = 0.69;
+    bone('hips').position.y = 4;
+    expect(solver.getBoneRestPosition('hips')!.y).toBe(rest.y);
+    rest.y = -5;
+    for (let i = 0; i < 8; i++) {
+      solver.apply({ heightM: 1.45, bodyBones: { legLength: 0.88 } });
+      expect(solver.apply(params, options)).toEqual(first);
+    }
+    expect(solver.getBoneRestPosition('hips')!.y).toBe(first.hipsRestY);
+    expect(solver.getBoneRestPosition('absent')).toBeUndefined();
+    expect(bone('leftEye').position.x).toBeCloseTo(0.041);
+    expect(bone('leftEye').position.y).toBeCloseTo(0.037);
+    expect(bone('leftUpperArmTwist').position.x).toBeCloseTo(0.136 * 1.82 / baseHeightM * 1.08);
+    expect(elbow.rotation.x).toBeCloseTo(0.69);
+    solver.reset();
+    for (const [i, n] of nodes.entries()) {
+      expect(n.position).toEqual(snapshot[i]!.position);
+      expect(n.scale).toEqual(snapshot[i]!.scale);
+      expect(n.quaternion.toArray()).toEqual(snapshot[i]!.rotation.toArray());
+      expect(n.updateMatrix).toBe(snapshot[i]!.update);
+    }
+  });
+});
+
+describe('skinned ground, hair and VRM synchronization', () => {
+  it('retains an explicit sole offset and local rest height after the actor moves to a raised stage', () => {
+    const { scene, bone, vrm, offset, baseHeightM } = rig();
+    const solver = new AvatarProportionSolver(vrm.humanoidBones, { baseHeightM, soleOffsetY: offset });
+    const params = { heightM: 2.4, bodyBones: { legLength: 1.12, torsoLength: 0.93 } };
+    const before = solver.apply(params);
+    scene.position.set(13, 3.75, -10);
+    scene.rotation.y = 1.23;
+    const after = solver.apply(params);
+    expect(world(bone('leftToes')).y - offset * 2 / baseHeightM).toBeCloseTo(3.75, 9);
+    expect(after.hipsRestY).toBeCloseTo(before.hipsRestY, 10);
+    expect(after.hipsHeightRatio).toBeCloseTo(before.hipsHeightRatio, 10);
+    expect(after.effectiveHeightM).toBeCloseTo(before.effectiveHeightM, 10);
+    expect(after.strideLengthScale).toBeCloseTo(2 * 1.12 / baseHeightM, 10);
+    expect(after.soleDriftM).toBeLessThan(0.002);
+  });
+
+  it('samples blended toe and heel skin weights when a live Body is available', () => {
+    const { scene, skeleton, bone, baseHeightM } = rig();
+    const foot = skeleton.bones.indexOf(bone('leftFoot')), toes = skeleton.bones.indexOf(bone('leftToes'));
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', new Float32BufferAttribute([0.1, 0, 0.1, 0.1, 0.001, -0.05], 3));
+    geometry.setAttribute('skinIndex', new Uint16BufferAttribute([foot, toes, 0, 0, foot, toes, 0, 0], 4));
+    geometry.setAttribute('skinWeight', new Float32BufferAttribute([0.15, 0.85, 0, 0, 0.93, 0.07, 0, 0], 4));
+    const body = new SkinnedMesh(geometry);
+    body.name = 'Body';
+    body.bind(skeleton, new Matrix4());
+    scene.add(Object.assign(new Group(), { name: 'Body' }), body);
+    const solver = new AvatarProportionSolver(scene, { baseHeightM });
+    for (const heightM of [1.45, 2]) for (const legLength of [0.88, 1.14]) {
+      const result = solver.apply({ heightM, bodyBones: { legLength } });
+      const y = Math.min(...[0, 1].map(i => body.getVertexPosition(i, new Vector3()).y));
+      expect(Math.abs(y)).toBeLessThan(0.002);
+      expect(result.soleDriftM).toBeCloseTo(Math.abs(y), 7);
+    }
+    geometry.dispose();
+  });
+
+  it('retains calibrated bind-space hair optics across skull scaling and translated scene roots', () => {
+    const { scene, vrm, skeleton } = rig();
+    scene.position.set(11, 2, -3);
+    scene.rotation.y = Math.PI * 0.25;
+    const center = new Vector3(0, 1.639, -0.002), radii = new Vector3(0.098, 0.121, 0.11);
+    const materials = [new AvatarHairMaterial(), new AvatarHairMaterial()];
+    const solver = new AvatarProportionSolver(skeleton, { hairCenter: center, hairRadii: radii });
+    const refresh = vi.spyOn(vrm, 'refreshRestPose');
+    const options = { hairMaterials: materials, vrmSolver: vrm };
+    solver.apply({ heightM: 2, headScale: 1.25 }, options);
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(materials[0]!.uHairCenter.value).toEqual(center);
+    const jointPositionDeltas = new Map<string, [number, number, number]>([
+      ['head', [0.001, 0.012, 0.002]], ['neck', [0, -0.002, 0]], ['leftEye', [0.004, 0, 0]],
+    ]);
+    for (let i = 0; i < 4; i++) solver.apply({ heightM: 1.45 }, { ...options, jointPositionDeltas });
+    for (const m of materials) {
+      expect(m.uHairCenter.value).toEqual(center);
+      expect(m.uHairRadii.value).toEqual(radii);
+    }
+    const alternate = new Vector3(0.12, 0.15, 0.13);
+    solver.apply({}, { ...options, baseHairCenter: center, baseHairRadii: alternate });
+    expect(materials[1]!.uHairRadii.value).toEqual(alternate);
+    solver.reset();
+    for (const m of materials) {
+      expect(m.uHairCenter.value).toEqual(center);
+      expect(m.uHairRadii.value).toEqual(radii);
+      m.dispose();
+    }
+  });
+
+  it('moves Tier 2 pivots once, preserves Tier 1 scale, and never modifies shared source inverses', () => {
+    const { skeleton, bone, baseHeightM } = rig('mpfb2_anny_hm08');
+    const original = skeleton.boneInverses, cache = skeleton.clone();
+    const saved = original.map(m => m.clone());
+    const joint = bone('leftEye'), id = skeleton.bones.indexOf(joint);
+    const newCenter = world(joint).add(new Vector3(0.005, 0.015, -0.011));
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', new Float32BufferAttribute([
+      ...newCenter.toArray(), ...newCenter.clone().add(new Vector3(0.01, 0, 0)).toArray(),
+    ], 3));
+    geometry.setAttribute('skinIndex', new Uint16BufferAttribute([id, 0, 0, 0, id, 0, 0, 0], 4));
+    geometry.setAttribute('skinWeight', new Float32BufferAttribute([1, 0, 0, 0, 1, 0, 0, 0], 4));
+    const eye = new SkinnedMesh(geometry);
+    eye.bind(skeleton, new Matrix4());
+    const solver = new AvatarProportionSolver(skeleton, { baseHeightM });
+    const jointPositionDeltas = new Map<string, [number, number, number]>([
+      ['spine', [0, 0.01, 0]], ['head', [0, 0.005, -0.011]], ['leftEye', [0.005, 0, 0]],
+    ]);
+    for (const headScale of [1, 1.2, 0.85, 1.2]) {
+      solver.apply({ headScale }, { jointPositionDeltas });
+      const pivot = eye.getVertexPosition(0, new Vector3());
+      expect(pivot.distanceTo(world(joint))).toBeLessThan(1e-6);
+      expect(pivot.distanceTo(eye.getVertexPosition(1, new Vector3()))).toBeCloseTo(0.01 * headScale, 6);
+      expect(cache.boneInverses).toEqual(saved);
+    }
+    const previous = joint.position.clone();
+    jointPositionDeltas.set('leftEye', [NaN, 0, 0]);
+    expect(() => solver.apply({}, { jointPositionDeltas })).toThrow(/leftEye/);
+    expect(joint.position).toEqual(previous);
+    solver.reset();
+    expect(skeleton.boneInverses).toBe(original);
+    geometry.dispose();
+  });
+
+  it('refreshes the procedural roll frame and scrub snapshot after a deliberate rest rotation', () => {
+    const { bone, vrm } = rig();
+    const src = bone('leftUpperArm'), dst = bone('leftUpperArmTwist');
+    src.rotation.x = 0.4;
+    dst.rotation.x = 0.1;
+    src.position.x += 0.06;
+    const restX = src.position.x;
+    vrm.refreshRestPose();
+    src.rotation.x = 1;
+    vrm.step(0);
+    expect(dst.rotation.x).toBeCloseTo(0.4);
+    src.position.x = 100;
+    vrm.evaluateAtTime(0, () => {});
+    expect(src.position.x).toBe(restX);
+    expect(src.rotation.x).toBeCloseTo(0.4);
+    expect(dst.rotation.x).toBeCloseTo(0.1);
+  });
+
+  it('refreshes four removable hair chains without capturing live inertia or stale tips', () => {
+    const { vrm, head } = rig();
+    const solver = new AvatarProportionSolver(vrm);
+    const chains = Array.from({ length: 4 }, (_, i) => {
+      const joint = new Bone(), tip = new Bone();
+      head.add(joint);
+      joint.add(tip);
+      joint.position.set(i * 0.02, 0.12, 0.1);
+      tip.position.set(0, -0.065, 0.01);
+      return { joint, tip };
+    });
+    const source = {
+      scene: head, nodes: [head, ...chains.flatMap(c => [c.joint, c.tip])],
+      userData: { VRMC_springBone: { springs: chains.map((_, i) => ({
+        center: 0, joints: [{ node: 1 + i * 2, gravityDir: [1, 0, 0], gravityPower: 0.2 }, { node: 2 + i * 2 }],
+      })) } },
+    };
+    const remove = vrm.registerSpringChains(source);
+    expect(() => vrm.registerSpringChains(source)).toThrow(/registered/);
+    const identity = new Quaternion();
+    for (let i = 0; i < 24; i++) {
+      vrm.step(0.1);
+      expect(chains[0]!.joint.quaternion.angleTo(identity)).toBeGreaterThan(0.01);
+      for (const c of chains) c.tip.position.set(i % 2 ? 0.021 : -0.016, -0.073, 0.02);
+      solver.apply({ heightM: i % 2 ? 2 : 1.45, headScale: i % 2 ? 1.25 : 0.85 });
+      for (const { joint, tip } of chains) {
+        expect(joint.quaternion.angleTo(identity)).toBeLessThan(1e-7);
+        expect(world(tip).distanceTo(world(joint))).toBeCloseTo(tip.position.length() * scale(head).x, 8);
+      }
+      vrm.step(1 / 60);
+      expect(chains[0]!.joint.quaternion.angleTo(identity)).toBeLessThan(0.1);
+    }
+    remove();
+    remove();
+    vrm.step(0.1);
+    expect(chains[0]!.joint.quaternion.angleTo(identity)).toBeLessThan(1e-7);
+  });
+
+  it('refits a length-edited capsule without doubling its inherited radius or accumulating offset', () => {
+    const scene = new Group(), leg = new Bone(), foot = new Bone(), coat = new Bone(), tip = new Bone();
+    scene.add(leg, coat);
+    leg.add(foot);
+    coat.add(tip);
+    foot.position.y = tip.position.y = -1;
+    const capsule = { offset: [-0.1, -1, 0], tail: [0.1, -1, 0], radius: 0.12 };
+    const solver = new VrmCoreSolver({ scene, nodes: [leg, foot, coat, tip], userData: {
+      VRMC_vrm: { humanoid: { humanBones: { leftLowerLeg: { node: 0 }, leftFoot: { node: 1 } } } },
+      VRMC_springBone: {
+        colliders: [{ node: 0, shape: { capsule } }], colliderGroups: [{ colliders: [0] }],
+        springs: [{ joints: [{ node: 2 }, { node: 3 }], colliderGroups: [0] }],
+      },
+    } });
+    for (const length of [1.5, 0.8, 1.5, 1.5]) {
+      leg.scale.set(2, 1, 2);
+      foot.position.y = tip.position.y = -length;
+      solver.refreshRestPose();
+      solver.step(1 / 60);
+      expect(world(tip).length()).toBeCloseTo(length, 8);
+      expect(world(tip).distanceTo(world(foot))).toBeCloseTo(0.24, 8);
+      expect(capsule.offset).toEqual([-0.1, -1, 0]);
+    }
+  });
+});

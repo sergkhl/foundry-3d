@@ -1,0 +1,227 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://foundry-3d.local/contracts/humanoid-rig-v1.schema.json",
+  "title": "HumanoidRigV1",
+  "description": "Canonical Foundry 3D VRM 1.0 Wire-Standard Core humanoid skeleton contract: ground root + 54 VRMC_vrm humanoid bones + 4 default (8 max) procedural VRMC_node_constraint roll-twist bones + VRMC_springBone + rigid Socket_* attachment nodes, zero-roll world-aligned T-pose in glTF Y-up +Z-forward.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "coordinateSystem",
+    "restPose",
+    "rootBone",
+    "humanoidBones",
+    "twistBones",
+    "limits"
+  ],
+  "x-canonical-bones": {
+    "root": "root",
+    "core54": [
+      "hips",
+      "spine",
+      "chest",
+      "upperChest",
+      "neck",
+      "head",
+      "leftEye",
+      "rightEye",
+      "leftShoulder",
+      "leftUpperArm",
+      "leftLowerArm",
+      "leftHand",
+      "leftThumbMetacarpal",
+      "leftThumbProximal",
+      "leftThumbDistal",
+      "leftIndexProximal",
+      "leftIndexIntermediate",
+      "leftIndexDistal",
+      "leftMiddleProximal",
+      "leftMiddleIntermediate",
+      "leftMiddleDistal",
+      "leftRingProximal",
+      "leftRingIntermediate",
+      "leftRingDistal",
+      "leftLittleProximal",
+      "leftLittleIntermediate",
+      "leftLittleDistal",
+      "rightShoulder",
+      "rightUpperArm",
+      "rightLowerArm",
+      "rightHand",
+      "rightThumbMetacarpal",
+      "rightThumbProximal",
+      "rightThumbDistal",
+      "rightIndexProximal",
+      "rightIndexIntermediate",
+      "rightIndexDistal",
+      "rightMiddleProximal",
+      "rightMiddleIntermediate",
+      "rightMiddleDistal",
+      "rightRingProximal",
+      "rightRingIntermediate",
+      "rightRingDistal",
+      "rightLittleProximal",
+      "rightLittleIntermediate",
+      "rightLittleDistal",
+      "leftUpperLeg",
+      "leftLowerLeg",
+      "leftFoot",
+      "leftToes",
+      "rightUpperLeg",
+      "rightLowerLeg",
+      "rightFoot",
+      "rightToes"
+    ],
+    "optionalHumanoid": ["jaw"],
+    "defaultTwist4": [
+      {
+        "name": "leftUpperArmTwist",
+        "parent": "leftUpperArm",
+        "source": "leftUpperArm",
+        "rollAxis": "X",
+        "weight": 0.5
+      },
+      {
+        "name": "rightUpperArmTwist",
+        "parent": "rightUpperArm",
+        "source": "rightUpperArm",
+        "rollAxis": "X",
+        "weight": 0.5
+      },
+      {
+        "name": "leftLowerArmTwist",
+        "parent": "leftLowerArm",
+        "source": "leftHand",
+        "rollAxis": "X",
+        "weight": 0.5
+      },
+      {
+        "name": "rightLowerArmTwist",
+        "parent": "rightLowerArm",
+        "source": "rightHand",
+        "rollAxis": "X",
+        "weight": 0.5
+      }
+    ],
+    "optionalTwist4": [
+      {
+        "name": "leftUpperLegTwist",
+        "parent": "leftUpperLeg",
+        "source": "leftUpperLeg",
+        "rollAxis": "Y",
+        "weight": 0.5
+      },
+      {
+        "name": "rightUpperLegTwist",
+        "parent": "rightUpperLeg",
+        "source": "rightUpperLeg",
+        "rollAxis": "Y",
+        "weight": 0.5
+      },
+      {
+        "name": "leftLowerLegTwist",
+        "parent": "leftLowerLeg",
+        "source": "leftFoot",
+        "rollAxis": "Y",
+        "weight": 0.5
+      },
+      {
+        "name": "rightLowerLegTwist",
+        "parent": "rightLowerLeg",
+        "source": "rightFoot",
+        "rollAxis": "Y",
+        "weight": 0.5
+      }
+    ],
+    "standardSockets": [
+      "Socket_HeadTop",
+      "Socket_Forehead",
+      "Socket_EyeBridge",
+      "Socket_Chest",
+      "Socket_Back",
+      "Socket_Waist",
+      "Socket_LeftHand",
+      "Socket_RightHand"
+    ]
+  },
+  "properties": {
+    "schemaVersion": { "type": "string", "const": "1.0.0" },
+    "coordinateSystem": {
+      "type": "string",
+      "const": "gltf_yup_plusz_forward"
+    },
+    "restPose": {
+      "type": "string",
+      "const": "zero_roll_world_aligned_t_pose"
+    },
+    "rootBone": { "type": "string", "const": "root" },
+    "heightM": { "type": "number", "minimum": 0.5, "maximum": 3.0 },
+    "humanoidBones": {
+      "type": "object",
+      "description": "Map of canonical VRMC_vrm humanoid bone names to glTF node indices.",
+      "minProperties": 54,
+      "additionalProperties": { "type": "integer", "minimum": 0 }
+    },
+    "twistBones": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "parent", "source", "rollAxis", "weight"],
+        "properties": {
+          "name": { "type": "string" },
+          "parent": { "type": "string" },
+          "source": { "type": "string" },
+          "rollAxis": { "type": "string", "enum": ["X", "Y", "Z"] },
+          "weight": { "type": "number", "minimum": 0, "maximum": 1 }
+        }
+      }
+    },
+    "springBoneChains": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "joints", "stiffness", "dragForce"],
+        "properties": {
+          "name": { "type": "string" },
+          "joints": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string" }
+          },
+          "stiffness": { "type": "number", "minimum": 0 },
+          "dragForce": { "type": "number", "minimum": 0, "maximum": 1 },
+          "gravityPower": { "type": "number", "minimum": 0 },
+          "hitRadius": { "type": "number", "minimum": 0 }
+        }
+      }
+    },
+    "sockets": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^Socket_[A-Za-z0-9_]+$"
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "maxWeightsPerVertex",
+        "maxTotalSkinJoints",
+        "maxSplitHeadVertices",
+        "maxSplitHeadMorphVramMiB",
+        "maxMobileDressedTriangles"
+      ],
+      "properties": {
+        "maxWeightsPerVertex": { "type": "integer", "const": 4 },
+        "maxTotalSkinJoints": { "type": "integer", "const": 96 },
+        "maxSplitHeadVertices": { "type": "integer", "const": 7000 },
+        "maxSplitHeadMorphVramMiB": { "type": "number", "const": 7.5 },
+        "maxMobileDressedTriangles": { "type": "integer", "const": 15000 }
+      }
+    }
+  }
+}

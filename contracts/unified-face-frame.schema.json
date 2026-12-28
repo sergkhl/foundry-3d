@@ -1,0 +1,184 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://foundry-3d.local/contracts/unified-face-frame.schema.json",
+  "title": "UnifiedFaceFrame",
+  "description": "Canonical hardware-agnostic facial performance frame (~76 floats = 304 bytes) built on OpenXR-63 Core (XR_FB_face_tracking2 / XR_ANDROID_face_tracking 0..62), Unified Tongue (5 directional), Decoupled Binocular Gaze, Head Pose, and Stylized Extras, projecting losslessly to ARKit-52.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "timestampSec",
+    "source",
+    "confidence",
+    "openxr63",
+    "tongue",
+    "gaze",
+    "head"
+  ],
+  "x-openxr63-names": [
+    "BROW_LOWERER_L",
+    "BROW_LOWERER_R",
+    "CHEEK_PUFF_L",
+    "CHEEK_PUFF_R",
+    "CHEEK_RAISER_L",
+    "CHEEK_RAISER_R",
+    "CHEEK_SUCK_L",
+    "CHEEK_SUCK_R",
+    "CHIN_RAISER_B",
+    "CHIN_RAISER_T",
+    "DIMPLER_L",
+    "DIMPLER_R",
+    "EYES_CLOSED_L",
+    "EYES_CLOSED_R",
+    "EYES_LOOK_DOWN_L",
+    "EYES_LOOK_DOWN_R",
+    "EYES_LOOK_LEFT_L",
+    "EYES_LOOK_LEFT_R",
+    "EYES_LOOK_RIGHT_L",
+    "EYES_LOOK_RIGHT_R",
+    "EYES_LOOK_UP_L",
+    "EYES_LOOK_UP_R",
+    "INNER_BROW_RAISER_L",
+    "INNER_BROW_RAISER_R",
+    "JAW_DROP",
+    "JAW_SIDEWAYS_LEFT",
+    "JAW_SIDEWAYS_RIGHT",
+    "JAW_THRUST",
+    "LID_TIGHTENER_L",
+    "LID_TIGHTENER_R",
+    "LIP_CORNER_DEPRESSOR_L",
+    "LIP_CORNER_DEPRESSOR_R",
+    "LIP_CORNER_PULLER_L",
+    "LIP_CORNER_PULLER_R",
+    "LIP_FUNNELER_LB",
+    "LIP_FUNNELER_LT",
+    "LIP_FUNNELER_RB",
+    "LIP_FUNNELER_RT",
+    "LIP_PRESSOR_L",
+    "LIP_PRESSOR_R",
+    "LIP_PUCKER_L",
+    "LIP_PUCKER_R",
+    "LIP_STRETCHER_L",
+    "LIP_STRETCHER_R",
+    "LIP_SUCK_LB",
+    "LIP_SUCK_LT",
+    "LIP_SUCK_RB",
+    "LIP_SUCK_RT",
+    "LIP_TIGHTENER_L",
+    "LIP_TIGHTENER_R",
+    "LIPS_TOWARD",
+    "LOWER_LIP_DEPRESSOR_L",
+    "LOWER_LIP_DEPRESSOR_R",
+    "MOUTH_LEFT",
+    "MOUTH_RIGHT",
+    "NOSE_WRINKLER_L",
+    "NOSE_WRINKLER_R",
+    "OUTER_BROW_RAISER_L",
+    "OUTER_BROW_RAISER_R",
+    "UPPER_LID_RAISER_L",
+    "UPPER_LID_RAISER_R",
+    "UPPER_LIP_RAISER_L",
+    "UPPER_LIP_RAISER_R"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "timestampSec": {
+      "type": "number",
+      "minimum": 0
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "gnm_metal_video",
+        "gnm_jax_fitter",
+        "mediapipe_webcam",
+        "iphone_truedepth_udp",
+        "lam_int8_server",
+        "lam_int8_local",
+        "audio_dsp",
+        "openxr_fb2",
+        "openxr_android",
+        "synthetic"
+      ]
+    },
+    "privacyZone": {
+      "type": "string",
+      "enum": ["local_only", "vps_self_hosted", "cloud_gpu"],
+      "default": "local_only"
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "openxr63": {
+      "type": "array",
+      "description": "63 normalized [0..1] OpenXR facial expression weights in canonical XR_FB_face_tracking2 order (indices 0..62).",
+      "minItems": 63,
+      "maxItems": 63,
+      "items": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+      }
+    },
+    "tongue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["out", "left", "right", "up", "down"],
+      "properties": {
+        "out": { "type": "number", "minimum": 0, "maximum": 1 },
+        "left": { "type": "number", "minimum": 0, "maximum": 1 },
+        "right": { "type": "number", "minimum": 0, "maximum": 1 },
+        "up": { "type": "number", "minimum": 0, "maximum": 1 },
+        "down": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "gaze": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["leftYawRad", "leftPitchRad", "rightYawRad", "rightPitchRad"],
+      "properties": {
+        "leftYawRad": { "type": "number", "minimum": -1.2, "maximum": 1.2 },
+        "leftPitchRad": { "type": "number", "minimum": -1.2, "maximum": 1.2 },
+        "rightYawRad": { "type": "number", "minimum": -1.2, "maximum": 1.2 },
+        "rightPitchRad": { "type": "number", "minimum": -1.2, "maximum": 1.2 }
+      }
+    },
+    "head": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rotationQuat", "translationM"],
+      "properties": {
+        "rotationQuat": {
+          "type": "array",
+          "description": "Unit quaternion [x, y, z, w] in glTF Y-up +Z-forward coordinates.",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": { "type": "number" }
+        },
+        "translationM": {
+          "type": "array",
+          "description": "Head translation [x, y, z] in meters relative to neutral calibration.",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": { "type": "number" }
+        }
+      }
+    },
+    "extras": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "earTwitchLeft": { "type": "number", "minimum": 0, "maximum": 1 },
+        "earTwitchRight": { "type": "number", "minimum": 0, "maximum": 1 },
+        "earFlatten": { "type": "number", "minimum": 0, "maximum": 1 },
+        "tailWagLeft": { "type": "number", "minimum": 0, "maximum": 1 },
+        "tailWagRight": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    }
+  }
+}

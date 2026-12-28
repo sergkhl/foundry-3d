@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://foundry-3d.local/contracts/avatar-recipe.schema.json",
+  "title": "AvatarRecipe",
+  "description": "Lightweight (~1.5 KB) persistent avatar customization recipe for runtime avatar customization and offline baking.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "baseArchetype",
+    "shaderMode",
+    "proportions",
+    "palette",
+    "wearables"
+  ],
+  "properties": {
+    "schemaVersion": { "type": "string", "enum": ["1.0.0", "1.1.0"] },
+    "displayName": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "baseArchetype": {
+      "type": "string",
+      "enum": ["hero_tripo_p2", "mpfb2_anny_hm08"],
+      "default": "hero_tripo_p2",
+      "description": "Canonical base archetype is hero_tripo_p2; legacy mpfb2_anny_hm08 is accepted on input and auto-migrated to hero_tripo_p2."
+    },
+    "heroAssetId": {
+      "type": "string",
+      "description": "Optional bespoke hero asset ID when baseArchetype is hero_tripo_p2."
+    },
+    "shaderMode": {
+      "type": "string",
+      "enum": ["stylized-pbr", "cel"]
+    },
+    "celStrength": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "default": 0
+    },
+    "proportions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cartoon01", "heightM", "gender", "age", "muscle", "weight"],
+      "properties": {
+        "cartoon01": {
+          "type": "number",
+          "description": "Stylization dial; locked default recommended range 0.45 to 0.65.",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.55
+        },
+        "heightM": { "type": "number", "minimum": 1.45, "maximum": 2.0, "default": 1.74 },
+        "gender": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 },
+        "age": { "type": "number", "minimum": 0.15, "maximum": 0.85, "default": 0.32 },
+        "muscle": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.45 },
+        "weight": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.45 },
+        "headScale": { "type": "number", "minimum": 0.85, "maximum": 1.25, "default": 1.04 },
+        "eyeScale": { "type": "number", "minimum": 0.85, "maximum": 1.35, "default": 1.12 },
+        "jawWidth": { "type": "number", "minimum": -1, "maximum": 1, "default": 0 },
+        "noseBridge": { "type": "number", "minimum": -1, "maximum": 1, "default": 0 },
+        "browHeight": { "type": "number", "minimum": -1, "maximum": 1, "default": 0 },
+        "bodyBones": {
+          "type": "object",
+          "description": "Optional Tier 1 per-bone proportion multipliers bounded to anatomical and clip-safe ranges.",
+          "additionalProperties": false,
+          "properties": {
+            "shoulderWidth": { "type": "number", "minimum": 0.82, "maximum": 1.22, "default": 1.0 },
+            "waistWidth": { "type": "number", "minimum": 0.78, "maximum": 1.25, "default": 1.0 },
+            "hipWidth": { "type": "number", "minimum": 0.82, "maximum": 1.25, "default": 1.0 },
+            "torsoLength": { "type": "number", "minimum": 0.88, "maximum": 1.14, "default": 1.0 },
+            "legLength": { "type": "number", "minimum": 0.88, "maximum": 1.14, "default": 1.0 },
+            "armLength": { "type": "number", "minimum": 0.88, "maximum": 1.14, "default": 1.0 },
+            "limbThickness": { "type": "number", "minimum": 0.82, "maximum": 1.24, "default": 1.0 }
+          }
+        }
+      }
+    },
+    "palette": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["skinHex", "hairHex", "irisHex", "suitPrimaryHex", "suitAccentHex"],
+      "properties": {
+        "skinHex": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "hairHex": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "irisHex": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "irisRimHex": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "suitPrimaryHex": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "suitSecondaryHex": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "suitAccentHex": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "metalTrimHex": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }
+      }
+    },
+    "wearables": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hair", "undersuit", "boots"],
+      "properties": {
+        "hair": {
+          "type": "string",
+          "default": "hair_swept_part",
+          "description": "Hairstyle asset ID. Canonical IDs: hair_swept_part, hair_textured_crop, hair_feathered_layers, hair_bound_knot. Legacy IDs are auto-migrated."
+        },
+        "undersuit": { "type": "string" },
+        "outerwear": { "type": ["string", "null"], "default": null },
+        "gloves": { "type": ["string", "null"], "default": null },
+        "boots": { "type": "string" },
+        "headAccessory": { "type": ["string", "null"], "default": null },
+        "faceAccessory": { "type": ["string", "null"], "default": null },
+        "backAccessory": { "type": ["string", "null"], "default": null }
+      }
+    },
+    "bakedAsset": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "recipeHash": { "type": "string" },
+        "glbUrl": { "type": "string" },
+        "tier": { "type": "string", "enum": ["desktop", "mobile"] }
+      }
+    }
+  }
+}

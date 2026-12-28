@@ -1,0 +1,79 @@
+{
+  "id": "protagonist-hair-v1",
+  "category": "wearable",
+  "version": "1.0.0",
+  "license": "CC-BY-4.0",
+  "description": "Four canonical single-mesh sculpted protagonist hairstyles with KTX2 maps and VRMC spring physics.",
+  "source": "Foundry Wave 2B cross-family A/B winners (Offline + Tripo feathered layers)",
+  "files": [
+    {
+      "role": "hair_swept_part_glb",
+      "path": "wearables/protagonist-hair-v1/hair_swept_part_desktop.glb",
+      "sha256": "533453bd3d1be17d99136ac3507d5fd382f5635c9aca68a660931c0723ab3889",
+      "sizeBytes": 2470528,
+      "tier": "desktop"
+    },
+    {
+      "role": "hair_swept_part_glb",
+      "path": "wearables/protagonist-hair-v1/hair_swept_part_mobile.glb",
+      "sha256": "773ba79f2dbff8e2955d4b034970b0b17b51b009fa304efb79e97887a05110df",
+      "sizeBytes": 979168,
+      "tier": "mobile"
+    },
+    {
+      "role": "hair_textured_crop_glb",
+      "path": "wearables/protagonist-hair-v1/hair_textured_crop_desktop.glb",
+      "sha256": "3329832d25f2c14882106eb94760e794df58601523a3c449b009545e10b6ad70",
+      "sizeBytes": 2482880,
+      "tier": "desktop"
+    },
+    {
+      "role": "hair_textured_crop_glb",
+      "path": "wearables/protagonist-hair-v1/hair_textured_crop_mobile.glb",
+      "sha256": "58475e04b56bd0213f376f25ad901455f602d84b6a1c23323905727eb48580d0",
+      "sizeBytes": 988168,
+      "tier": "mobile"
+    },
+    {
+      "role": "hair_feathered_layers_glb",
+      "path": "wearables/protagonist-hair-v1/hair_feathered_layers_desktop.glb",
+      "sha256": "b4b896f7c566e1a8d5a733b92d8c0aca6a7caac121a2e838ffbbeffdeae7e693",
+      "sizeBytes": 1932080,
+      "tier": "desktop"
+    },
+    {
+      "role": "hair_feathered_layers_glb",
+      "path": "wearables/protagonist-hair-v1/hair_feathered_layers_mobile.glb",
+      "sha256": "71b540723d39d4e133b99858ac62d57dcaba22c111b7d579898ede89d438dac9",
+      "sizeBytes": 865228,
+      "tier": "mobile"
+    },
+    {
+      "role": "hair_bound_knot_glb",
+      "path": "wearables/protagonist-hair-v1/hair_bound_knot_desktop.glb",
+      "sha256": "0b1476eade7edceb872eb836f0299f1817e3e9e2891550b35f8eb7279f9fd6e6",
+      "sizeBytes": 2456864,
+      "tier": "desktop"
+    },
+    {
+      "role": "hair_bound_knot_glb",
+      "path": "wearables/protagonist-hair-v1/hair_bound_knot_mobile.glb",
+      "sha256": "a289748ff99fe65fc3d0982d50803ffeea06322972716545b8d1f247923a937d",
+      "sizeBytes": 973556,
+      "tier": "mobile"
+    }
+  ],
+  "metadata": {
+    "fits": {
+      "hero_tripo_p2": "protagonist-human-v1"
+    },
+    "styles": [
+      "hair_swept_part",
+      "hair_textured_crop",
+      "hair_feathered_layers",
+      "hair_bound_knot"
+    ],
+    "proxyNormal": "_PROXY_NORMAL",
+    "geometryStyle": "sculpted"
+  }
+}

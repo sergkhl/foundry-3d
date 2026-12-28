@@ -1,0 +1,416 @@
+import { assert, describe, expect, it, vi } from 'vitest';
+import {
+  AttachedBindMode, Bone, BufferGeometry, Color, CompressedArrayTexture, CompressedTexture,
+  DetachedBindMode, DoubleSide, Float32BufferAttribute, Group, Int8BufferAttribute,
+  InterleavedBuffer, InterleavedBufferAttribute, Matrix4, Mesh, MeshStandardMaterial,
+  RGBA_ASTC_4x4_Format, Skeleton, SkinnedMesh, SRGBColorSpace, Texture,
+  Uint8BufferAttribute, Uint16BufferAttribute, Vector3,
+} from 'three/webgpu';
+import {
+  ARKIT_NAMES, AvatarLiveRig, AvatarMaterial, CageProjector, bakeAvatarToTwoDrawCalls,
+  createAvatarMaterial, updateCompressedArrayLayer,
+} from '../index.js';
+
+function skeletonOf(...names: string[]) {
+  const bones = names.map(name => Object.assign(new Bone(), { name }));
+  for (const child of bones.slice(1)) bones[0]!.add(child);
+  return new Skeleton(bones);
+}
+
+function skin(skeleton: Skeleton, triangles = 1, head = false) {
+  const g = new BufferGeometry();
+  const n = triangles * 3;
+  const p = new Float32BufferAttribute(n * 3, 3);
+  const weights = new Uint8BufferAttribute(n * 4, 4, true);
+  const uv = new InterleavedBufferAttribute(new InterleavedBuffer(new Float32Array(n * 3), 3), 2, 1);
+  for (let i = 0; i < n; i++) {
+    const x = Number(i % 3 === 1), y = Number(i % 3 === 2);
+    p.setXYZ(i, Math.floor(i / 3) * 2 + x, y, 0);
+    uv.setXY(i, x, y);
+    weights.setX(i, 1);
+  }
+  g.setAttribute('position', p);
+  g.setAttribute('uv', uv);
+  g.setAttribute('skinWeight', weights);
+  g.setAttribute('skinIndex', new Uint16BufferAttribute(n * 4, 4));
+  g.setIndex(Array.from({ length: n }, (_, i) => i));
+  if (head) {
+    g.morphTargetsRelative = true;
+    g.morphAttributes.position = ARKIT_NAMES.map(name => Object.assign(new Float32BufferAttribute(n * 3, 3), { name }));
+  }
+  const mesh = new SkinnedMesh(g, new MeshStandardMaterial());
+  mesh.bind(skeleton, new Matrix4());
+  return mesh;
+}
+
+function fixture() {
+  const skeleton = skeletonOf('hips', 'leftUpperArm');
+  const body = skin(skeleton, 3);
+  body.geometry.setAttribute('_region_id', new Uint8BufferAttribute([31, 31, 31, 0, 0, 0, 2, 2, 2], 1));
+  const head = skin(skeleton, 1, true);
+  return { skeleton, body, head };
+}
+
+function ktx(seed: number, size = 4) {
+  return new CompressedTexture([{
+    width: size, height: size, data: new Uint8Array(size * size).fill(seed),
+  }], size, size, RGBA_ASTC_4x4_Format);
+}
+
+describe('shared skeleton live edits', () => {
+  it('binds 10 parts without changing the palette, combines overlapping masks and clears bit 31', () => {
+    const { skeleton, body, head } = fixture();
+    const inverses = skeleton.boneInverses.map(m => m.clone());
+    const rig = new AvatarLiveRig(skeleton);
+    rig.mount('head', head);
+    for (let i = 0; i < 8; i++) {
+      const garment = skin(skeletonOf('leftUpperArm'));
+      const source = garment.geometry;
+      garment.bindMode = DetachedBindMode;
+      rig.mount('slot' + i, garment, { hideRegionMask: i < 2 ? 1 : 0 });
+      expect(garment.skeleton).toBe(skeleton);
+      expect(garment.bindMode).toBe(AttachedBindMode);
+      expect(garment.geometry.getAttribute('skinIndex').getX(0)).toBe(1);
+      expect(source.getAttribute('skinIndex').getX(0)).toBe(0);
+    }
+    rig.mount('body', body);
+    expect(rig.parts.size).toBe(10);
+    expect(skeleton.boneInverses).toEqual(inverses);
+    expect(body.material).toBeInstanceOf(AvatarMaterial);
+    const material = body.material;
+    assert.instanceOf(material, AvatarMaterial);
+    const version = material.version;
+    rig.setRegionHidden(31, true);
+    expect(material.uHideRegionMask.value).toBe(0x80000001);
+    rig.unmount('slot0');
+    expect(rig.hideRegionMask).toBe(0x80000001);
+    rig.mount('slot1', skin(skeleton));
+    expect(rig.hideRegionMask).toBe(0x80000000);
+    rig.setRegionHidden(31, false);
+    expect(material.uHideRegionMask.value).toBe(0);
+    expect(material.version).toBe(version);
+    expect(() => rig.setRegionHidden(32, true)).toThrow(/Region/);
+    expect(() => rig.mount('boots', body)).toThrow(/two slots/);
+  });
+
+  it('keeps a rigid prop socket-local and out of the joint palette', () => {
+    const skeleton = skeletonOf('hips', 'head');
+    const socket = Object.assign(new Group(), { name: 'Socket_Forehead' });
+    skeleton.bones[1]!.add(socket);
+    const rig = new AvatarLiveRig(skeleton);
+    const goggles = new Mesh();
+    goggles.position.z = 0.1;
+    rig.mountSocket('Socket_Forehead', goggles);
+    expect(goggles.parent).toBe(socket);
+    expect(goggles.position.z).toBe(0.1);
+    expect(skeleton.bones).toHaveLength(2);
+    expect(() => rig.mountSocket('Socket_Forehead', skin(skeleton))).toThrow(/rigid/);
+    expect(() => rig.mountSocket('Socket_Forehead', rig.root)).toThrow(/Cyclic/);
+    expect(() => rig.mountSocket('head', new Group())).toThrow(/Socket/);
+    expect(() => new AvatarLiveRig(skeletonOf('hips', 'Socket_Hip'))).toThrow(/outside/);
+  });
+
+  it('uses bind-space residuals before a rest-pose rotation on every sculpt without drift', () => {
+    const { skeleton, body, head } = fixture();
+    const jacket = skin(skeletonOf('leftUpperArm'));
+    const original = jacket.geometry;
+    const source = original.getAttribute('position').array as Float32Array;
+    const cage = new CageProjector({
+      count: 3, triangleIndices: new Uint32Array(3), normalOffsets: new Float32Array(3),
+      barycentric: new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]),
+    }, source, [0, 1, 2], source);
+    const sourceToRest = { leftUpperArm: new Matrix4().makeRotationZ(Math.PI / 2) };
+    const wrong = new AvatarLiveRig(skeleton);
+    expect(() => wrong.mount('jacket', skin(skeleton, 2), { cage })).toThrow(/vertex counts/);
+    const rig = new AvatarLiveRig(skeleton);
+    rig.mount('body', body);
+    rig.mount('head', head);
+    rig.mount('jacket', jacket, { cage, sourceToRest });
+    const pos = jacket.geometry.getAttribute('position');
+    expect(pos.getY(1)).toBeCloseTo(1);
+    const moved = source.map((n, i) => n + Number(i % 3 === 0));
+    rig.reproject(moved);
+    rig.reproject(moved);
+    expect(pos.getY(1)).toBeCloseTo(2);
+    expect(pos.getX(2)).toBeCloseTo(-1);
+    expect(source[3]).toBe(1);
+    const result = rig.commit();
+    expect(result.bodyWearables.geometry.getAttribute('position').getY(10)).toBeCloseTo(2);
+    rig.resumeEditing();
+    rig.unmount('jacket');
+    expect(jacket.geometry).toBe(original);
+    rig.mount('jacket', jacket, { cage, sourceToRest });
+    expect(jacket.geometry.getAttribute('position').getY(1)).toBeCloseTo(1);
+  });
+
+  it('restores original masks, binding and geometry when leaving the editor', () => {
+    const { skeleton, body, head } = fixture();
+    const material = createAvatarMaterial();
+    material.uHideRegionMask.value = 5;
+    const model = new SkinnedMesh(body.geometry, material);
+    model.bind(skeleton, new Matrix4());
+    const coat = skin(skeletonOf('mixamorig:LeftArm'));
+    const oldSkin = coat.skeleton, oldGeometry = coat.geometry, oldMaterial = coat.material;
+    coat.bindMode = DetachedBindMode;
+    const rig = new AvatarLiveRig(skeleton);
+    rig.mount('body', model);
+    rig.mount('head', head);
+    rig.mount('coat', coat, { hideRegionMask: 1, textures: { map: ktx(3) } });
+    const dispose = vi.spyOn(coat.geometry, 'dispose');
+    expect(material.uHideRegionMask.value).toBe(1);
+    expect(coat.geometry.getAttribute('skinIndex').getX(2)).toBe(1);
+    const baked = rig.commit();
+    rig.dispose();
+    rig.dispose();
+    expect(baked.group.parent).toBeNull();
+    expect(rig.parts.size).toBe(0);
+    expect(material.uHideRegionMask.value).toBe(5);
+    expect(coat.skeleton).toBe(oldSkin);
+    expect(coat.geometry).toBe(oldGeometry);
+    expect(coat.material).toBe(oldMaterial);
+    expect(coat.bindMode).toBe(DetachedBindMode);
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the previous slot intact if the replacement is invalid', () => {
+    const { skeleton } = fixture();
+    const rig = new AvatarLiveRig(skeleton);
+    const coat = skin(skeleton);
+    rig.mount('coat', coat);
+    expect(() => rig.mount('coat', skin(skeletonOf('unknown')))).toThrow(/Unmapped/);
+    expect(rig.parts.get('coat')?.mesh).toBe(coat);
+    expect(coat.parent).toBe(rig.root);
+    expect(() => rig.commit()).toThrow(/body and head/);
+    const invalid = skin(skeleton);
+    invalid.geometry.setAttribute('_region_id', new Uint8BufferAttribute([32, 0, 1], 1));
+    expect(() => rig.mount('coat', invalid)).toThrow(/Region/);
+  });
+});
+
+describe('bake-on-commit', () => {
+  it('unions exact IDs on reordered topology, compacts attributes, and preserves Head influences', () => {
+    const { skeleton, body, head } = fixture();
+    const coat = skin(skeletonOf('leftUpperArm'));
+    coat.bindMatrix.makeTranslation(0, 0, 0.2);
+    coat.geometry.setIndex(null);
+    coat.geometry.setAttribute('_ink', new Int8BufferAttribute([127, 127, 127], 1, true));
+    coat.geometry.setAttribute('color', new Uint8BufferAttribute([255, 0, 0, 0, 255, 0, 0, 0, 255], 3, true));
+    const gloves = skin(skeleton);
+    body.geometry.addGroup(0, 3, 0);
+    head.morphTargetInfluences![0] = 0.75;
+    const result = bakeAvatarToTwoDrawCalls({
+      body, head, sourceTriangleIds: new Uint32Array([8, 5, 3]),
+      wearables: [
+        { mesh: coat, deleteGroup: { source_triangles: 10, triangle_indices: [5, 8] } },
+        { mesh: gloves, deleteGroup: new Set([8]) },
+      ],
+    });
+    expect(result.group.children).toEqual([result.bodyWearables, result.head]);
+    expect(result.group.children.map(m => m.name)).toEqual(['Body_Wearables', 'Head']);
+    expect(result.prunedTriangles).toBe(2);
+    const mesh = result.bodyWearables, g = mesh.geometry;
+    expect(mesh.skeleton).toBe(skeleton);
+    expect(result.head.skeleton).toBe(skeleton);
+    expect(result.head.geometry).toBe(head.geometry);
+    expect(result.head.morphTargetInfluences![0]).toBe(0.75);
+    result.head.morphTargetInfluences![0] = 0;
+    expect(head.morphTargetInfluences![0]).toBe(0.75);
+    expect(mesh.material.maskNode).toBeNull();
+    expect(g.groups).toHaveLength(0);
+    expect(g.morphAttributes).toEqual({});
+    expect(g.index!.count).toBe(9);
+    expect(g.getAttribute('position').count).toBe(9);
+    expect(g.getAttribute('position').getX(0)).toBe(4);
+    expect(g.getAttribute('position').getZ(4)).toBeCloseTo(0.2);
+    expect(g.getAttribute('uv').getX(4)).toBe(1);
+    expect(g.getAttribute('skinIndex').getX(4)).toBe(1);
+    expect(g.getAttribute('skinWeight').getX(4)).toBe(1);
+    expect(g.getAttribute('_ink').getX(4)).toBe(1);
+    expect(g.getAttribute('color').getW(4)).toBe(1);
+    expect(g.getAttribute('color').getX(0)).toBe(1);
+    expect(g.hasAttribute('_region_id')).toBe(false);
+    expect([...g.getAttribute('aSlotLayer').array]).toEqual([0, 0, 0, 1, 1, 1, 2, 2, 2]);
+    expect(body.geometry.index!.count).toBe(9);
+    expect(body.geometry.groups).toHaveLength(1);
+    expect(coat.geometry.index).toBeNull();
+  });
+
+  it('keeps manual hides independent of precise garment deletion and coarse preview flags', () => {
+    const { skeleton, body, head } = fixture();
+    const rig = new AvatarLiveRig(skeleton);
+    rig.mount('body', body);
+    rig.mount('head', head);
+    rig.mount('coat', skin(skeleton), { hideRegionMask: 1, deleteGroup: [2] });
+    rig.setRegionHidden(31, true);
+    const result = rig.commit();
+    expect(result.prunedTriangles).toBe(2);
+    expect(result.bodyWearables.geometry.getAttribute('position').getX(0)).toBe(2);
+    expect(body.visible).toBe(false);
+    expect(head.visible).toBe(false);
+    expect(result.group.parent).toBe(rig.root);
+    expect(() => rig.commit({ sourceTriangleIds: [4] })).toThrow(/source ID/);
+    expect(result.group.parent).toBe(rig.root);
+    rig.setRegionHidden(31, false);
+    expect(body.visible).toBe(true);
+    expect(head.visible).toBe(true);
+    expect(result.group.parent).toBeNull();
+  });
+
+  it('preserves the live palette, packs each map by layer, and disposes only owned resources once', () => {
+    const { skeleton, body, head } = fixture();
+    const rig = new AvatarLiveRig(skeleton);
+    body.material.map = ktx(5);
+    const coat = skin(skeleton);
+    const tintMaskMap = ktx(12);
+    rig.mount('body', body);
+    rig.mount('head', head);
+    rig.mount('coat', coat, { textures: { map: ktx(31), normalMap: ktx(41), ormMap: ktx(51), tintMaskMap } });
+    const dye = coat.material;
+    assert.instanceOf(dye, AvatarMaterial);
+    expect(dye.tintMaskMap).toBe(tintMaskMap);
+    dye.uTintG.value.set(0xff7a3d);
+    dye.uTintStrength.value = 0.625;
+    const result = rig.commit();
+    const mat = result.bodyWearables.material;
+    expect(mat.uTintG.value).toEqual(new Color(0xff7a3d));
+    expect(mat.uTintStrength.value).toBe(0.625);
+    const { map, normalMap, ormMap } = result.textures;
+    for (const array of [map, normalMap, ormMap, result.textures.tintMaskMap]) {
+      expect(array).toBeInstanceOf(CompressedArrayTexture);
+      expect(array!.image.depth).toBe(2);
+    }
+    expect(map!.mipmaps[0]!.data[0]).toBe(5);
+    expect(map!.mipmaps[0]!.data[16]).toBe(31);
+    map!.clearLayerUpdates();
+    updateCompressedArrayLayer(map!, 1, ktx(74));
+    expect(map!.layerUpdates).toEqual(new Set([1]));
+    const release = vi.spyOn(map!, 'dispose');
+    const original = vi.spyOn(tintMaskMap, 'dispose');
+    const sharedHead = vi.spyOn(head.geometry, 'dispose');
+    rig.resumeEditing();
+    result.dispose();
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(original).not.toHaveBeenCalled();
+    expect(sharedHead).not.toHaveBeenCalled();
+  });
+
+  it('rejects invalid triangle correspondence and mixed sizes across different map roles', () => {
+    const { body, head } = fixture();
+    const deleteGroup = { source_triangles: 8, triangle_indices: [3] };
+    for (const sourceTriangleIds of [[0, -1, 1], [3, 4, 4.5], [0, 8, 1]]) {
+      expect(() => bakeAvatarToTwoDrawCalls({ body: { mesh: body, deleteGroup }, head, sourceTriangleIds }))
+        .toThrow(/source ID/);
+    }
+    body.material.map = ktx(4);
+    body.material.normalMap = ktx(4, 8);
+    expect(() => bakeAvatarToTwoDrawCalls({ body, head })).toThrow(/uniform square/);
+  });
+
+  it('rejects topology, PBR, tier and split-head violations before replacing the preview', () => {
+    const { skeleton, body, head } = fixture();
+    const coat = skin(skeleton);
+    const bake = () => bakeAvatarToTwoDrawCalls({ body, head, wearables: [coat] });
+    expect(() => bakeAvatarToTwoDrawCalls({
+      body, head, wearables: [{ mesh: coat, deleteGroup: { source_triangles: 100, triangle_indices: [2] } }],
+    })).toThrow(/topology/);
+    expect(() => bakeAvatarToTwoDrawCalls({ body: { mesh: body, deleteGroup: [-1] }, head })).toThrow(/triangle/);
+    coat.material.map = new Texture();
+    expect(bake).toThrow(/compressed/);
+    coat.material.map = ktx(7);
+    expect(() => bakeAvatarToTwoDrawCalls({ body, head, tier: 'mobile', wearables: [coat] })).toThrow(/512/);
+    coat.material.map = ktx(7, 512);
+    const mobile = bakeAvatarToTwoDrawCalls({ body, head, tier: 'mobile', wearables: [coat] });
+    expect(mobile.textures.map!.image.width).toBe(512);
+    const overBudget = skin(skeleton);
+    overBudget.geometry.setIndex(new Array<number>(15000 * 3).fill(0));
+    expect(() => bakeAvatarToTwoDrawCalls({ body, head, tier: 'mobile', wearables: [overBudget] })).toThrow(/15000/);
+    coat.geometry.morphAttributes.position = head.geometry.morphAttributes.position;
+    expect(bake).toThrow(/zero morphs/);
+    delete coat.geometry.morphAttributes.position;
+    head.material.side = DoubleSide;
+    head.material.transparent = true;
+    expect(bake).toThrow(/single-pass/);
+    head.material.transparent = false;
+    head.geometry.morphAttributes.normal = head.geometry.morphAttributes.position;
+    expect(bake).toThrow(/position-only/);
+    delete head.geometry.morphAttributes.normal;
+    delete head.morphTargetDictionary!.jawOpen;
+    expect(bake).toThrow(/canonical/);
+    head.geometry.setAttribute('position', new Float32BufferAttribute(7001 * 3, 3));
+    expect(bake).toThrow(/7000/);
+  });
+
+  it('transfers ellipsoid normals only to a PBR head and leaves custom head graphs intact', () => {
+    const { body, head } = fixture();
+    const center = new Vector3(0, 1.65, 0.01);
+    const original = head.material;
+    const release = vi.spyOn(original, 'dispose');
+    const material = { celStrength: 0.9, faceCenter: center, faceNormalBlend: 0.7 };
+    const bake = bakeAvatarToTwoDrawCalls({ body, head, material });
+    const face = bake.head.material;
+    assert.instanceOf(face, AvatarMaterial);
+    expect(face.uFaceCenter.value).toEqual(center);
+    expect(face.uFaceNormalBlend.value).toBe(0.7);
+    expect(face.uCelStrength.value).toBe(0.9);
+    bake.bodyWearables.material.uCelStrength.value = 0.3;
+    expect(face.uCelStrength.value).toBe(0.3);
+    expect(bake.bodyWearables.material.uFaceNormalBlend.value).toBe(0);
+    const owned = vi.spyOn(face, 'dispose');
+    bake.dispose();
+    expect(release).not.toHaveBeenCalled();
+    expect(owned).toHaveBeenCalledOnce();
+    const custom = new SkinnedMesh(head.geometry, createAvatarMaterial({ mode: 'cel' }));
+    custom.bind(head.skeleton, head.bindMatrix);
+    expect(bakeAvatarToTwoDrawCalls({ body, head: custom, material }).head.material).toBe(custom.material);
+  });
+
+  it('rejects color-transformed masks in the editor and preserves explicit mode choices', () => {
+    const { skeleton, body, head } = fixture();
+    const rig = new AvatarLiveRig(skeleton);
+    const bad = ktx(1);
+    bad.colorSpace = SRGBColorSpace;
+    expect(() => rig.mount('coat', skin(skeleton), { textures: { tintMaskMap: bad } })).toThrow(/linear/);
+    const liveBody = new SkinnedMesh(body.geometry, createAvatarMaterial({ mode: 'cel' }));
+    liveBody.bind(skeleton, new Matrix4());
+    liveBody.material.uCelStrength.value = 0.7;
+    const baked = bakeAvatarToTwoDrawCalls({ body: liveBody, head });
+    expect(baked.bodyWearables.material.uCelStrength.value).toBe(0.7);
+    const pbr = bakeAvatarToTwoDrawCalls({ body: liveBody, head, material: { mode: 'stylized-pbr' } });
+    expect(pbr.bodyWearables.material.uCelStrength.value).toBe(0);
+  });
+
+  it('preserves Body unmasked hand skin tint on slot 0 while keeping Jacket slot 1 unmaskedTint disabled in bake', () => {
+    const { skeleton, body, head } = fixture();
+    const rig = new AvatarLiveRig(skeleton);
+    const bodyMat = createAvatarMaterial({
+      tintMode: 'linear-luma',
+      tintMaskMap: ktx(10),
+      tints: ['#24313f', '#f4eee4', '#e5c37a', '#6c7176'],
+      tintStrength: 1,
+      unmaskedTintColor: '#5b3724',
+      unmaskedTintReferenceColor: '#c39c87',
+      unmaskedTintStrength: 1,
+    });
+    const jacketMat = createAvatarMaterial({
+      tintMode: 'linear-luma',
+      tintMaskMap: ktx(20),
+      tints: ['#24313f', '#121820', '#e5c37a', '#6c7176'],
+      tintStrength: 1,
+      unmaskedTintStrength: 0,
+    });
+    const liveBody = new SkinnedMesh(body.geometry, bodyMat);
+    liveBody.bind(skeleton, new Matrix4());
+    const jacket = new SkinnedMesh(skin(skeleton).geometry, jacketMat);
+    jacket.bind(skeleton, new Matrix4());
+    rig.mount('body', liveBody);
+    rig.mount('head', head);
+    rig.mount('outerwear', jacket);
+
+    const baked = rig.commit();
+    const mergedMat = baked.bodyWearables.material;
+    expect(mergedMat.uUnmaskedTintColor.value).toEqual(new Color('#5b3724'));
+    expect(mergedMat.uUnmaskedTintReferenceColor.value).toEqual(new Color('#c39c87'));
+    expect(mergedMat.uUnmaskedTintStrength.value).toBe(1);
+    rig.dispose();
+  });
+});

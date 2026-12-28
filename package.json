@@ -1,0 +1,25 @@
+{
+  "name": "foundry-3d",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@12.15.0",
+  "scripts": {
+    "typecheck": "pnpm -r --if-present run typecheck",
+    "test": "pnpm -r --if-present run test",
+    "build": "pnpm -r --if-present run build",
+    "contracts:check": "node contracts/check-contracts.mjs"
+  },
+  "devDependencies": {
+    "@gltf-transform/core": "^4.1.0",
+    "@gltf-transform/extensions": "^4.1.0",
+    "@types/node": "^22.0.0",
+    "@types/three": "0.187.0",
+    "meshoptimizer": "^0.22.0",
+    "sharp": "^0.34.0",
+    "three": "0.187.0",
+    "typescript": "^7.0.0",
+    "vitest": "^5.0.0"
+  }
+}
