@@ -9,6 +9,10 @@ type Attribute = BufferAttribute | InterleavedBufferAttribute;
 const SEAM_WELD_EPS = 1e-5;
 const SEAM_CELL_SCALE = 1 / SEAM_WELD_EPS;
 
+function seamCellKey(cx: number, cy: number, cz: number): number {
+  return (Math.imul(cx, 73856093) ^ Math.imul(cy, 19349663) ^ Math.imul(cz, 83492791)) | 0;
+}
+
 function finiteWeight(weights: ArrayLike<number>, i: number): number {
   const value = weights[i] ?? 0;
   return Number.isFinite(value) ? value : 0;
@@ -91,7 +95,7 @@ function buildSeamWelds(
   const count = rest.length / 3;
   const weldGroup = new Uint32Array(count);
   const weldMembers: (number[] | undefined)[] = new Array(count);
-  const buckets = new Map<string, number[]>();
+  const buckets = new Map<number, number[]>();
 
   const morphsMatch = (a: number, b: number): boolean => {
     if (!targets?.length) return true;
@@ -119,12 +123,14 @@ function buildSeamWelds(
     const cy = Math.floor(y * SEAM_CELL_SCALE);
     const cz = Math.floor(z * SEAM_CELL_SCALE);
     let matched = -1;
-    // Check 3x3x3 neighbor cells so points straddling a grid boundary still weld cleanly.
+    // Check 3x3x3 neighbor cells via integer spatial hash (zero per-cell string allocations).
     search:
     for (let dx = -1; dx <= 1; dx++) {
+      const hx = Math.imul(cx + dx, 73856093);
       for (let dy = -1; dy <= 1; dy++) {
+        const hxy = hx ^ Math.imul(cy + dy, 19349663);
         for (let dz = -1; dz <= 1; dz++) {
-          const list = buckets.get(`${cx + dx},${cy + dy},${cz + dz}`);
+          const list = buckets.get((hxy ^ Math.imul(cz + dz, 83492791)) | 0);
           if (!list) continue;
           for (let k = 0; k < list.length; k++) {
             const rep = list[k]!;
@@ -146,7 +152,7 @@ function buildSeamWelds(
       }
       group.push(i);
     } else {
-      const key = `${cx},${cy},${cz}`;
+      const key = seamCellKey(cx, cy, cz);
       let list = buckets.get(key);
       if (!list) {
         list = [];

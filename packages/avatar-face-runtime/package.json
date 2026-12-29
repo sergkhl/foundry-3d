@@ -21,6 +21,10 @@
     "./driver": {
       "types": "./dist/tutorFaceDriver.d.ts",
       "default": "./dist/tutorFaceDriver.js"
+    },
+    "./speech": {
+      "types": "./dist/speech.d.ts",
+      "default": "./dist/speech.js"
     }
   },
   "scripts": {

@@ -23,6 +23,7 @@ import {
 import * as portraitEntry from '../portrait/index.js';
 import * as driverEntry from '../tutorFaceDriver.js';
 import * as recipeEntry from '../avatarRecipe.js';
+import * as speechEntry from '../speech.js';
 
 function makeLinearRgbaTexture(): Texture {
   const tex = new Texture();
@@ -1463,5 +1464,13 @@ describe('lifted portrait engine helpers', () => {
       gpuFrameLastMs: null,
       rimDepthPassLastMs: null,
     });
+  });
+
+  it('exposes the Three-free ./speech subpath entry cleanly', () => {
+    expect(typeof speechEntry.AudioFaceDsp).toBe('function');
+    expect(typeof speechEntry.NeuralFaceClient).toBe('function');
+    expect(typeof speechEntry.createEmptyAudioFaceFrame).toBe('function');
+    expect(typeof speechEntry.blendAudioFaceFrames).toBe('function');
+    expect(speechEntry.ARKIT_COUNT).toBe(52);
   });
 });

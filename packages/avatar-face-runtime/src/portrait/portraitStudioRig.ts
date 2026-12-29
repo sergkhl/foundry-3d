@@ -501,13 +501,22 @@ export function createSmokedGlassBackdrop(
 }
 
 interface SoftboxPanel {
-  readonly normal: Vector3;
-  readonly u: Vector3;
-  readonly v: Vector3;
+  readonly nx: number;
+  readonly ny: number;
+  readonly nz: number;
+  readonly ux: number;
+  readonly uy: number;
+  readonly uz: number;
+  readonly vx: number;
+  readonly vy: number;
+  readonly vz: number;
   readonly power: number;
-  readonly rgb: readonly [number, number, number];
-  readonly shape: StudioSoftboxShape;
+  readonly r: number;
+  readonly g: number;
+  readonly b: number;
+  readonly shapeCode: 0 | 1 | 2;
   readonly gridFalloff: number;
+  readonly inner: number;
 }
 
 function buildSoftboxPanels(specs: readonly StudioSoftboxSpec[]): readonly SoftboxPanel[] {
@@ -515,29 +524,28 @@ function buildSoftboxPanels(specs: readonly StudioSoftboxSpec[]): readonly Softb
   return specs.map(spec => {
     const [x, y, z] = spec.position;
     const normal = new Vector3(x, y, z).normalize();
-    const u = new Vector3().crossVectors(up, normal).normalize();
-    const v = new Vector3().crossVectors(normal, u);
+    const u = new Vector3().crossVectors(up, normal).normalize().divideScalar(spec.width);
+    const v = new Vector3().crossVectors(normal, u).normalize().divideScalar(spec.height);
+    const shape = spec.shape ?? 'rect';
+    const gridFalloff = clamp(spec.gridFalloff ?? 0, 0, 1);
     return {
-      normal,
-      u: u.divideScalar(spec.width),
-      v: v.divideScalar(spec.height),
+      nx: normal.x, ny: normal.y, nz: normal.z,
+      ux: u.x, uy: u.y, uz: u.z,
+      vx: v.x, vy: v.y, vz: v.z,
       power: spec.power,
-      rgb: spec.rgb,
-      shape: spec.shape ?? 'rect',
-      gridFalloff: clamp(spec.gridFalloff ?? 0, 0, 1),
+      r: spec.rgb[0], g: spec.rgb[1], b: spec.rgb[2],
+      shapeCode: shape === 'disc' ? 1 : shape === 'octabox' ? 2 : 0,
+      gridFalloff,
+      inner: gridFalloff > 0 ? 0.43 - 0.05 * gridFalloff : 0.43,
     };
   });
 }
 
-function softboxEdgeMetric(du: number, dv: number, shape: StudioSoftboxShape): number {
-  if (shape === 'disc') return Math.hypot(du, dv);
-  if (shape === 'octabox') {
-    const ax = Math.abs(du);
-    const ay = Math.abs(dv);
-    const octagon = Math.max(Math.max(ax, ay), (ax + ay) * Math.SQRT1_2);
-    return octagon * 0.72 + Math.hypot(ax, ay) * 0.28;
-  }
-  return Math.max(Math.abs(du), Math.abs(dv));
+function fastSmoothstep(x: number, e0: number, e1: number): number {
+  if (x <= e0) return 0;
+  if (x >= e1) return 1;
+  const t = (x - e0) / (e1 - e0);
+  return t * t * (3 - 2 * t);
 }
 
 /**
@@ -552,60 +560,95 @@ export function createStudioReflection(
   style: PortraitStyle = 'stylized',
   preset: PortraitStudioLightingPreset = WARM_STUDIO_LIGHTING_PRESET,
 ): CubeRenderTarget {
-  const width = 1024;
-  const height = 512;
+  // Diffuse/rough studio IBL feeds a 256x256 PMREM mip pyramid, so 512x256 equirectangular
+  // provides full coverage at 4x lower startup CPU cost; wet cornea reflections keep 1024x512
+  // for crisp octabox catchlight silhouettes.
+  const width = wet ? 1024 : 512;
+  const height = wet ? 512 : 256;
   const pixels = new Uint16Array(width * height * 4);
   const styleSpec = preset[style];
   const panels = buildSoftboxPanels(wet ? preset.eyeSoftboxes : styleSpec.softboxes);
+  const panelCount = panels.length;
   const ambient = wet ? 0.42 : styleSpec.ambientScale;
   const [baseR, baseG, baseB] = preset.pmremAmbientBase;
   const [gradR, gradG, gradB] = preset.pmremAmbientGradient;
   const negFill = !wet && styleSpec.negativeFill
-    ? {
-      dir: new Vector3(...styleSpec.negativeFill.direction).normalize(),
-      strength: clamp(styleSpec.negativeFill.strength, 0, 0.95),
-      spread: clamp(styleSpec.negativeFill.spread ?? 1.1, 0.2, 2.0),
-    }
+    ? (() => {
+      const dir = new Vector3(...styleSpec.negativeFill.direction).normalize();
+      return {
+        dx: dir.x,
+        dy: dir.y,
+        dz: dir.z,
+        strength: clamp(styleSpec.negativeFill.strength, 0, 0.95),
+        edge0: 1 - clamp(styleSpec.negativeFill.spread ?? 1.1, 0.2, 2.0),
+      };
+    })()
     : null;
 
-  const ray = new Vector3();
+  const cosLon = new Float32Array(width);
+  const sinLon = new Float32Array(width);
+  for (let x = 0; x < width; x++) {
+    const lon = ((x + 0.5) / width - 0.5) * 2 * Math.PI;
+    cosLon[x] = Math.cos(lon);
+    sinLon[x] = Math.sin(lon);
+  }
+
   const half = DataUtils.toHalfFloat;
+  const halfOne = half(1);
   let i = 0;
   for (let y = 0; y < height; y++) {
     const lat = ((y + 0.5) / height - 0.5) * Math.PI;
     const horizontal = Math.cos(lat);
     const vertical = Math.sin(lat);
-    const floorDamp = negFill ? 1 - 0.40 * MathUtils.smoothstep(-vertical, -0.05, 0.55) : 1;
+    const floorDamp = negFill ? 1 - 0.40 * fastSmoothstep(-vertical, -0.05, 0.55) : 1;
+    const rowBaseAmb = ambient * floorDamp;
+    const rowR = baseR + vertical * gradR;
+    const rowG = baseG + vertical * gradG;
+    const rowB = baseB + vertical * gradB;
     for (let x = 0; x < width; x++) {
-      const lon = ((x + 0.5) / width - 0.5) * 2 * Math.PI;
-      ray.set(Math.cos(lon) * horizontal, vertical, Math.sin(lon) * horizontal);
-      let ambScale = ambient * floorDamp;
+      const rx = cosLon[x]! * horizontal;
+      const ry = vertical;
+      const rz = sinLon[x]! * horizontal;
+      let ambScale = rowBaseAmb;
       if (negFill) {
-        const absorb = MathUtils.smoothstep(ray.dot(negFill.dir), 1 - negFill.spread, 1);
-        ambScale *= 1 - negFill.strength * absorb;
+        const dotNf = rx * negFill.dx + ry * negFill.dy + rz * negFill.dz;
+        ambScale *= 1 - negFill.strength * fastSmoothstep(dotNf, negFill.edge0, 1);
       }
-      let r = (baseR + vertical * gradR) * ambScale;
-      let g = (baseG + vertical * gradG) * ambScale;
-      let b = (baseB + vertical * gradB) * ambScale;
-      for (const box of panels) {
-        const z = ray.dot(box.normal);
+      let r = rowR * ambScale;
+      let g = rowG * ambScale;
+      let b = rowB * ambScale;
+      for (let p = 0; p < panelCount; p++) {
+        const box = panels[p]!;
+        const z = rx * box.nx + ry * box.ny + rz * box.nz;
         if (z <= 0) continue;
-        const du = ray.dot(box.u) / z;
-        const dv = ray.dot(box.v) / z;
-        const edge = softboxEdgeMetric(du, dv, box.shape);
+        const invZ = 1 / z;
+        const du = (rx * box.ux + ry * box.uy + rz * box.uz) * invZ;
+        const dv = (rx * box.vx + ry * box.vy + rz * box.vz) * invZ;
+        const ax = du < 0 ? -du : du;
+        const ay = dv < 0 ? -dv : dv;
+        let edge: number;
+        if (box.shapeCode === 1) {
+          edge = Math.sqrt(ax * ax + ay * ay);
+        } else if (box.shapeCode === 2) {
+          const maxAxis = ax > ay ? ax : ay;
+          const diag = (ax + ay) * Math.SQRT1_2;
+          const octagon = maxAxis > diag ? maxAxis : diag;
+          edge = octagon * 0.72 + Math.sqrt(ax * ax + ay * ay) * 0.28;
+        } else {
+          edge = ax > ay ? ax : ay;
+        }
         if (edge >= 0.54) continue;
-        const inner = box.gridFalloff > 0 ? 0.43 - 0.05 * box.gridFalloff : 0.43;
-        const radial = Math.min(1, edge / 0.50);
+        const radial = edge < 0.50 ? edge * 2 : 1;
         const gridAtten = 1 - box.gridFalloff * 0.42 * radial * radial;
-        const gain = box.power * gridAtten * (1 - MathUtils.smoothstep(edge, inner, 0.54));
-        r += gain * box.rgb[0];
-        g += gain * box.rgb[1];
-        b += gain * box.rgb[2];
+        const gain = box.power * gridAtten * (1 - fastSmoothstep(edge, box.inner, 0.54));
+        r += gain * box.r;
+        g += gain * box.g;
+        b += gain * box.b;
       }
       pixels[i++] = half(r);
       pixels[i++] = half(g);
       pixels[i++] = half(b);
-      pixels[i++] = half(1);
+      pixels[i++] = halfOne;
     }
   }
   const source = new DataTexture(pixels, width, height, RGBAFormat, HalfFloatType);
