@@ -141,11 +141,39 @@ export function computeConedLookAt(
   return { yaw: clampedYaw * weight, pitch: clampedPitch * weight, weight };
 }
 
+export interface VrmSpringBoneConeLimit {
+  rotation?: readonly [number, number, number, number];
+  angle: number;
+}
+
+export interface VrmSpringBoneHingeLimit {
+  rotation?: readonly [number, number, number, number];
+  angle: number;
+}
+
+export interface VrmSpringBoneSphericalLimit {
+  rotation?: readonly [number, number, number, number];
+  pitch: readonly [number, number];
+  yaw: readonly [number, number];
+}
+
+export interface VrmSpringBoneLimit {
+  cone?: VrmSpringBoneConeLimit;
+  hinge?: VrmSpringBoneHingeLimit;
+  spherical?: VrmSpringBoneSphericalLimit;
+}
+
+export interface VrmSpringBoneLimitExtension {
+  specVersion?: string;
+  limit?: VrmSpringBoneLimit;
+}
+
 type Axis = 'X' | 'Y' | 'Z';
 type Roll = { source: number; rollAxis: Axis; weight?: number };
 type Joint = {
   node: number; hitRadius?: number; stiffness?: number; gravityDir?: readonly number[];
   gravityPower?: number; dragForce?: number;
+  extensions?: { VRMC_springBone_limit?: VrmSpringBoneLimitExtension; [key: string]: unknown };
 };
 type Sphere = { offset?: readonly number[]; radius?: number };
 type VrmExtension = { specVersion?: string; [key: string]: unknown };
@@ -250,6 +278,128 @@ interface RollConstraint {
   rest: Quaternion; inv: Quaternion; fromSrc: Quaternion; last: Quaternion;
 }
 
+type ParsedSpringLimit =
+  | {
+    kind: 'cone';
+    rotation: Quaternion;
+    basis: Quaternion;
+    invBasis: Quaternion;
+    angle: number;
+    cosAngle: number;
+    sinAngle: number;
+  }
+  | {
+    kind: 'hinge';
+    rotation: Quaternion;
+    basis: Quaternion;
+    invBasis: Quaternion;
+    angle: number;
+  }
+  | {
+    kind: 'spherical';
+    rotation: Quaternion;
+    basis: Quaternion;
+    invBasis: Quaternion;
+    pitchMin: number;
+    pitchMax: number;
+    yawMin: number;
+    yawMax: number;
+  };
+
+function parseLimitRotation(raw?: readonly number[]): Quaternion {
+  if (raw === undefined) return new Quaternion();
+  if (
+    raw.length !== 4 ||
+    !Number.isFinite(raw[0]) || !Number.isFinite(raw[1]) ||
+    !Number.isFinite(raw[2]) || !Number.isFinite(raw[3])
+  ) {
+    throw new RangeError('Invalid VRMC_springBone_limit rotation quaternion');
+  }
+  const lenSq = raw[0]! * raw[0]! + raw[1]! * raw[1]! + raw[2]! * raw[2]! + raw[3]! * raw[3]!;
+  if (lenSq < epsilon) throw new RangeError('Zero-length VRMC_springBone_limit rotation quaternion');
+  return new Quaternion(raw[0]!, raw[1]!, raw[2]!, raw[3]!).normalize();
+}
+
+function updateLimitBasis(limit: ParsedSpringLimit, restLocalDir: Vector3): void {
+  // Align limit +Y with the bone's rest local axis so identity rotation centers on restLocalDir.
+  const dot = axes.Y.dot(restLocalDir);
+  if (dot < -1 + 1e-6) {
+    limit.basis.setFromAxisAngle(axes.X, Math.PI);
+  } else {
+    limit.basis.setFromUnitVectors(axes.Y, restLocalDir);
+  }
+  limit.basis.multiply(limit.rotation).normalize();
+  limit.invBasis.copy(limit.basis).invert();
+}
+
+function parseSpringLimit(
+  ext: VrmSpringBoneLimitExtension | undefined,
+  restLocalDir: Vector3,
+): ParsedSpringLimit | undefined {
+  const limit = ext?.limit;
+  if (!limit) return undefined;
+  let parsed: ParsedSpringLimit;
+  if (limit.cone) {
+    const angle = limit.cone.angle;
+    if (typeof angle !== 'number' || !Number.isFinite(angle) || angle < 0 || angle > Math.PI) {
+      throw new RangeError('Invalid VRMC_springBone_limit cone angle');
+    }
+    parsed = {
+      kind: 'cone',
+      rotation: parseLimitRotation(limit.cone.rotation),
+      basis: new Quaternion(),
+      invBasis: new Quaternion(),
+      angle,
+      cosAngle: Math.cos(angle),
+      sinAngle: Math.sin(angle),
+    };
+  } else if (limit.hinge) {
+    const angle = limit.hinge.angle;
+    if (typeof angle !== 'number' || !Number.isFinite(angle) || angle < 0 || angle > Math.PI) {
+      throw new RangeError('Invalid VRMC_springBone_limit hinge angle');
+    }
+    parsed = {
+      kind: 'hinge',
+      rotation: parseLimitRotation(limit.hinge.rotation),
+      basis: new Quaternion(),
+      invBasis: new Quaternion(),
+      angle,
+    };
+  } else if (limit.spherical) {
+    const { pitch, yaw } = limit.spherical;
+    if (
+      !Array.isArray(pitch) || pitch.length !== 2 || !Array.isArray(yaw) || yaw.length !== 2 ||
+      !Number.isFinite(pitch[0]) || !Number.isFinite(pitch[1]) ||
+      !Number.isFinite(yaw[0]) || !Number.isFinite(yaw[1]) ||
+      pitch[0]! < -Math.PI || pitch[1]! > Math.PI || pitch[0]! > pitch[1]! ||
+      yaw[0]! < -Math.PI || yaw[1]! > Math.PI || yaw[0]! > yaw[1]!
+    ) {
+      throw new RangeError('Invalid VRMC_springBone_limit spherical pitch/yaw bounds');
+    }
+    parsed = {
+      kind: 'spherical',
+      rotation: parseLimitRotation(limit.spherical.rotation),
+      basis: new Quaternion(),
+      invBasis: new Quaternion(),
+      pitchMin: pitch[0]!,
+      pitchMax: pitch[1]!,
+      yawMin: yaw[0]!,
+      yawMax: yaw[1]!,
+    };
+  } else {
+    throw new RangeError('VRMC_springBone_limit requires cone, hinge, or spherical limit');
+  }
+  updateLimitBasis(parsed, restLocalDir);
+  return parsed;
+}
+
+function wrapAnglePi(rad: number): number {
+  let a = rad;
+  while (a > Math.PI) a -= 2 * Math.PI;
+  while (a < -Math.PI) a += 2 * Math.PI;
+  return a;
+}
+
 interface Segment {
   node: Object3D;
   tip: Object3D;
@@ -258,6 +408,8 @@ interface Segment {
   rest: Quaternion;
   last: Quaternion;
   localTip: Vector3;
+  restLocalDir: Vector3;
+  limit?: ParsedSpringLimit;
   current: Vector3;
   previous: Vector3;
   gravity: Vector3;
@@ -285,6 +437,8 @@ export class VrmCoreSolver {
   private readonly delta = new Vector3();
   private readonly closest = new Vector3();
   private readonly line = new Vector3();
+  private readonly localDir = new Vector3();
+  private readonly worldDir = new Vector3();
   private readonly rotation = new Quaternion();
   private readonly inverse = new Matrix4();
 
@@ -365,8 +519,11 @@ export class VrmCoreSolver {
         if (node === tip || !node.getObjectById(tip.id)) throw new Error('Spring tip must descend from joint');
         const localTip = node.worldToLocal(tip.getWorldPosition(new Vector3()));
         if (localTip.lengthSq() < epsilon) continue;
+        const restLocalDir = localTip.clone().normalize();
+        const limit = parseSpringLimit(j.extensions?.VRMC_springBone_limit, restLocalDir);
         segments.push({
-          node, tip, center, colliders: contacts, rest: node.quaternion.clone(), last: node.quaternion.clone(), localTip,
+          node, tip, center, colliders: contacts, rest: node.quaternion.clone(), last: node.quaternion.clone(),
+          localTip, restLocalDir, limit,
           current: new Vector3(), previous: new Vector3(), stiffness: j.stiffness ?? 1,
           gravity: new Vector3().fromArray(j.gravityDir ?? [0, -1, 0]).normalize().multiplyScalar(j.gravityPower ?? 0),
           inertia: 1 - clamp01(j.dragForce ?? 0.5), hitRadius: j.hitRadius ?? 0,
@@ -468,6 +625,10 @@ export class VrmCoreSolver {
     const contacts = new Set<Collider>();
     for (const s of this.segments) {
       s.node.worldToLocal(s.tip.getWorldPosition(s.localTip));
+      if (s.localTip.lengthSq() >= epsilon) {
+        s.restLocalDir.copy(s.localTip).normalize();
+        if (s.limit) updateLimitBasis(s.limit, s.restLocalDir);
+      }
       for (const c of s.colliders) contacts.add(c);
     }
     for (const c of contacts) refreshCollider(c);
@@ -554,15 +715,77 @@ export class VrmCoreSolver {
         for (const c of s.colliders) if (this.pushOut(c, hitRadius, length)) touched = true;
         if (!touched) break;
       }
+      this.inverse.copy(node.matrixWorld).invert();
+      if (s.limit) {
+        this.localDir.copy(predicted).applyMatrix4(this.inverse);
+        if (this.localDir.lengthSq() < epsilon) this.localDir.copy(s.restLocalDir);
+        else this.localDir.normalize();
+        this.clampLimit(s.limit, this.localDir);
+        this.worldDir.copy(this.localDir).transformDirection(node.matrixWorld);
+        predicted.copy(origin).addScaledVector(this.worldDir, length);
+      }
       previous.copy(current);
       current.copy(predicted);
       center?.worldToLocal(current);
-      predicted.applyMatrix4(this.inverse.copy(node.matrixWorld).invert()).normalize();
-      this.rotation.setFromUnitVectors(direction.copy(localTip).normalize(), predicted);
+      predicted.applyMatrix4(this.inverse).normalize();
+      this.rotation.setFromUnitVectors(direction.copy(s.restLocalDir), predicted);
       node.quaternion.multiply(this.rotation);
       s.last.copy(node.quaternion);
       node.updateMatrix();
     }
+  }
+
+  /** Clamp a unit direction in the joint's rest local frame against VRMC_springBone_limit (zero allocations). */
+  private clampLimit(limit: ParsedSpringLimit, localDir: Vector3): void {
+    localDir.applyQuaternion(limit.invBasis);
+    const ux = localDir.x, uy = localDir.y, uz = localDir.z;
+    if (limit.kind === 'cone') {
+      if (uy < limit.cosAngle) {
+        if (limit.angle <= 1e-8) {
+          localDir.set(0, 1, 0);
+        } else {
+          const r = Math.hypot(ux, uz);
+          if (r < 1e-12) {
+            localDir.set(limit.sinAngle, limit.cosAngle, 0);
+          } else {
+            const scale = limit.sinAngle / r;
+            localDir.set(ux * scale, limit.cosAngle, uz * scale);
+          }
+        }
+      }
+    } else if (limit.kind === 'hinge') {
+      // Swing in the XY plane around the Z hinge axis, clamped to [-angle, +angle] from +Y.
+      const r = Math.hypot(ux, uy);
+      if (r < 1e-12) {
+        localDir.set(0, 1, 0);
+      } else {
+        const theta = Math.atan2(ux, uy);
+        const clamped = Math.max(-limit.angle, Math.min(limit.angle, theta));
+        localDir.set(Math.sin(clamped), Math.cos(clamped), 0);
+      }
+    } else {
+      // Spherical pitch (YZ around X) and yaw (lateral angle away from YZ) around +Y neutral.
+      const pitch = Math.atan2(uz, uy);
+      const yaw = Math.atan2(ux, Math.hypot(uy, uz));
+      const p1 = Math.max(limit.pitchMin, Math.min(limit.pitchMax, pitch));
+      const y1 = Math.max(limit.yawMin, Math.min(limit.yawMax, yaw));
+      const cy1 = Math.cos(y1);
+      let bx = Math.sin(y1), by = cy1 * Math.cos(p1), bz = cy1 * Math.sin(p1);
+      if (limit.yawMin < -Math.PI * 0.5 || limit.yawMax > Math.PI * 0.5) {
+        const p2 = Math.max(limit.pitchMin, Math.min(limit.pitchMax, wrapAnglePi(pitch + Math.PI)));
+        const altYaw = yaw >= 0 ? Math.PI - yaw : -Math.PI - yaw;
+        const y2 = Math.max(limit.yawMin, Math.min(limit.yawMax, altYaw));
+        const cy2 = Math.cos(y2);
+        const ax = Math.sin(y2), ay = cy2 * Math.cos(p2), az = cy2 * Math.sin(p2);
+        if (ax * ux + ay * uy + az * uz > bx * ux + by * uy + bz * uz) {
+          bx = ax;
+          by = ay;
+          bz = az;
+        }
+      }
+      localDir.set(bx, by, bz);
+    }
+    localDir.applyQuaternion(limit.basis).normalize();
   }
 
   /** Intersect the fixed-length bone sphere with the contact sphere at the closest capsule point. */

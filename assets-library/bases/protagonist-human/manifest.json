@@ -3,63 +3,91 @@
   "category": "base",
   "version": "1.0.0",
   "license": "CC-BY-4.0",
-  "description": "Rebaked protagonist split rig with calibrated albedos, tint masks, and reference locomotion.",
-  "source": "Foundry Wave 2B / Tripo Smart Mesh P2.0 protagonist_hero",
+  "description": "Canonical quad protagonist with a split ARKit-52 head, a UV scalp guide, a 14-trait basis and reference locomotion.",
+  "source": "Foundry 3D / protagonist_hero P2.0 / Blender canonical quad base",
   "files": [
     {
       "role": "rest_pose_json",
       "path": "bases/protagonist-human/rest_pose.json",
-      "sha256": "c93d1097c54f8a63aa86b280d99ee03c05f3b37c7792685ae658bae24c9f5272",
-      "sizeBytes": 35421,
+      "sha256": "a47b534c8a5019118e73f0e8b03cdf3455b4d672c1a7f83489c9492b32d00ef2",
+      "sizeBytes": 45245,
       "tier": "source"
     },
     {
       "role": "face_config",
       "path": "bases/protagonist-human/face3d.toml",
-      "sha256": "c2462c4bd3e0f47ec5bdb6c56feee862f915f51aa72cc1daa21ddf08c8795c84",
-      "sizeBytes": 5537,
+      "sha256": "9a37151091208edceeedfce4e74e226f9e855a00af978817047714230586501d",
+      "sizeBytes": 3906,
       "tier": "source"
     },
     {
       "role": "runtime_glb",
       "path": "bases/protagonist-human/protagonist_hero_desktop.glb",
-      "sha256": "8b7dd9b58d58a940f1c84de40298a184d783d60ca0bb377b08fb555ef1bb88db",
-      "sizeBytes": 6933732,
+      "sha256": "6acf678ac2d91cb1cfde9eda038c40c675b7b7d81d80afd1366e9057897ab4cf",
+      "sizeBytes": 6697084,
       "tier": "desktop"
     },
     {
       "role": "runtime_glb",
       "path": "bases/protagonist-human/protagonist_hero_mobile.glb",
-      "sha256": "3bf3dc7a446a9e0050cdacb30897e77443c42327c76ae8491c248e30fed9e371",
-      "sizeBytes": 2629036,
+      "sha256": "e016fa6f6aac4c714bafa5786bd52bf52d101e564fcef4a2bd07406afcb42345",
+      "sizeBytes": 2436544,
+      "tier": "mobile"
+    },
+    {
+      "role": "scalp_cap_glb",
+      "path": "bases/protagonist-human/protagonist_scalp_cap.glb",
+      "sha256": "d3b0f1cd1a12f680535c76c022834b914a3aed83fadbce429637e9c3a039138d",
+      "sizeBytes": 156876,
+      "tier": "shared"
+    },
+    {
+      "role": "landmarks_json",
+      "path": "bases/protagonist-human/landmarks.json",
+      "sha256": "63d728ac4f0429236976404d59c55f83a57dd66dca2945efcebd24c3268bad9e",
+      "sizeBytes": 6739,
+      "tier": "shared"
+    },
+    {
+      "role": "trait_basis_bin",
+      "path": "bases/protagonist-human/protagonist_traits_desktop.bin",
+      "sha256": "0ff1ce078defecd16124f5170b03551e8a250fa15b34cd89fcf632fcb41f23e6",
+      "sizeBytes": 358696,
+      "tier": "desktop"
+    },
+    {
+      "role": "trait_basis_bin",
+      "path": "bases/protagonist-human/protagonist_traits_mobile.bin",
+      "sha256": "07d0a6df3a5851b717c3a91fee79f9dac316fb358d5c5f7dcc250b5d7d5cb4c9",
+      "sizeBytes": 213208,
       "tier": "mobile"
     },
     {
       "role": "head_tint_ktx2",
       "path": "bases/protagonist-human/protagonist_head_tint.ktx2",
-      "sha256": "46c62ba4e6a3b665e6d98256459339721e685ce0ac4cd47b8b44aa64c1173c51",
-      "sizeBytes": 58857,
+      "sha256": "ad89e5b204234e9addae7ea1c6c7f23ff95c54a701e6718711f7fb9440f2c136",
+      "sizeBytes": 28727,
       "tier": "desktop"
     },
     {
       "role": "head_tint_ktx2",
       "path": "bases/protagonist-human/protagonist_head_tint_mobile.ktx2",
-      "sha256": "98e1e30bc499be3f3c2a81aaf2646d736f44e82054ae95874eb80fa6186ee07d",
-      "sizeBytes": 35543,
+      "sha256": "53aca3911267d083d9aa44d75c1eea8a8a5ec353b5146c87105f85c178532089",
+      "sizeBytes": 12830,
       "tier": "mobile"
     },
     {
       "role": "body_tint_ktx2",
       "path": "bases/protagonist-human/protagonist_body_tint.ktx2",
-      "sha256": "6abdbf8222727d586ae177371d4dd0a6fdb9370974bf286ace6db4b6ae65ad2f",
-      "sizeBytes": 314033,
+      "sha256": "9f160d8dd97c826888474744a9270132315cfb79095b31370e94a400d9619d50",
+      "sizeBytes": 240112,
       "tier": "desktop"
     },
     {
       "role": "body_tint_ktx2",
       "path": "bases/protagonist-human/protagonist_body_tint_mobile.ktx2",
-      "sha256": "696ed2f23112ac17df2d88c84bc29162957aac98753c2539f18917eed78335cf",
-      "sizeBytes": 147173,
+      "sha256": "092ed0cf28fd936245cde57f052c40f4f844b880e07d47a3efab8204877913a4",
+      "sizeBytes": 87495,
       "tier": "mobile"
     },
     {
@@ -117,6 +145,11 @@
     "rig": "humanoid-rig-v1",
     "expressions": "ARKit-52",
     "motion": "avatar-clip-npz-v1",
-    "tintMode": "linear-luma"
+    "tintMode": "linear-luma",
+    "topology": "canonical-quad-v1",
+    "skinReferenceColor": "#e6be9e",
+    "regionCount": 32,
+    "traitBasis": "F3DT-v1",
+    "skinJoints": 84
   }
 }

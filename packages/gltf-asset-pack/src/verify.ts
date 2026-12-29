@@ -18,6 +18,7 @@ export interface VerifyBudgetOptions {
   maxSplitHeadVertices?: number;
   maxSplitHeadMorphVramMiB?: number;
   requireVrmCore?: boolean;
+  requireKhrCharacter?: boolean;
   requireMeshopt?: boolean;
   expectedTextureFormat?: 'ktx2' | 'webp' | 'any';
   expectedPreset?: PackPresetName;
@@ -459,6 +460,9 @@ export async function verifyGlbBytes(
   }
   if (options.requireVrmCore && !vrm.hasVrmCore) {
     errors.push('GLB is missing required VRMC_vrm humanoid extension (requireVrmCore=true).');
+  }
+  if (options.requireKhrCharacter && !vrm.hasKhrCharacter) {
+    errors.push('GLB is missing required KHR_character extension (requireKhrCharacter=true).');
   }
   if (options.requireMeshopt && !hasMeshopt) {
     errors.push('GLB is missing required EXT_meshopt_compression extension (requireMeshopt=true).');

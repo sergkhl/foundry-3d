@@ -25,6 +25,10 @@ def assert_contract(audit):
     assert set(WIRE["core54"]) <= set(contract["humanoidBones"])
     assert contract["twistBones"] == WIRE["defaultTwist4"]
     assert contract["sockets"] == WIRE["standardSockets"]
+    assert "Socket_Head" in contract["sockets"]
+    assert audit["has_khr_character"] is True
+    assert audit["khr_character_bones"] == len(contract["humanoidBones"])
+    assert "KHR_character" in audit["extensions"]
     assert audit["base_bones"] == 55
     assert audit["twist_bones"] == 4
     assert 59 <= audit["total_skin_joints"] <= 96
@@ -142,6 +146,8 @@ def _rest_points(doc):
 def test_alias_tables_match_wire():
     assert list(rig.CORE_54) == WIRE["core54"]
     assert list(rig.TWIST_BONES) == WIRE["defaultTwist4"]
+    assert list(rig.SOCKET_PARENTS) == WIRE["standardSockets"]
+    assert rig.SOCKET_PARENTS["Socket_Head"] == "head"
     assert rig.MIXAMO_TO_VRM_CORE["mixamorig:RightHandPinky3"] == "rightLittleDistal"
     assert rig.MIXAMO_TO_VRM_CORE["mixamorig:LeftHandThumb1"] == "leftThumbMetacarpal"
     assert rig.GAME_ENGINE_TO_VRM_CORE["thumb_01_l"] == "leftThumbMetacarpal"

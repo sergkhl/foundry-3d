@@ -7,63 +7,91 @@
       "category": "base",
       "version": "1.0.0",
       "license": "CC-BY-4.0",
-      "description": "Rebaked protagonist split rig with calibrated albedos, tint masks, and reference locomotion.",
-      "source": "Foundry Wave 2B / Tripo Smart Mesh P2.0 protagonist_hero",
+      "description": "Canonical quad protagonist with a split ARKit-52 head, a UV scalp guide, a 14-trait basis and reference locomotion.",
+      "source": "Foundry 3D / protagonist_hero P2.0 / Blender canonical quad base",
       "files": [
         {
           "role": "rest_pose_json",
           "path": "bases/protagonist-human/rest_pose.json",
-          "sha256": "c93d1097c54f8a63aa86b280d99ee03c05f3b37c7792685ae658bae24c9f5272",
-          "sizeBytes": 35421,
+          "sha256": "a47b534c8a5019118e73f0e8b03cdf3455b4d672c1a7f83489c9492b32d00ef2",
+          "sizeBytes": 45245,
           "tier": "source"
         },
         {
           "role": "face_config",
           "path": "bases/protagonist-human/face3d.toml",
-          "sha256": "c2462c4bd3e0f47ec5bdb6c56feee862f915f51aa72cc1daa21ddf08c8795c84",
-          "sizeBytes": 5537,
+          "sha256": "9a37151091208edceeedfce4e74e226f9e855a00af978817047714230586501d",
+          "sizeBytes": 3906,
           "tier": "source"
         },
         {
           "role": "runtime_glb",
           "path": "bases/protagonist-human/protagonist_hero_desktop.glb",
-          "sha256": "8b7dd9b58d58a940f1c84de40298a184d783d60ca0bb377b08fb555ef1bb88db",
-          "sizeBytes": 6933732,
+          "sha256": "6acf678ac2d91cb1cfde9eda038c40c675b7b7d81d80afd1366e9057897ab4cf",
+          "sizeBytes": 6697084,
           "tier": "desktop"
         },
         {
           "role": "runtime_glb",
           "path": "bases/protagonist-human/protagonist_hero_mobile.glb",
-          "sha256": "3bf3dc7a446a9e0050cdacb30897e77443c42327c76ae8491c248e30fed9e371",
-          "sizeBytes": 2629036,
+          "sha256": "e016fa6f6aac4c714bafa5786bd52bf52d101e564fcef4a2bd07406afcb42345",
+          "sizeBytes": 2436544,
+          "tier": "mobile"
+        },
+        {
+          "role": "scalp_cap_glb",
+          "path": "bases/protagonist-human/protagonist_scalp_cap.glb",
+          "sha256": "d3b0f1cd1a12f680535c76c022834b914a3aed83fadbce429637e9c3a039138d",
+          "sizeBytes": 156876,
+          "tier": "shared"
+        },
+        {
+          "role": "landmarks_json",
+          "path": "bases/protagonist-human/landmarks.json",
+          "sha256": "63d728ac4f0429236976404d59c55f83a57dd66dca2945efcebd24c3268bad9e",
+          "sizeBytes": 6739,
+          "tier": "shared"
+        },
+        {
+          "role": "trait_basis_bin",
+          "path": "bases/protagonist-human/protagonist_traits_desktop.bin",
+          "sha256": "0ff1ce078defecd16124f5170b03551e8a250fa15b34cd89fcf632fcb41f23e6",
+          "sizeBytes": 358696,
+          "tier": "desktop"
+        },
+        {
+          "role": "trait_basis_bin",
+          "path": "bases/protagonist-human/protagonist_traits_mobile.bin",
+          "sha256": "07d0a6df3a5851b717c3a91fee79f9dac316fb358d5c5f7dcc250b5d7d5cb4c9",
+          "sizeBytes": 213208,
           "tier": "mobile"
         },
         {
           "role": "head_tint_ktx2",
           "path": "bases/protagonist-human/protagonist_head_tint.ktx2",
-          "sha256": "46c62ba4e6a3b665e6d98256459339721e685ce0ac4cd47b8b44aa64c1173c51",
-          "sizeBytes": 58857,
+          "sha256": "ad89e5b204234e9addae7ea1c6c7f23ff95c54a701e6718711f7fb9440f2c136",
+          "sizeBytes": 28727,
           "tier": "desktop"
         },
         {
           "role": "head_tint_ktx2",
           "path": "bases/protagonist-human/protagonist_head_tint_mobile.ktx2",
-          "sha256": "98e1e30bc499be3f3c2a81aaf2646d736f44e82054ae95874eb80fa6186ee07d",
-          "sizeBytes": 35543,
+          "sha256": "53aca3911267d083d9aa44d75c1eea8a8a5ec353b5146c87105f85c178532089",
+          "sizeBytes": 12830,
           "tier": "mobile"
         },
         {
           "role": "body_tint_ktx2",
           "path": "bases/protagonist-human/protagonist_body_tint.ktx2",
-          "sha256": "6abdbf8222727d586ae177371d4dd0a6fdb9370974bf286ace6db4b6ae65ad2f",
-          "sizeBytes": 314033,
+          "sha256": "9f160d8dd97c826888474744a9270132315cfb79095b31370e94a400d9619d50",
+          "sizeBytes": 240112,
           "tier": "desktop"
         },
         {
           "role": "body_tint_ktx2",
           "path": "bases/protagonist-human/protagonist_body_tint_mobile.ktx2",
-          "sha256": "696ed2f23112ac17df2d88c84bc29162957aac98753c2539f18917eed78335cf",
-          "sizeBytes": 147173,
+          "sha256": "092ed0cf28fd936245cde57f052c40f4f844b880e07d47a3efab8204877913a4",
+          "sizeBytes": 87495,
           "tier": "mobile"
         },
         {
@@ -121,7 +149,12 @@
         "rig": "humanoid-rig-v1",
         "expressions": "ARKit-52",
         "motion": "avatar-clip-npz-v1",
-        "tintMode": "linear-luma"
+        "tintMode": "linear-luma",
+        "topology": "canonical-quad-v1",
+        "skinReferenceColor": "#e6be9e",
+        "regionCount": 32,
+        "traitBasis": "F3DT-v1",
+        "skinJoints": 84
       }
     },
     "neko-scholar": {
@@ -129,21 +162,21 @@
       "category": "base",
       "version": "1.0.0",
       "license": "CC-BY-4.0",
-      "description": "Neko Scholar packed companion and locomotion.",
-      "source": "Foundry face3d_kit / Neko Scholar companion",
+      "description": "Neko Scholar companion with humanoid character metadata, constrained ear, coat and tail springs, and locomotion.",
+      "source": "Foundry 3D / Neko Scholar companion",
       "files": [
         {
           "role": "runtime_glb",
           "path": "bases/neko-scholar/companion_desktop.glb",
-          "sha256": "ecb82ec982a40abeaa195c2e30307643f54f897dbff2fb615455fd7b5eb8a487",
-          "sizeBytes": 8274564,
+          "sha256": "8c992d40c890092b142907f75ec5956ea5e149cc01ed5e108d1075be99fb6f52",
+          "sizeBytes": 8285876,
           "tier": "desktop"
         },
         {
           "role": "runtime_glb",
           "path": "bases/neko-scholar/companion_mobile.glb",
-          "sha256": "222033d85b2168ecc5c25622ac5bca09960fa85c09669b447d585f2e5ef9537f",
-          "sizeBytes": 2486780,
+          "sha256": "c4eb0322b46decf965cb0453dc563d37b7472f8730a3ae355bb40f489ac50b69",
+          "sizeBytes": 2495612,
           "tier": "mobile"
         },
         {
@@ -165,7 +198,9 @@
         "sourceSkeleton": "mixamo",
         "rig": "humanoid-rig-v1",
         "expressions": "ARKit-52",
-        "motion": "avatar-clip-npz-v1"
+        "motion": "avatar-clip-npz-v1",
+        "springChains": 7,
+        "springJointLimits": 27
       }
     },
     "explorer-tech-jacket": {
@@ -173,62 +208,62 @@
       "category": "wearable",
       "version": "1.0.0",
       "license": "CC-BY-4.0",
-      "description": "Rebaked explorer tech jacket with bind-space cages, deletion masks, and linear-luma RGBA tint channels.",
-      "source": "Foundry Wave 2B rebaked explorer_tech_jacket",
+      "description": "Explorer tech jacket fitted to the canonical quad protagonist with bind-space cages, region deletion and linear RGBA tint masks.",
+      "source": "Foundry 3D / explorer tech jacket / Blender canonical fit",
       "files": [
         {
           "role": "jacket_glb",
           "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_desktop.glb",
-          "sha256": "e24a4c34e40e2bf281613c98d4b7e50773edcc699d216d7375797c265d793657",
-          "sizeBytes": 1009948,
+          "sha256": "49d7e98afe561ed23eba1e2d9e3b1a71e337f14c100621c1f56bd9d77b5dcd9e",
+          "sizeBytes": 1031196,
           "tier": "desktop"
         },
         {
           "role": "cage_bin",
           "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_desktop.cage.bin",
-          "sha256": "e34235912f0d5feedf0d31d7e0065f79040016a6e1183914648566fa843bd4fd",
-          "sizeBytes": 108840,
+          "sha256": "048b0ca1897583d68215ff31f86772b97ad5ece4c3175c2e7f4841addd8c8433",
+          "sizeBytes": 103380,
           "tier": "desktop"
         },
         {
           "role": "delete_json",
           "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_desktop.delete.json",
-          "sha256": "6048d562fb5a362b57d2df10d49c3df791e5c55c14bea5ae0adb0e4ac442045a",
-          "sizeBytes": 136846,
+          "sha256": "b4408fa9314f48d200c6118443d31c73d39327a4367255c8a3528e9198833e13",
+          "sizeBytes": 46499,
           "tier": "desktop"
         },
         {
           "role": "tint_ktx2",
           "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_tint.ktx2",
-          "sha256": "f1ebcd22f0fae0f41c3f5628551442c1187b7b20ad62fbac588d6dc3d0315375",
+          "sha256": "7f22a7122e0bdb11bd40f5a787394723bd30a735a5726ea34f030774e4e56d13",
           "sizeBytes": 157898,
           "tier": "desktop"
         },
         {
           "role": "jacket_glb",
           "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_mobile.glb",
-          "sha256": "44df0e1f4db40d9c13e41c3e0403fed80023f4d4cd19e66453e2b57d65a323a4",
-          "sizeBytes": 602004,
+          "sha256": "f429c742e0cd37d3a2babf58baf0021784569d0dca4610f7f12447490a725275",
+          "sizeBytes": 585720,
           "tier": "mobile"
         },
         {
           "role": "cage_bin",
           "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_mobile.cage.bin",
-          "sha256": "290c5708e851161c92b31628631be594e7a001217faf37b51ca695e516f9788b",
-          "sizeBytes": 99860,
+          "sha256": "f3c7388649d0ba1d2107758b447689562e3ced1d9e486d048fed820654f7bd59",
+          "sizeBytes": 81760,
           "tier": "mobile"
         },
         {
           "role": "delete_json",
           "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_mobile.delete.json",
-          "sha256": "ce17a51253e7bef64e675ec6b09c499c94f78c0dd6720f2942b2f78f2a15953b",
-          "sizeBytes": 62856,
+          "sha256": "cc17a4db48facad86cdcd1fde54e3ad05e08ac5dc19ff2fb0291fb127cc5e8c1",
+          "sizeBytes": 29926,
           "tier": "mobile"
         },
         {
           "role": "tint_ktx2",
           "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_tint_mobile.ktx2",
-          "sha256": "d24d4ab0405b3d0745180624bf480f5bfb9d75d71caacd0be47b308f532089f3",
+          "sha256": "cf0aa94c09d24cf5d34db92337149f9863155c81926549c8e35c13abfb9b9fc0",
           "sizeBytes": 79562,
           "tier": "mobile"
         }
@@ -254,7 +289,9 @@
             "maxSkinJoints": 96
           },
           "tier2": "Optional offline multi-layer cloth simulation on separable panels."
-        }
+        },
+        "bodyTopology": "canonical-quad-v1",
+        "regionCount": 32
       }
     },
     "forehead-goggles": {

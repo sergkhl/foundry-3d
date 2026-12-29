@@ -599,6 +599,132 @@ describe('Unit: VRM-Core Passthrough, Shared Texture Splitting & Demo WebP Prese
     expect(report.errors.some((e) => e.includes('requireVrmCore'))).toBe(true);
     expect(report.errors.some((e) => e.includes('requireMeshopt'))).toBe(true);
   });
+
+  it('preserves, remaps, and validates dual VRMC_vrm + KHR_character + VRMC_springBone_limit and catches parity/limit errors', async () => {
+    const baseGlb = await buildSyntheticTexturedVrmGlb();
+    const { json, bin } = parseGlb(baseGlb);
+    const nodes = json.nodes as Array<Record<string, unknown>>;
+    const rootIdx = nodes.findIndex((n) => n.name === 'root');
+    const hipsIdx = nodes.findIndex((n) => n.name === 'hips');
+    const armIdx = nodes.findIndex((n) => n.name === 'leftUpperArm');
+    const hairIdx = nodes.findIndex((n) => n.name === 'hairTip');
+
+    // Add a Socket_Head node under hips.
+    const socketIdx = nodes.length;
+    nodes.push({ name: 'Socket_Head', translation: [0, 0.5, 0] });
+    const hipsNode = nodes[hipsIdx]!;
+    hipsNode.children = [...(Array.isArray(hipsNode.children) ? hipsNode.children : []), socketIdx];
+
+    const exts = json.extensions as Record<string, any>;
+    exts.KHR_character = {
+      specVersion: '1.0',
+      skeleton: {
+        root: rootIdx,
+        humanoid: {
+          hips: hipsIdx,
+          leftUpperArm: armIdx,
+        },
+      },
+      sockets: {
+        Socket_Head: socketIdx,
+      },
+    };
+    exts.VRMC_springBone.springs[0].joints[0].extensions = {
+      VRMC_springBone_limit: {
+        specVersion: '1.0',
+        limit: {
+          cone: { angle: 0.5, rotation: [0, 0, 0, 1] },
+        },
+      },
+    };
+    exts.VRMC_springBone.springs.push({
+      name: 'Tail',
+      center: hipsIdx,
+      joints: [
+        {
+          node: hairIdx,
+          stiffness: 0.8,
+          extensions: {
+            VRMC_springBone_limit: {
+              specVersion: '1.0',
+              limit: { spherical: { pitch: [-0.2, 0.4], yaw: [-0.3, 0.3] } },
+            },
+          },
+        },
+      ],
+    });
+    json.extensionsUsed = ['VRMC_vrm', 'VRMC_node_constraint', 'VRMC_springBone', 'VRMC_springBone_limit', 'KHR_character'];
+
+    const dualGlb = writeGlb(json, bin);
+
+    // 1. Roundtrip pack + verify with requireKhrCharacter=true.
+    const packed = await packGlb({ input: dualGlb, preset: 'demo-webp-exp', maxSize: 64 });
+    expect(packed.vrmExtensionsPreserved).toEqual(
+      expect.arrayContaining(['VRMC_vrm', 'VRMC_springBone', 'VRMC_springBone_limit', 'KHR_character']),
+    );
+    const verified = await verifyGlbBytes(packed.bytes, {
+      requireVrmCore: true,
+      requireKhrCharacter: true,
+      requireMeshopt: true,
+    });
+    expect(verified.ok).toBe(true);
+    expect(verified.vrm.hasVrmCore).toBe(true);
+    expect(verified.vrm.hasKhrCharacter).toBe(true);
+    expect(verified.vrm.khrCharacterBoneCount).toBe(2);
+    expect(verified.vrm.springBoneLimitCount).toBe(2);
+    expect(verified.vrm.invalidNodeReferences).toEqual([]);
+
+    // 2. Remapping under reversed node indices keeps KHR_character + VRMC_springBone_limit intact.
+    const snapshot = extractVrmExtensions(dualGlb);
+    const { json: shiftedJson, bin: shiftedBin } = parseGlb(dualGlb);
+    const origNodes = shiftedJson.nodes as Array<Record<string, unknown>>;
+    const count = origNodes.length;
+    const rev = (idx: number): number => count - 1 - idx;
+    shiftedJson.nodes = origNodes
+      .slice()
+      .reverse()
+      .map((node) => {
+        const copy: Record<string, unknown> = { ...node };
+        delete copy.extensions;
+        if (Array.isArray(copy.children)) copy.children = copy.children.map((c) => rev(c as number));
+        return copy;
+      });
+    if (Array.isArray(shiftedJson.scenes)) {
+      for (const sc of shiftedJson.scenes as Array<Record<string, unknown>>) {
+        if (Array.isArray(sc.nodes)) sc.nodes = sc.nodes.map((idx) => rev(idx as number));
+      }
+    }
+    delete shiftedJson.extensions;
+    delete shiftedJson.extensionsUsed;
+
+    const reattached = reattachVrmExtensions(writeGlb(shiftedJson, shiftedBin), snapshot);
+    const inspected = inspectVrmExtensions(reattached);
+    const { json: outJson } = parseGlb(reattached);
+    const outNodes = outJson.nodes as Array<Record<string, unknown>>;
+    expect(inspected.hasVrmCore).toBe(true);
+    expect(inspected.hasKhrCharacter).toBe(true);
+    expect(inspected.springBoneLimitCount).toBe(2);
+    expect(inspected.invalidNodeReferences).toEqual([]);
+    expect(outNodes[inspected.khrCharacterBones.hips!]?.name).toBe('hips');
+    expect(outNodes[inspected.khrCharacterBones.leftUpperArm!]?.name).toBe('leftUpperArm');
+    expect(outNodes[inspected.khrCharacterSockets.Socket_Head!]?.name).toBe('Socket_Head');
+    expect(outNodes[(outJson.extensions as Record<string, any>).KHR_character.skeleton.root]?.name).toBe('root');
+
+    // 3. Parity mismatch + invalid VRMC_springBone_limit are flagged cleanly.
+    const { json: brokenJson, bin: brokenBin } = parseGlb(dualGlb);
+    const brokenExts = brokenJson.extensions as Record<string, any>;
+    brokenExts.KHR_character.skeleton.humanoid.leftUpperArm = hipsIdx; // mismatch vs VRMC_vrm
+    brokenExts.VRMC_springBone.springs[0].joints[0].extensions.VRMC_springBone_limit.limit.cone.angle = 5.0; // > PI
+    const brokenReport = await verifyGlbBytes(writeGlb(brokenJson, brokenBin), { requireKhrCharacter: true });
+    expect(brokenReport.ok).toBe(false);
+    expect(brokenReport.vrm.invalidNodeReferences.some((e) => e.includes('parity mismatch'))).toBe(true);
+    expect(brokenReport.vrm.invalidNodeReferences.some((e) => e.includes('cone.angle'))).toBe(true);
+
+    // 4. Missing KHR_character fails requireKhrCharacter=true.
+    const missingReport = await verifyGlbBytes(baseGlb, { requireKhrCharacter: true });
+    expect(missingReport.ok).toBe(false);
+    expect(missingReport.errors.some((e) => e.includes('requireKhrCharacter'))).toBe(true);
+  });
 });
 
 describe('Optional Real-GLB Integration Tests (FOUNDRY_TEST_GLB)', () => {

@@ -1,15 +1,19 @@
 import {
-  AttachedBindMode, Color, Float32BufferAttribute, Group, MeshStandardMaterial, Object3D, SkinnedMesh, Vector2,
-  type BufferGeometry, type CompressedArrayTexture, type CompressedTexture, type Skeleton, type Texture,
+  AttachedBindMode, BufferGeometry, Color, Float32BufferAttribute, Group, MeshStandardMaterial, Object3D, SkinnedMesh, Vector2,
+  type CompressedArrayTexture, type CompressedTexture, type Skeleton, type Texture,
 } from 'three/webgpu';
 import {
   AvatarMaterial, createAvatarMaterial, type AvatarMaterialOptions, type AvatarSlotFactors, type AvatarTintMode,
 } from './avatarMaterialTsl.ts';
 import { AvatarHairMaterial, createAvatarHairMaterial, type AvatarHairMaterialOptions } from './hairMaterialTsl.ts';
+import { traitWeightsFromProportions, type AvatarProportions, type AvatarTraitId } from './avatarRecipe.ts';
 import { type CageProjector, type TriangleIndices } from './cage.ts';
 import { fitGarmentRestPose, type RestPoseTransforms } from './garmentRestPose.ts';
 import { packCompressedArrayTexture } from './compressedLayers.ts';
 import { bindShared, mergeBody, splitHead, validateSkeleton, type DeleteGroup } from './skinGeometry.ts';
+import {
+  commitBakeTraits, type AvatarTraitBasis, type TraitCommitBakeResult, type TraitWeightsInput,
+} from './traitBasis.ts';
 
 export * from './cage.ts';
 export * from './compressedLayers.ts';
@@ -47,6 +51,14 @@ export interface AvatarBakeOptions {
   /** Suit palette and surface overrides apply to the merged body. Explicit cel
    * and ellipsoid settings also style plain PBR heads. Custom head graphs are retained. */
   material?: Omit<AvatarMaterialOptions, 'slots' | 'liveRegions' | keyof AvatarTextureLayers>;
+  /** Optional 14-trait binary basis (F3DT) baked permanently into neutral Body/Head vertices on Commit. */
+  traitBasis?: AvatarTraitBasis;
+  /** Explicit signed [-1, 1] weights for any subset of the 14 traits (takes precedence over `proportions`). */
+  traitWeights?: TraitWeightsInput;
+  /** Optional AvatarProportions converted to 14-trait weights when `traitBasis` is supplied without `traitWeights`. */
+  proportions?: Partial<AvatarProportions>;
+  /** Relocate neutral bone/socket positions and clone/update skeleton.boneInverses when baking traits (default: true). */
+  relocateTraitBones?: boolean;
 }
 
 export interface AvatarBakeInput extends AvatarBakeOptions {
@@ -64,16 +76,23 @@ export interface BakedAvatar {
   head: SkinnedMesh;
   textures: AvatarTextureLayers<CompressedArrayTexture>;
   prunedTriangles: number;
+  /** Summary of deterministic CPU Commit Bake when `traitBasis` was supplied (always 0 trait morphs). */
+  traitBake?: TraitCommitBakeResult;
   /** Releases only resources owned by the bake. Shared skeleton and input maps stay live. */
   dispose(): void;
 }
 
-function asPart(part: AvatarPart | SkinnedMesh): AvatarPart {
+interface PreparedPart extends AvatarPart {
+  convert?: (positions: Float32Array) => void;
+  tempGeometry?: BufferGeometry;
+}
+
+function asPart(part: AvatarPart | SkinnedMesh): PreparedPart {
   if (!('mesh' in part)) return { mesh: part };
-  if (!part.sourceToRest) return part;
+  if (!part.sourceToRest) return { ...part };
   const mesh = part.mesh.clone(false);
-  fitGarmentRestPose(mesh, part.sourceToRest);
-  return { ...part, mesh, sourceToRest: undefined };
+  const convert = fitGarmentRestPose(mesh, part.sourceToRest);
+  return { ...part, mesh, sourceToRest: undefined, convert, tempGeometry: mesh.geometry };
 }
 
 function pbrMaps(material: SkinnedMesh['material']) {
@@ -195,108 +214,174 @@ function previewGroup(body: SkinnedMesh, mask: number, originalIds?: TriangleInd
  * without the editor parts. Socket props and optional outline passes are separate.
  */
 export function bakeAvatarToTwoDrawCalls(input: AvatarBakeInput): BakedAvatar {
+  const tempGeometries: BufferGeometry[] = [];
   const body = asPart(input.body);
-  const parts = [body, ...(input.wearables ?? []).map(asPart)];
-  const hairLayer = parts.findIndex(part => part.mesh.material instanceof AvatarHairMaterial);
-  const hair = parts[hairLayer]?.mesh.material;
-  if (hair instanceof AvatarHairMaterial) {
-    if (hair.alphaMode !== 'opaque') throw new Error('Hair cards require a separate draw outside the opaque bake');
-    if (parts.slice(hairLayer + 1).some(part => part.mesh.material instanceof AvatarHairMaterial)) {
-      throw new Error('The merged avatar supports one hair slot');
+  if (body.tempGeometry) tempGeometries.push(body.tempGeometry);
+  const wearables = (input.wearables ?? []).map(part => {
+    const prepared = asPart(part);
+    if (prepared.tempGeometry) tempGeometries.push(prepared.tempGeometry);
+    return prepared;
+  });
+  const parts: PreparedPart[] = [body, ...wearables];
+
+  try {
+    const hairLayer = parts.findIndex(part => part.mesh.material instanceof AvatarHairMaterial);
+    const hair = parts[hairLayer]?.mesh.material;
+    if (hair instanceof AvatarHairMaterial) {
+      if (hair.alphaMode !== 'opaque') throw new Error('Hair cards require a separate draw outside the opaque bake');
+      if (parts.slice(hairLayer + 1).some(part => part.mesh.material instanceof AvatarHairMaterial)) {
+        throw new Error('The merged avatar supports one hair slot');
+      }
     }
-  }
-  const skeleton = input.skeleton ?? body.mesh.skeleton;
-  validateSkeleton(skeleton);
-  const head = splitHead(input.head, skeleton);
-  const groups: DeleteGroup[] = [];
-  let previewMask = input.hideRegionMask ?? 0;
-  for (const part of parts) {
-    if (part.deleteGroup) groups.push(part.deleteGroup);
-    else previewMask |= part.hideRegionMask ?? 0;
-  }
-  if (previewMask) groups.push(previewGroup(body.mesh, previewMask, input.sourceTriangleIds));
-  const layers = parts.map(part => resolveLayer(part, input));
-  let size: number | undefined;
-  for (const layer of layers) {
-    for (const map of Object.values(layer.textures)) {
-      size ??= map.image.width;
-      if (map.image.width !== size || map.image.height !== size) throw new Error('Expected a uniform square texture tier');
+    const skeleton = input.skeleton ?? body.mesh.skeleton;
+    validateSkeleton(skeleton);
+    const head = splitHead(input.head, skeleton);
+
+    let traitBake: TraitCommitBakeResult | undefined;
+    const resolvedTraitWeights: Readonly<Partial<Record<AvatarTraitId, number>>> | undefined =
+      input.traitBasis
+        ? (input.traitWeights ?? (input.proportions ? traitWeightsFromProportions(input.proportions) : {}))
+        : undefined;
+
+    if (input.traitBasis && resolvedTraitWeights) {
+      const traitBody = body.mesh.clone(false);
+      traitBake = commitBakeTraits(
+        { Body: traitBody, Head: head },
+        skeleton,
+        input.traitBasis,
+        resolvedTraitWeights,
+        { cloneGeometries: true, relocateBones: input.relocateTraitBones ?? true },
+      );
+      if (traitBody.geometry !== body.mesh.geometry) {
+        tempGeometries.push(traitBody.geometry);
+        body.mesh = traitBody;
+      }
+
+      // Project any caged garments against the trait-deformed unpruned body before pruning hidden triangles.
+      const hasCagedWearables = wearables.some(part => part.cage !== undefined);
+      if (hasCagedWearables) {
+        const bodyPosAttr = body.mesh.geometry.getAttribute('position');
+        let bodyPositions: Float32Array;
+        if (bodyPosAttr.array instanceof Float32Array && bodyPosAttr.itemSize === 3) {
+          bodyPositions = bodyPosAttr.array;
+        } else {
+          bodyPositions = new Float32Array(bodyPosAttr.count * 3);
+          for (let i = 0; i < bodyPosAttr.count; i++) {
+            bodyPositions[i * 3] = bodyPosAttr.getX(i);
+            bodyPositions[i * 3 + 1] = bodyPosAttr.getY(i);
+            bodyPositions[i * 3 + 2] = bodyPosAttr.getZ(i);
+          }
+        }
+        for (const part of wearables) {
+          if (!part.cage) continue;
+          const projectedMesh = part.mesh.clone(false);
+          const projectedGeo = part.mesh.geometry.clone();
+          const projectedPos = new Float32BufferAttribute(part.cage.vertexCount * 3, 3);
+          const points = part.cage.project(bodyPositions, projectedPos.array as Float32Array);
+          part.convert?.(points);
+          projectedGeo.setAttribute('position', projectedPos);
+          projectedGeo.boundingBox = projectedGeo.boundingSphere = null;
+          projectedMesh.geometry = projectedGeo;
+          tempGeometries.push(projectedGeo);
+          part.mesh = projectedMesh;
+        }
+      }
     }
-  }
-  const { geometry, prunedTriangles } = mergeBody(parts.map(part => part.mesh), skeleton, groups, input.sourceTriangleIds);
-  if (input.tier === 'mobile' && geometry.index!.count > 15000 * 3) {
-    throw new RangeError('Mobile dressed body exceeds 15000 triangles');
-  }
-  const textures: BakedAvatar['textures'] = {};
-  for (const role of roles) {
-    const slots = layers.map(layer => layer.textures[role]);
-    const valid = slots.find(layer => layer !== undefined);
-    // Missing maps use a valid block stream and a neutral shader factor. This
-    // avoids fabricating compressed zero blocks (invalid for some GPU formats).
-    if (valid) textures[role] = packCompressedArrayTexture(slots.map(layer => layer ?? valid));
-  }
-  const live = body.mesh.material;
-  // AvatarRecipe defines one four-color suit palette. An explicit recipe wins.
-  const tinted = parts.map(part => part.mesh.material)
-    .filter((m): m is AvatarMaterial => m instanceof AvatarMaterial && m !== hair && !!m.tintMaskMap);
-  const dye = tinted.find(m => m.uTintStrength.value > 0) ?? tinted[0];
-  const unmasked = tinted.find(m => m.uUnmaskedTintStrength.value > 0);
-  const { faceCenter, faceRadii, faceNormalBlend, ...style } = input.material ?? {};
-  const tintedLayers = layers.filter(layer => layer.factors.tints);
-  const hasDistinctSlotTints = tintedLayers.length > 1 && tintedLayers.some(layer =>
-    layer.factors.tints!.some((c, i) => !c.equals(tintedLayers[0]!.factors.tints![i]!)));
-  if (!hasDistinctSlotTints) {
-    for (const layer of layers) delete layer.factors.tints;
-  }
-  const materialOptions: AvatarMaterialOptions = {
-    ...(dye && !style.tints && palette(dye)),
-    ...(unmasked && style.unmaskedTintColor === undefined && {
-      unmaskedTintColor: unmasked.uUnmaskedTintColor.value,
-      unmaskedTintReferenceColor: unmasked.uUnmaskedTintReferenceColor.value,
-      unmaskedTintStrength: unmasked.uUnmaskedTintStrength.value,
-    }),
-    celStrength: style.mode ? undefined : hair instanceof AvatarHairMaterial ? hair.uCelStrength :
-      live instanceof AvatarMaterial ? live.uCelStrength.value : undefined,
-    ...style, ...textures, slots: layers.map(layer => layer.factors), liveRegions: false,
-  };
-  const material = hair instanceof AvatarHairMaterial
-    ? hair.forSlot(hairLayer, materialOptions, parts[hairLayer]!.mesh.geometry)
-    : createAvatarMaterial(materialOptions);
-  let ownedHeadMaterial: AvatarMaterial | undefined;
-  // An existing node graph can contain custom eye shading. Keep it intact.
-  if (head.material instanceof MeshStandardMaterial &&
-    (hair instanceof AvatarHairMaterial || style.mode || style.celStrength !== undefined ||
-      faceCenter || faceRadii || faceNormalBlend !== undefined)) {
-    ownedHeadMaterial = adaptPbr(head.material, {
-      celStrength: material.uCelStrength, faceCenter, faceRadii, faceNormalBlend, liveRegions: false,
-    });
-    head.material = ownedHeadMaterial;
-  }
-  material.vertexColors = geometry.hasAttribute('color');
-  const bodyWearables = new SkinnedMesh(geometry, material);
-  bodyWearables.name = 'Body_Wearables';
-  bodyWearables.bindMode = AttachedBindMode;
-  bodyWearables.bind(skeleton, body.mesh.bindMatrix);
-  bodyWearables.castShadow = body.mesh.castShadow;
-  bodyWearables.receiveShadow = body.mesh.receiveShadow;
-  const group = new Group();
-  group.name = 'Avatar';
-  group.add(bodyWearables, head);
-  const ownedHead = head.geometry !== input.head.geometry ? head.geometry : undefined;
-  let disposed = false;
-  return {
-    group, bodyWearables, head, textures, prunedTriangles,
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      group.removeFromParent();
+
+    const groups: DeleteGroup[] = [];
+    let previewMask = input.hideRegionMask ?? 0;
+    for (const part of parts) {
+      if (part.deleteGroup) groups.push(part.deleteGroup);
+      else previewMask |= part.hideRegionMask ?? 0;
+    }
+    if (previewMask) groups.push(previewGroup(body.mesh, previewMask, input.sourceTriangleIds));
+    const layers = parts.map(part => resolveLayer(part, input));
+    let size: number | undefined;
+    for (const layer of layers) {
+      for (const map of Object.values(layer.textures)) {
+        size ??= map.image.width;
+        if (map.image.width !== size || map.image.height !== size) throw new Error('Expected a uniform square texture tier');
+      }
+    }
+    const { geometry, prunedTriangles } = mergeBody(parts.map(part => part.mesh), skeleton, groups, input.sourceTriangleIds);
+    if (input.tier === 'mobile' && geometry.index!.count > 15000 * 3) {
       geometry.dispose();
-      material.dispose();
-      ownedHead?.dispose();
-      ownedHeadMaterial?.dispose();
-      for (const texture of Object.values(textures)) texture.dispose();
-    },
-  };
+      throw new RangeError('Mobile dressed body exceeds 15000 triangles');
+    }
+    const textures: BakedAvatar['textures'] = {};
+    for (const role of roles) {
+      const slots = layers.map(layer => layer.textures[role]);
+      const valid = slots.find(layer => layer !== undefined);
+      // Missing maps use a valid block stream and a neutral shader factor. This
+      // avoids fabricating compressed zero blocks (invalid for some GPU formats).
+      if (valid) textures[role] = packCompressedArrayTexture(slots.map(layer => layer ?? valid));
+    }
+    const live = body.mesh.material;
+    // AvatarRecipe defines one four-color suit palette. An explicit recipe wins.
+    const tinted = parts.map(part => part.mesh.material)
+      .filter((m): m is AvatarMaterial => m instanceof AvatarMaterial && m !== hair && !!m.tintMaskMap);
+    const dye = tinted.find(m => m.uTintStrength.value > 0) ?? tinted[0];
+    const unmasked = tinted.find(m => m.uUnmaskedTintStrength.value > 0);
+    const { faceCenter, faceRadii, faceNormalBlend, ...style } = input.material ?? {};
+    const tintedLayers = layers.filter(layer => layer.factors.tints);
+    const hasDistinctSlotTints = tintedLayers.length > 1 && tintedLayers.some(layer =>
+      layer.factors.tints!.some((c, i) => !c.equals(tintedLayers[0]!.factors.tints![i]!)));
+    if (!hasDistinctSlotTints) {
+      for (const layer of layers) delete layer.factors.tints;
+    }
+    const materialOptions: AvatarMaterialOptions = {
+      ...(dye && !style.tints && palette(dye)),
+      ...(unmasked && style.unmaskedTintColor === undefined && {
+        unmaskedTintColor: unmasked.uUnmaskedTintColor.value,
+        unmaskedTintReferenceColor: unmasked.uUnmaskedTintReferenceColor.value,
+        unmaskedTintStrength: unmasked.uUnmaskedTintStrength.value,
+      }),
+      celStrength: style.mode ? undefined : hair instanceof AvatarHairMaterial ? hair.uCelStrength :
+        live instanceof AvatarMaterial ? live.uCelStrength.value : undefined,
+      ...style, ...textures, slots: layers.map(layer => layer.factors), liveRegions: false,
+    };
+    const material = hair instanceof AvatarHairMaterial
+      ? hair.forSlot(hairLayer, materialOptions, parts[hairLayer]!.mesh.geometry)
+      : createAvatarMaterial(materialOptions);
+    let ownedHeadMaterial: AvatarMaterial | undefined;
+    // An existing node graph can contain custom eye shading. Keep it intact.
+    if (head.material instanceof MeshStandardMaterial &&
+      (hair instanceof AvatarHairMaterial || style.mode || style.celStrength !== undefined ||
+        faceCenter || faceRadii || faceNormalBlend !== undefined)) {
+      ownedHeadMaterial = adaptPbr(head.material, {
+        celStrength: material.uCelStrength, faceCenter, faceRadii, faceNormalBlend, liveRegions: false,
+      });
+      head.material = ownedHeadMaterial;
+    }
+    material.vertexColors = geometry.hasAttribute('color');
+    const bodyWearables = new SkinnedMesh(geometry, material);
+    bodyWearables.name = 'Body_Wearables';
+    bodyWearables.bindMode = AttachedBindMode;
+    bodyWearables.bind(skeleton, body.mesh.bindMatrix);
+    bodyWearables.castShadow = body.mesh.castShadow;
+    bodyWearables.receiveShadow = body.mesh.receiveShadow;
+    const group = new Group();
+    group.name = 'Avatar';
+    group.add(bodyWearables, head);
+    const ownedHead = head.geometry !== input.head.geometry ? head.geometry : undefined;
+    let disposed = false;
+    return {
+      group, bodyWearables, head, textures, prunedTriangles,
+      ...(traitBake ? { traitBake } : {}),
+      dispose() {
+        if (disposed) return;
+        disposed = true;
+        group.removeFromParent();
+        geometry.dispose();
+        material.dispose();
+        ownedHead?.dispose();
+        ownedHeadMaterial?.dispose();
+        for (const texture of Object.values(textures)) texture.dispose();
+      },
+    };
+  } finally {
+    for (const tempGeo of tempGeometries) tempGeo.dispose();
+  }
 }
 
 function sourceState(mesh: SkinnedMesh) {

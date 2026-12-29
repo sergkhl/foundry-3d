@@ -12,7 +12,9 @@ its original world-space skin surface. Animation retargeting is a separate step.
 from __future__ import annotations
 
 import argparse
+import copy
 import json
+import math
 import os
 import struct
 from collections import Counter
@@ -93,6 +95,7 @@ VRM_LEG_NODES = tuple(side + part for side in SIDES for part in ("UpperLeg", "Lo
 TWIST_BONES = tuple(dict(item) for item in _CANONICAL_BONES["defaultTwist4"])
 TWIST_NAMES = tuple(item["name"] for item in TWIST_BONES)
 SOCKET_PARENTS = {
+    "Socket_Head": "head",
     "Socket_HeadTop": "head",
     "Socket_Forehead": "head",
     "Socket_EyeBridge": "head",
@@ -437,6 +440,7 @@ def _install_skeleton(data, ids, pivots, parents, redirects, height):
     eye = (pivots["leftEye"] + pivots["rightEye"]) * 0.5 - pivots["head"]
     unit = height / 1.74
     socket_offsets = {
+        "Socket_Head": [0.0, 0.0, 0.0],
         "Socket_HeadTop": [0, height - pivots["head"][1], 0],
         "Socket_Forehead": eye + np.array([0, 0.047, 0.019]) * unit,
         "Socket_EyeBridge": eye + np.array([0, 0, 0.021]) * unit,
@@ -493,7 +497,380 @@ def _install_skeleton(data, ids, pivots, parents, redirects, height):
         }
 
 
-def _spring_extension(chains, colliders, ids):
+def _is_finite_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _is_node_index(value: object, node_count: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value < node_count
+
+
+def _validate_limit_payload(limit_obj: object, context: str) -> list[str]:
+    errors: list[str] = []
+    if not isinstance(limit_obj, dict):
+        return [f"{context}: limit must be an object"]
+    kinds = list(limit_obj.keys())
+    if len(kinds) != 1 or kinds[0] not in ("cone", "hinge", "spherical"):
+        return [f"{context}: limit must define exactly one of cone, hinge, or spherical"]
+    kind = kinds[0]
+    cfg = limit_obj[kind]
+    if not isinstance(cfg, dict):
+        return [f"{context}.{kind}: must be an object"]
+    allowed_keys = {"angle", "rotation"} if kind in ("cone", "hinge") else {"pitch", "yaw", "rotation"}
+    unknown = sorted(set(cfg) - allowed_keys)
+    if unknown:
+        errors.append(f"{context}.{kind}: unexpected keys {unknown}")
+    if "rotation" in cfg:
+        rot = cfg["rotation"]
+        if (
+            not isinstance(rot, (list, tuple))
+            or len(rot) != 4
+            or not all(_is_finite_number(v) for v in rot)
+        ):
+            errors.append(f"{context}.{kind}.rotation: expected 4 finite numbers")
+        else:
+            norm = math.sqrt(sum(float(v) * float(v) for v in rot))
+            if abs(norm - 1.0) > 1e-3:
+                errors.append(f"{context}.{kind}.rotation: expected unit quaternion (norm={norm:.6g})")
+    if kind in ("cone", "hinge"):
+        angle = cfg.get("angle")
+        if not _is_finite_number(angle) or not (0.0 <= float(angle) <= math.pi):
+            errors.append(f"{context}.{kind}.angle: must be a finite number in [0, pi]")
+    else:
+        for axis in ("pitch", "yaw"):
+            pair = cfg.get(axis)
+            if (
+                not isinstance(pair, (list, tuple))
+                or len(pair) != 2
+                or not all(_is_finite_number(v) for v in pair)
+            ):
+                errors.append(f"{context}.spherical.{axis}: expected [min, max] finite numbers")
+            else:
+                lo, hi = float(pair[0]), float(pair[1])
+                if lo > hi or lo < -math.pi or hi > math.pi:
+                    errors.append(
+                        f"{context}.spherical.{axis}: expected -pi <= min <= max <= pi, got [{lo}, {hi}]"
+                    )
+    return errors
+
+
+def _normalize_spring_limit_extension(spec: object, context: str = "VRMC_springBone_limit") -> dict:
+    if not isinstance(spec, dict):
+        raise TypeError(f"{context}: expected dict")
+    if "limit" in spec:
+        version = spec.get("specVersion", "1.0")
+        if version != "1.0":
+            raise ValueError(f"{context}: unsupported specVersion {version!r}")
+        limit_obj = spec["limit"]
+    else:
+        limit_obj = spec
+    errors = _validate_limit_payload(limit_obj, context)
+    if errors:
+        raise ValueError("; ".join(errors))
+    kind = next(iter(limit_obj))
+    cfg = limit_obj[kind]
+    clean_cfg: dict = {}
+    if "rotation" in cfg:
+        clean_cfg["rotation"] = [float(v) for v in cfg["rotation"]]
+    if kind in ("cone", "hinge"):
+        clean_cfg["angle"] = float(cfg["angle"])
+    else:
+        clean_cfg["pitch"] = [float(cfg["pitch"][0]), float(cfg["pitch"][1])]
+        clean_cfg["yaw"] = [float(cfg["yaw"][0]), float(cfg["yaw"][1])]
+    return {"specVersion": "1.0", "limit": {kind: clean_cfg}}
+
+
+def _is_limit_spec(value: object) -> bool:
+    return isinstance(value, dict) and bool({"cone", "hinge", "spherical", "limit"} & set(value))
+
+
+def _count_spring_bone_limits(doc_json: dict) -> int:
+    sb = doc_json.get("extensions", {}).get("VRMC_springBone")
+    if not isinstance(sb, dict):
+        return 0
+    count = 0
+    for spring in sb.get("springs", []):
+        if not isinstance(spring, dict):
+            continue
+        for joint in spring.get("joints", []):
+            if (
+                isinstance(joint, dict)
+                and isinstance(joint.get("extensions"), dict)
+                and "VRMC_springBone_limit" in joint["extensions"]
+            ):
+                count += 1
+    return count
+
+
+def validate_spring_bone_limits(doc_json: dict) -> list[str]:
+    """Validate all VRMC_springBone_limit extensions on spring joints in a glTF JSON dict."""
+    errors: list[str] = []
+    if not isinstance(doc_json, dict):
+        return ["glTF document must be a dict"]
+    sb = doc_json.get("extensions", {}).get("VRMC_springBone")
+    if sb is None:
+        return errors
+    if not isinstance(sb, dict):
+        return ["VRMC_springBone must be an object"]
+    springs = sb.get("springs", [])
+    if not isinstance(springs, list):
+        return ["VRMC_springBone.springs must be a list"]
+
+    limit_count = 0
+    for si, spring in enumerate(springs):
+        if not isinstance(spring, dict):
+            continue
+        joints = spring.get("joints", [])
+        if not isinstance(joints, list):
+            continue
+        for ji, joint in enumerate(joints):
+            if not isinstance(joint, dict):
+                continue
+            exts = joint.get("extensions")
+            if not isinstance(exts, dict) or "VRMC_springBone_limit" not in exts:
+                continue
+            limit_count += 1
+            ctx = f"VRMC_springBone.springs[{si}].joints[{ji}].VRMC_springBone_limit"
+            ext = exts["VRMC_springBone_limit"]
+            if not isinstance(ext, dict):
+                errors.append(f"{ctx}: must be an object")
+                continue
+            if ext.get("specVersion") != "1.0":
+                errors.append(f"{ctx}: expected specVersion '1.0'")
+            errors.extend(_validate_limit_payload(ext.get("limit"), ctx))
+
+    used = doc_json.get("extensionsUsed", [])
+    if limit_count > 0 and (not isinstance(used, list) or "VRMC_springBone_limit" not in used):
+        errors.append("VRMC_springBone_limit is used on spring joints but missing from extensionsUsed")
+    return errors
+
+
+def apply_spring_bone_limits(doc_json: dict, limits_by_chain_or_joint: dict) -> int:
+    """Attach validated VRMC_springBone_limit extensions to spring joints in place.
+
+    Keys in ``limits_by_chain_or_joint`` may be:
+      - spring joint node name (str) -> limit dict
+      - spring joint node index (int) -> limit dict
+      - spring chain name (str) -> limit dict (applied to every joint in the chain)
+      - spring chain name (str) -> {joint_name_or_index: limit dict}
+
+    Adds ``"VRMC_springBone_limit"`` to ``extensionsUsed`` (never ``extensionsRequired``)
+    whenever any spring joint carries the extension. Returns the number of updated joints.
+    """
+    if not isinstance(doc_json, dict):
+        raise TypeError("doc_json must be a dict")
+    if not isinstance(limits_by_chain_or_joint, dict):
+        raise TypeError("limits_by_chain_or_joint must be a dict")
+    if not limits_by_chain_or_joint:
+        if _count_spring_bone_limits(doc_json) > 0:
+            used = doc_json.setdefault("extensionsUsed", [])
+            if "VRMC_springBone_limit" not in used:
+                used.append("VRMC_springBone_limit")
+        return 0
+
+    sb = doc_json.get("extensions", {}).get("VRMC_springBone")
+    if sb is None:
+        raise ValueError("Document has no VRMC_springBone.springs to attach limits to")
+    if not isinstance(sb, dict):
+        raise TypeError("VRMC_springBone must be a dict")
+    springs_raw = sb.get("springs")
+    if springs_raw is None:
+        raise ValueError("Document has no VRMC_springBone.springs to attach limits to")
+    if not isinstance(springs_raw, list):
+        raise TypeError("VRMC_springBone.springs must be a list")
+
+    nodes = doc_json.get("nodes", [])
+    springs = sb["springs"]
+    chain_joints: dict[str, set[str | int]] = {}
+    all_joint_indices: set[int] = set()
+    all_joint_names: set[str] = set()
+    for spring in springs:
+        if not isinstance(spring, dict):
+            continue
+        cname = spring.get("name")
+        cset = chain_joints.setdefault(cname, set()) if isinstance(cname, str) else None
+        for joint in spring.get("joints", []):
+            if not isinstance(joint, dict):
+                continue
+            node_idx = joint.get("node")
+            if _is_node_index(node_idx, len(nodes)):
+                all_joint_indices.add(node_idx)
+                if cset is not None:
+                    cset.add(node_idx)
+                jname = nodes[node_idx].get("name") if isinstance(nodes[node_idx], dict) else None
+                if isinstance(jname, str):
+                    all_joint_names.add(jname)
+                    if cset is not None:
+                        cset.add(jname)
+
+    chain_wide: dict[str, dict] = {}
+    chain_per_joint: dict[str, dict[str | int, dict]] = {}
+    joint_direct: dict[str | int, dict] = {}
+
+    for key, raw_spec in limits_by_chain_or_joint.items():
+        if isinstance(key, str) and key in chain_joints and not (key in all_joint_names and _is_limit_spec(raw_spec)):
+            if _is_limit_spec(raw_spec):
+                chain_wide[key] = _normalize_spring_limit_extension(raw_spec, f"chain[{key}]")
+            elif isinstance(raw_spec, dict):
+                nested: dict[str | int, dict] = {}
+                for j_key, j_spec in raw_spec.items():
+                    if j_key not in chain_joints[key]:
+                        raise ValueError(f"Unknown joint {j_key!r} in spring chain {key!r}")
+                    nested[j_key] = _normalize_spring_limit_extension(j_spec, f"chain[{key}][{j_key}]")
+                chain_per_joint[key] = nested
+            else:
+                raise ValueError(f"chain[{key}]: expected limit dict or per-joint mapping")
+        elif (isinstance(key, str) and key in all_joint_names) or (
+            isinstance(key, int) and not isinstance(key, bool) and key in all_joint_indices
+        ):
+            joint_direct[key] = _normalize_spring_limit_extension(raw_spec, f"joint[{key}]")
+        else:
+            raise ValueError(f"Unknown spring chain or joint: {key!r}")
+
+    updated = 0
+    for spring in springs:
+        if not isinstance(spring, dict):
+            continue
+        cname = spring.get("name", "")
+        nested = chain_per_joint.get(cname, {})
+        for joint in spring.get("joints", []):
+            if not isinstance(joint, dict):
+                continue
+            node_idx = joint.get("node")
+            jname = nodes[node_idx].get("name") if _is_node_index(node_idx, len(nodes)) else None
+            resolved = None
+            if node_idx in joint_direct:
+                resolved = joint_direct[node_idx]
+            elif jname is not None and jname in joint_direct:
+                resolved = joint_direct[jname]
+            elif node_idx in nested:
+                resolved = nested[node_idx]
+            elif jname is not None and jname in nested:
+                resolved = nested[jname]
+            elif cname in chain_wide:
+                resolved = chain_wide[cname]
+            if resolved is not None:
+                joint.setdefault("extensions", {})["VRMC_springBone_limit"] = copy.deepcopy(resolved)
+                updated += 1
+
+    if _count_spring_bone_limits(doc_json) > 0:
+        used = doc_json.setdefault("extensionsUsed", [])
+        if "VRMC_springBone_limit" not in used:
+            used.append("VRMC_springBone_limit")
+    return updated
+
+
+def build_khr_character_extension(doc_json: dict) -> dict:
+    """Build a Khronos KHR_character 1.0 extension object from a VRM-Core glTF JSON dict."""
+    if not isinstance(doc_json, dict):
+        raise TypeError("doc_json must be a dict")
+    nodes = doc_json.get("nodes", [])
+    if not isinstance(nodes, list):
+        raise TypeError("glTF nodes must be a list")
+    vrm = doc_json.get("extensions", {}).get("VRMC_vrm", {})
+    vrm_bones = vrm.get("humanoid", {}).get("humanBones", {}) if isinstance(vrm, dict) else {}
+    if not isinstance(vrm_bones, dict) or not vrm_bones:
+        raise ValueError("Cannot build KHR_character without VRMC_vrm.humanoid.humanBones")
+
+    humanoid: dict[str, int] = {}
+    for bone_name, info in vrm_bones.items():
+        if not isinstance(info, dict) or not _is_node_index(info.get("node"), len(nodes)):
+            raise ValueError(f"Invalid VRMC_vrm node index for humanoid bone {bone_name!r}")
+        humanoid[str(bone_name)] = int(info["node"])
+
+    parent_map: dict[int, int] = {}
+    for idx, node in enumerate(nodes):
+        if not isinstance(node, dict):
+            continue
+        for child in node.get("children", []):
+            if _is_node_index(child, len(nodes)):
+                parent_map[child] = idx
+
+    root_idx: int | None = None
+    skin_skeletons = [
+        skin["skeleton"]
+        for skin in doc_json.get("skins", [])
+        if isinstance(skin, dict) and _is_node_index(skin.get("skeleton"), len(nodes))
+    ]
+    if skin_skeletons and len(set(skin_skeletons)) == 1:
+        root_idx = int(skin_skeletons[0])
+    else:
+        named_roots = [i for i, n in enumerate(nodes) if isinstance(n, dict) and n.get("name") == "root"]
+        if len(named_roots) == 1:
+            root_idx = named_roots[0]
+        else:
+            cur = humanoid.get("hips", next(iter(humanoid.values())))
+            visited: set[int] = set()
+            while cur in parent_map and cur not in visited:
+                visited.add(cur)
+                cur = parent_map[cur]
+            root_idx = int(cur)
+
+    skin_joints = {
+        j
+        for skin in doc_json.get("skins", [])
+        if isinstance(skin, dict)
+        for j in skin.get("joints", [])
+        if isinstance(j, int) and not isinstance(j, bool)
+    }
+    found_sockets: dict[str, int] = {}
+    for idx, node in enumerate(nodes):
+        if idx in skin_joints or not isinstance(node, dict):
+            continue
+        name = node.get("name")
+        if isinstance(name, str) and name.startswith("Socket_") and name not in found_sockets:
+            found_sockets[name] = idx
+
+    sockets: dict[str, int] = {}
+    for name in SOCKET_PARENTS:
+        if name in found_sockets:
+            sockets[name] = found_sockets[name]
+    for name in sorted(found_sockets):
+        if name not in sockets:
+            sockets[name] = found_sockets[name]
+
+    return {
+        "specVersion": "1.0",
+        "skeleton": {
+            "root": root_idx,
+            "humanoid": humanoid,
+        },
+        "sockets": sockets,
+    }
+
+
+def inject_khr_character(doc_json: dict) -> dict:
+    """Emit Khronos KHR_character alongside VRMC_vrm and register it in extensionsUsed only."""
+    khr = build_khr_character_extension(doc_json)
+    doc_json.setdefault("extensions", {})["KHR_character"] = khr
+    used = doc_json.setdefault("extensionsUsed", [])
+    if "KHR_character" not in used:
+        used.append("KHR_character")
+    return khr
+
+
+def _extract_spring_bone_limits_by_node(data: dict, redirects: dict[int, str], ids: dict[str, int]) -> dict[int, dict]:
+    sb = data.get("extensions", {}).get("VRMC_springBone")
+    if not isinstance(sb, dict):
+        return {}
+    limits: dict[int, dict] = {}
+    for spring in sb.get("springs", []):
+        if not isinstance(spring, dict):
+            continue
+        for joint in spring.get("joints", []):
+            if not isinstance(joint, dict):
+                continue
+            exts = joint.get("extensions")
+            if not isinstance(exts, dict) or "VRMC_springBone_limit" not in exts:
+                continue
+            node = joint.get("node")
+            if isinstance(node, int) and not isinstance(node, bool):
+                target = ids[redirects[node]] if node in redirects else node
+                limits[target] = copy.deepcopy(exts["VRMC_springBone_limit"])
+    return limits
+
+
+def _spring_extension(chains, colliders, ids, prior_limits=None):
     """Convert named spring chains and named sphere/capsule colliders to VRMC."""
     result = {"specVersion": "1.0", "springs": []}
     if colliders:
@@ -501,18 +878,39 @@ def _spring_extension(chains, colliders, ids):
         result.update(
             colliders=entries, colliderGroups=[{"name": "body", "colliders": list(range(len(entries)))}]
         )
+    prior_limits = prior_limits or {}
     for chain in chains:
         settings = {
             key: chain[key] for key in ("stiffness", "dragForce", "gravityPower", "hitRadius") if key in chain
         }
-        spring = {"name": chain["name"], "joints": [dict(node=ids[n], **settings) for n in chain["joints"]]}
+        chain_limits = chain.get("springBoneLimits") or {}
+        chain_default_limit = chain.get("limit")
+        joints = []
+        for n in chain["joints"]:
+            node_idx = ids[n]
+            joint = dict(node=node_idx, **settings)
+            resolved_limit = None
+            if n in chain_limits:
+                resolved_limit = chain_limits[n]
+            elif chain_default_limit is not None:
+                resolved_limit = chain_default_limit
+            elif node_idx in prior_limits:
+                resolved_limit = prior_limits[node_idx]
+            if resolved_limit is not None:
+                joint["extensions"] = {
+                    "VRMC_springBone_limit": _normalize_spring_limit_extension(
+                        resolved_limit, f"spring[{chain.get('name', '')}].joint[{n}]"
+                    )
+                }
+            joints.append(joint)
+        spring = {"name": chain["name"], "joints": joints}
         if colliders:
             spring["colliderGroups"] = [0]
         result["springs"].append(spring)
     return result
 
 
-def _extensions(data, ids, meta, chains, colliders):
+def _extensions(data, ids, meta, chains, colliders, prior_spring_limits=None):
     extensions = data.setdefault("extensions", {})
     vrm = extensions.setdefault("VRMC_vrm", {})
     human = {name: {"node": ids[name]} for name in (*CORE_54, "jaw") if name in ids}
@@ -528,13 +926,17 @@ def _extensions(data, ids, meta, chains, colliders):
         humanoid={"humanBones": human},
     )
     if chains or colliders:
-        extensions["VRMC_springBone"] = _spring_extension(chains, colliders, ids)
+        extensions["VRMC_springBone"] = _spring_extension(
+            chains, colliders, ids, prior_limits=prior_spring_limits
+        )
     used = data.setdefault("extensionsUsed", [])
     for name in ("VRMC_vrm", "VRMC_node_constraint", "VRMC_springBone"):
         if name == "VRMC_node_constraint" and not any(t in ids for t in TWIST_NAMES):
             continue
         if name not in used and (name != "VRMC_springBone" or name in extensions):
             used.append(name)
+    if _count_spring_bone_limits(data) > 0 and "VRMC_springBone_limit" not in used:
+        used.append("VRMC_springBone_limit")
 
 
 def _primitives(data):
@@ -591,8 +993,9 @@ def normalize_document(doc, *, rig_type="auto", meta=None, spring_chains=(), col
     delta = np.array([-sign * (points[:, 0].min() + points[:, 0].max()) * 0.5, -points[:, 1].min(), 0])
     align = _translation(delta) @ np.diag([*basis, 1.0])
     pivots = {name: v * basis + delta if name != "root" else v for name, v in pivots.items()}
+    prior_spring_limits = _extract_spring_bone_limits_by_node(data, redirects, ids)
     _install_skeleton(data, ids, pivots, parents, redirects, height)
-    _extensions(data, ids, meta, spring_chains, colliders)
+    _extensions(data, ids, meta, spring_chains, colliders, prior_spring_limits=prior_spring_limits)
     palette = [*BASE_CORE, *TWIST_NAMES, *(n for n in ids if n not in BASE_CORE and n not in TWIST_NAMES)]
     by_index = {i: name for name, i in ids.items()} | redirects
     remaps = []
@@ -624,7 +1027,24 @@ def normalize_document(doc, *, rig_type="auto", meta=None, spring_chains=(), col
         error = max(error, float(np.linalg.norm(after - expected, axis=1).max()))
     if error >= 1e-4:
         raise ValueError(f"Rest skinning changed by {error:.8g} m after normalization")
+    # KHR_character and VRMC_springBone_limit reference only node indices / inline scalars,
+    # so hide them from Document.compact() while preserving any unknown binary extensions.
+    non_binary_exts = ("KHR_character", "VRMC_springBone_limit")
+    used = data.get("extensionsUsed", [])
+    deferred_exts = [name for name in non_binary_exts if name in used]
+    if deferred_exts:
+        data["extensionsUsed"] = [name for name in used if name not in deferred_exts]
     doc.compact()
+    if deferred_exts:
+        used_after = data.setdefault("extensionsUsed", [])
+        for name in deferred_exts:
+            if name not in used_after:
+                used_after.append(name)
+    inject_khr_character(data)
+    if _count_spring_bone_limits(data) > 0:
+        used_final = data.setdefault("extensionsUsed", [])
+        if "VRMC_springBone_limit" not in used_final:
+            used_final.append("VRMC_springBone_limit")
     return {
         "source_rig": rig,
         "max_vertex_error": error,
@@ -677,18 +1097,99 @@ def _audit_springs(data, joint_set, errors):
             for j in joints
         ):
             errors.append("Invalid spring joint settings")
-        result.append(
-            {
-                "name": chain.get("name", ""),
-                "joints": [data["nodes"][j["node"]]["name"] for j in joints],
-                "stiffness": joints[0].get("stiffness", 1),
-                "dragForce": joints[0].get("dragForce", 0.5),
-            }
-        )
+        chain_summary = {
+            "name": chain.get("name", ""),
+            "joints": [data["nodes"][j["node"]]["name"] for j in joints],
+            "stiffness": joints[0].get("stiffness", 1),
+            "dragForce": joints[0].get("dragForce", 0.5),
+        }
+        chain_limits = {}
+        for j in joints:
+            j_ext = j.get("extensions", {}).get("VRMC_springBone_limit") if isinstance(j, dict) else None
+            if isinstance(j_ext, dict) and isinstance(j_ext.get("limit"), dict):
+                chain_limits[data["nodes"][j["node"]]["name"]] = copy.deepcopy(j_ext["limit"])
+        if chain_limits:
+            chain_summary["springBoneLimits"] = chain_limits
+        result.append(chain_summary)
+    errors.extend(validate_spring_bone_limits(data))
     return result
 
 
-def _audit_rig(data, parents, world, errors, *, bust=False):
+def _audit_khr_character(data, human, by_name, joint_set, errors, *, require_khr_character=False):
+    nodes = data["nodes"]
+    used = set(data.get("extensionsUsed", []))
+    required_exts = set(data.get("extensionsRequired", []))
+    khr = data.get("extensions", {}).get("KHR_character")
+    if khr is None:
+        if "KHR_character" in used:
+            errors.append("KHR_character listed in extensionsUsed but missing from extensions")
+        if require_khr_character:
+            errors.append("Missing required KHR_character extension")
+        return False, 0, None
+
+    if "KHR_character" not in used:
+        errors.append("KHR_character present in extensions but missing from extensionsUsed")
+    if "KHR_character" in required_exts:
+        errors.append("KHR_character must not be listed in extensionsRequired")
+    if not isinstance(khr, dict):
+        errors.append("KHR_character extension must be an object")
+        return True, 0, None
+    if khr.get("specVersion") != "1.0":
+        errors.append("Invalid KHR_character specVersion, expected '1.0'")
+
+    skeleton = khr.get("skeleton")
+    if not isinstance(skeleton, dict):
+        errors.append("KHR_character.skeleton must be an object")
+        return True, 0, None
+
+    root_idx = skeleton.get("root")
+    if not _is_node_index(root_idx, len(nodes)):
+        errors.append("Invalid KHR_character.skeleton.root node index")
+    elif "root" in by_name and root_idx != by_name["root"]:
+        errors.append("KHR_character.skeleton.root does not match root bone node")
+
+    khr_humanoid = skeleton.get("humanoid")
+    valid_bones: dict[str, int] = {}
+    if not isinstance(khr_humanoid, dict) or not khr_humanoid:
+        errors.append("KHR_character.skeleton.humanoid must be a non-empty bone map")
+    else:
+        invalid_entries = False
+        for bone_name, node_idx in khr_humanoid.items():
+            if not isinstance(bone_name, str) or not _is_node_index(node_idx, len(nodes)):
+                errors.append(f"Invalid KHR_character humanoid node index for {bone_name!r}")
+                invalid_entries = True
+            else:
+                valid_bones[bone_name] = int(node_idx)
+        if not invalid_entries and valid_bones != human:
+            errors.append("KHR_character.skeleton.humanoid does not match VRMC_vrm.humanoid.humanBones")
+
+    khr_sockets_out: dict[str, int] | None = None
+    if "sockets" in khr:
+        khr_sockets = khr["sockets"]
+        if not isinstance(khr_sockets, dict):
+            errors.append("KHR_character.sockets must be an object")
+        else:
+            khr_sockets_out = {}
+            for sock_name, node_idx in khr_sockets.items():
+                if not isinstance(sock_name, str) or not _is_node_index(node_idx, len(nodes)):
+                    errors.append(f"Invalid KHR_character socket node index for {sock_name!r}")
+                elif nodes[node_idx].get("name") != sock_name or node_idx in joint_set:
+                    errors.append(f"KHR_character socket {sock_name!r} does not reference rigid socket node")
+                else:
+                    khr_sockets_out[sock_name] = int(node_idx)
+
+    khr_summary = None
+    if _is_node_index(root_idx, len(nodes)) and valid_bones and khr.get("specVersion") == "1.0":
+        khr_summary = {
+            "specVersion": "1.0",
+            "skeleton": {"root": int(root_idx), "humanoid": valid_bones},
+        }
+        if khr_sockets_out is not None:
+            khr_summary["sockets"] = khr_sockets_out
+    return True, len(valid_bones), khr_summary
+
+
+def _audit_rig(data, parents, world, errors, *, bust=False, require_khr_character=False):
     """Audit a full VRM-Core avatar unless the baker explicitly requests the bust palette."""
     nodes = data["nodes"]
     joint_set = {i for skin in data["skins"] for i in skin["joints"]}
@@ -777,9 +1278,12 @@ def _audit_rig(data, parents, world, errors, *, bust=False):
             target = channel["target"].get("node")
             if target is not None and nodes[target].get("name") in TWIST_NAMES:
                 errors.append("Twists must not be keyframed")
+    has_khr_ext = isinstance(data.get("extensions", {}).get("KHR_character"), dict)
     sockets = []
     for name, parent in SOCKET_PARENTS.items():
         matches = [i for i, n in enumerate(nodes) if n.get("name") == name]
+        if name == "Socket_Head" and not matches and (bust or (not has_khr_ext and not require_khr_character)):
+            continue
         if len(matches) != 1 or matches[0] in joint_set or parents.get(matches[0]) != by_name.get(parent):
             errors.append(f"Invalid rigid socket {name}")
         else:
@@ -787,6 +1291,10 @@ def _audit_rig(data, parents, world, errors, *, bust=False):
     if any(str(n).startswith("Socket_") for n in by_name):
         errors.append("Rigid sockets may not be skin joints")
     springs = _audit_springs(data, joint_set, errors)
+    spring_limit_count = _count_spring_bone_limits(data)
+    has_khr, khr_bones, khr_summary = _audit_khr_character(
+        data, human, by_name, joint_set, errors, require_khr_character=require_khr_character
+    )
     contract = {
         "schemaVersion": "1.0.0",
         "coordinateSystem": "gltf_yup_plusz_forward",
@@ -798,6 +1306,12 @@ def _audit_rig(data, parents, world, errors, *, bust=False):
         "sockets": sockets,
         "limits": LIMITS.copy(),
     }
+    if khr_summary is not None and not bust and len(khr_summary["skeleton"]["humanoid"]) >= len(CORE_54):
+        contract["khrCharacter"] = khr_summary
+        dual = {"vrm": "VRMC_vrm", "khrCharacter": "KHR_character"}
+        if spring_limit_count > 0:
+            dual["springBoneLimit"] = "VRMC_springBone_limit"
+        contract["dualExtensions"] = dual
     return {
         "rig": contract,
         "total_skin_joints": len(joint_set),
@@ -806,15 +1320,18 @@ def _audit_rig(data, parents, world, errors, *, bust=False):
         "zero_roll": not bad_rotations,
         "extensions": sorted(used),
         "sockets": sockets,
+        "has_khr_character": has_khr,
+        "khr_character_bones": khr_bones,
+        "spring_bone_limit_count": spring_limit_count,
     }
 
 
-def audit_document(doc):
+def audit_document(doc, *, require_khr_character=False):
     """Validate actual vertices, palettes, bind matrices and morph payloads."""
     data = doc.data
     parents, world = hierarchy(data["nodes"])
     errors = []
-    audit = _audit_rig(data, parents, world, errors)
+    audit = _audit_rig(data, parents, world, errors, require_khr_character=require_khr_character)
     matrices = [_skin_matrices(doc, skin, world) for skin in data["skins"]]
     max_influences, max_weight_error, count = 0, 0.0, 0
     xyz_min, xyz_max = np.full(3, np.inf), np.full(3, -np.inf)
@@ -912,10 +1429,10 @@ def audit_document(doc):
     return audit
 
 
-def verify_vrm_core_glb(glb_path):
+def verify_vrm_core_glb(glb_path, *, require_khr_character=False):
     """Return a deterministic JSON-serializable audit, including failure details."""
     try:
-        return audit_document(Document.read(glb_path))
+        return audit_document(Document.read(glb_path), require_khr_character=require_khr_character)
     except (
         ValueError,
         TypeError,
@@ -933,7 +1450,7 @@ def normalize_glb(source, destination, **options):
     """Normalize a GLB or glTF and fail before writing if the audit fails."""
     doc = Document.read(source)
     stats = normalize_document(doc, **options)
-    audit = audit_document(doc)
+    audit = audit_document(doc, require_khr_character=True)
     if not audit["ok"]:
         raise ValueError("Invalid normalized rig: " + ", ".join(audit["errors"]))
     doc.write(destination)
@@ -948,11 +1465,12 @@ def main():
     parser.add_argument("source", type=Path)
     parser.add_argument("destination", nargs="?", type=Path, help="omit to verify only")
     parser.add_argument("--rig-type", default="auto", choices=["auto", *RIG_MAPS])
+    parser.add_argument("--require-khr-character", action="store_true")
     args = parser.parse_args()
     if args.destination:
         result = normalize_glb(args.source, args.destination, rig_type=args.rig_type)
     else:
-        result = verify_vrm_core_glb(args.source)
+        result = verify_vrm_core_glb(args.source, require_khr_character=args.require_khr_character)
     print(json.dumps(result, sort_keys=True, indent=2, allow_nan=False))
     return 0 if result["ok"] else 1
 

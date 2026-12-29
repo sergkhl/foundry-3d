@@ -4,6 +4,8 @@ export const VRM_CORE_EXTENSIONS = [
   'VRMC_vrm',
   'VRMC_node_constraint',
   'VRMC_springBone',
+  'VRMC_springBone_limit',
+  'KHR_character',
 ] as const;
 
 export type VrmCoreExtensionName = (typeof VRM_CORE_EXTENSIONS)[number];
@@ -27,18 +29,23 @@ export interface VrmExtensionSnapshot {
 
 export interface VrmExtensionInspection {
   hasVrmCore: boolean;
+  hasKhrCharacter: boolean;
   rootExtensions: string[];
   extensionsUsed: string[];
   nodeConstraintCount: number;
   springBoneChainCount: number;
   springBoneColliderCount: number;
+  springBoneLimitCount: number;
   humanoidBoneCount: number;
   humanoidBones: Record<string, number>;
+  khrCharacterBoneCount: number;
+  khrCharacterBones: Record<string, number>;
+  khrCharacterSockets: Record<string, number>;
   invalidNodeReferences: string[];
 }
 
 function isVrmExtensionKey(key: string): boolean {
-  return key.startsWith('VRMC_') || (VRM_CORE_EXTENSIONS as readonly string[]).includes(key);
+  return key.startsWith('VRMC_') || key === 'KHR_character' || (VRM_CORE_EXTENSIONS as readonly string[]).includes(key);
 }
 
 function isRecord(val: unknown): val is Record<string, unknown> {
@@ -147,11 +154,24 @@ export function extractVrmExtensions(glbBytes: Uint8Array): VrmExtensionSnapshot
   const extensionsUsed = rawUsed.filter((k): k is string => typeof k === 'string' && isVrmExtensionKey(k));
   const extensionsRequired = rawRequired.filter((k): k is string => typeof k === 'string' && isVrmExtensionKey(k));
 
-  // Ensure any extracted extension key is recorded in extensionsUsed.
+  // Ensure any extracted extension key (including nested VRMC_springBone_limit) is recorded in extensionsUsed.
   const usedSet = new Set(extensionsUsed);
   for (const key of Object.keys(rootExtensions)) usedSet.add(key);
   for (const entry of nodeExtensions) {
     for (const key of Object.keys(entry.extensions)) usedSet.add(key);
+  }
+  const springExt = rootExtensions.VRMC_springBone;
+  if (isRecord(springExt) && Array.isArray(springExt.springs)) {
+    for (const spring of springExt.springs) {
+      if (!isRecord(spring) || !Array.isArray(spring.joints)) continue;
+      for (const joint of spring.joints) {
+        if (isRecord(joint) && isRecord(joint.extensions)) {
+          for (const key of Object.keys(joint.extensions)) {
+            if (isVrmExtensionKey(key)) usedSet.add(key);
+          }
+        }
+      }
+    }
   }
 
   return {
@@ -306,6 +326,37 @@ function remapVrmRootExtension(
         }
       }
     }
+  } else if (key === 'KHR_character') {
+    const skeleton = cloned.skeleton;
+    if (isRecord(skeleton)) {
+      if (typeof skeleton.root === 'number') {
+        skeleton.root = remapNodeIndex(skeleton.root, remap, 'KHR_character.skeleton.root');
+      }
+      if (isRecord(skeleton.humanoid)) {
+        for (const [boneName, boneIdx] of Object.entries(skeleton.humanoid)) {
+          if (typeof boneIdx === 'number') {
+            skeleton.humanoid[boneName] = remapNodeIndex(boneIdx, remap, `KHR_character.skeleton.humanoid.${boneName}`);
+          }
+        }
+      }
+    }
+    const sockets = cloned.sockets;
+    if (isRecord(sockets)) {
+      const remappedSockets: Record<string, number> = {};
+      for (const [socketName, socketIdx] of Object.entries(sockets)) {
+        if (typeof socketIdx === 'number' && Number.isInteger(socketIdx)) {
+          const mapped = remap.get(socketIdx);
+          if (mapped !== undefined) {
+            remappedSockets[socketName] = mapped;
+          }
+        }
+      }
+      if (Object.keys(remappedSockets).length > 0) {
+        cloned.sockets = remappedSockets;
+      } else {
+        delete cloned.sockets;
+      }
+    }
   }
 
   return cloned;
@@ -421,8 +472,79 @@ export function reattachVrmExtensions(
   return writeGlb(json, bin);
 }
 
+function validateLimitRotation(rotation: unknown, ctx: string, errors: string[]): void {
+  if (rotation === undefined) return;
+  if (
+    !Array.isArray(rotation) || rotation.length !== 4 ||
+    rotation.some((v) => typeof v !== 'number' || !Number.isFinite(v))
+  ) {
+    errors.push(`${ctx}.rotation: expected 4 finite numbers`);
+    return;
+  }
+  const lenSq = (rotation[0] as number) ** 2 + (rotation[1] as number) ** 2 +
+    (rotation[2] as number) ** 2 + (rotation[3] as number) ** 2;
+  if (lenSq < 1e-12) {
+    errors.push(`${ctx}.rotation: quaternion must be non-zero`);
+  }
+}
+
+function validateSpringBoneLimit(limitExt: unknown, ctx: string, errors: string[]): void {
+  if (!isRecord(limitExt) || !isRecord(limitExt.limit)) {
+    errors.push(`${ctx}: expected VRMC_springBone_limit.limit object`);
+    return;
+  }
+  const limit = limitExt.limit;
+  let shapeCount = 0;
+  if (limit.cone !== undefined) {
+    shapeCount++;
+    if (!isRecord(limit.cone)) {
+      errors.push(`${ctx}.cone: expected object`);
+    } else {
+      const angle = limit.cone.angle;
+      if (typeof angle !== 'number' || !Number.isFinite(angle) || angle < 0 || angle > Math.PI) {
+        errors.push(`${ctx}.cone.angle: expected finite angle in [0, PI], got ${String(angle)}`);
+      }
+      validateLimitRotation(limit.cone.rotation, `${ctx}.cone`, errors);
+    }
+  }
+  if (limit.hinge !== undefined) {
+    shapeCount++;
+    if (!isRecord(limit.hinge)) {
+      errors.push(`${ctx}.hinge: expected object`);
+    } else {
+      const angle = limit.hinge.angle;
+      if (typeof angle !== 'number' || !Number.isFinite(angle) || angle < 0 || angle > Math.PI) {
+        errors.push(`${ctx}.hinge.angle: expected finite angle in [0, PI], got ${String(angle)}`);
+      }
+      validateLimitRotation(limit.hinge.rotation, `${ctx}.hinge`, errors);
+    }
+  }
+  if (limit.spherical !== undefined) {
+    shapeCount++;
+    if (!isRecord(limit.spherical)) {
+      errors.push(`${ctx}.spherical: expected object`);
+    } else {
+      for (const axis of ['pitch', 'yaw'] as const) {
+        const pair = limit.spherical[axis];
+        if (
+          !Array.isArray(pair) || pair.length !== 2 ||
+          typeof pair[0] !== 'number' || typeof pair[1] !== 'number' ||
+          !Number.isFinite(pair[0]) || !Number.isFinite(pair[1]) ||
+          pair[0] < -Math.PI || pair[1] > Math.PI || pair[0] > pair[1]
+        ) {
+          errors.push(`${ctx}.spherical.${axis}: expected [min, max] in [-PI, PI] with min <= max`);
+        }
+      }
+      validateLimitRotation(limit.spherical.rotation, `${ctx}.spherical`, errors);
+    }
+  }
+  if (shapeCount === 0) {
+    errors.push(`${ctx}: limit must define cone, hinge, or spherical`);
+  }
+}
+
 /**
- * Inspects and validates VRM-Core extensions directly from raw GLB bytes.
+ * Inspects and validates VRM-Core + KHR_character + VRMC_springBone_limit extensions directly from raw GLB bytes.
  */
 export function inspectVrmExtensions(glbBytes: Uint8Array): VrmExtensionInspection {
   const { json } = parseGlb(glbBytes);
@@ -458,8 +580,62 @@ export function inspectVrmExtensions(glbBytes: Uint8Array): VrmExtensionInspecti
     }
   }
 
+  const khrCharacterBones: Record<string, number> = {};
+  const khrCharacterSockets: Record<string, number> = {};
+  const khrChar = rootExtsObj.KHR_character;
+  if (isRecord(khrChar)) {
+    const skeleton = khrChar.skeleton;
+    if (isRecord(skeleton)) {
+      if (skeleton.root !== undefined) {
+        checkIdx(skeleton.root, 'KHR_character.skeleton.root');
+      }
+      if (isRecord(skeleton.humanoid)) {
+        for (const [boneName, nodeIdx] of Object.entries(skeleton.humanoid)) {
+          checkIdx(nodeIdx, `KHR_character.skeleton.humanoid.${boneName}`);
+          if (typeof nodeIdx === 'number') {
+            khrCharacterBones[boneName] = nodeIdx;
+          }
+        }
+      }
+    }
+    const sockets = khrChar.sockets;
+    if (isRecord(sockets)) {
+      for (const [socketName, nodeIdx] of Object.entries(sockets)) {
+        checkIdx(nodeIdx, `KHR_character.sockets.${socketName}`);
+        if (typeof nodeIdx === 'number') {
+          khrCharacterSockets[socketName] = nodeIdx;
+        }
+      }
+    }
+  }
+
+  // Parity check between VRMC_vrm.humanoid.humanBones and KHR_character.skeleton.humanoid when both exist.
+  const vrmBoneNames = Object.keys(humanoidBones);
+  const khrBoneNames = Object.keys(khrCharacterBones);
+  if (vrmBoneNames.length > 0 && khrBoneNames.length > 0) {
+    for (const boneName of vrmBoneNames) {
+      if (!(boneName in khrCharacterBones)) {
+        invalidNodeReferences.push(
+          `KHR_character parity mismatch: bone "${boneName}" present in VRMC_vrm (node ${humanoidBones[boneName]}) but missing in KHR_character.skeleton.humanoid`,
+        );
+      } else if (khrCharacterBones[boneName] !== humanoidBones[boneName]) {
+        invalidNodeReferences.push(
+          `KHR_character parity mismatch: bone "${boneName}" maps to node ${humanoidBones[boneName]} in VRMC_vrm vs node ${khrCharacterBones[boneName]} in KHR_character.skeleton.humanoid`,
+        );
+      }
+    }
+    for (const boneName of khrBoneNames) {
+      if (!(boneName in humanoidBones)) {
+        invalidNodeReferences.push(
+          `KHR_character parity mismatch: bone "${boneName}" present in KHR_character.skeleton.humanoid (node ${khrCharacterBones[boneName]}) but missing in VRMC_vrm.humanoid.humanBones`,
+        );
+      }
+    }
+  }
+
   let springBoneChainCount = 0;
   let springBoneColliderCount = 0;
+  let springBoneLimitCount = 0;
   const springBone = rootExtsObj.VRMC_springBone;
   if (isRecord(springBone)) {
     if (Array.isArray(springBone.colliders)) {
@@ -478,7 +654,16 @@ export function inspectVrmExtensions(glbBytes: Uint8Array): VrmExtensionInspecti
         if (Array.isArray(spring.joints)) {
           for (let j = 0; j < spring.joints.length; j++) {
             const joint = spring.joints[j];
-            if (isRecord(joint)) checkIdx(joint.node, `VRMC_springBone.springs[${i}].joints[${j}]`);
+            if (!isRecord(joint)) continue;
+            checkIdx(joint.node, `VRMC_springBone.springs[${i}].joints[${j}]`);
+            if (isRecord(joint.extensions) && joint.extensions.VRMC_springBone_limit !== undefined) {
+              springBoneLimitCount++;
+              validateSpringBoneLimit(
+                joint.extensions.VRMC_springBone_limit,
+                `VRMC_springBone.springs[${i}].joints[${j}].extensions.VRMC_springBone_limit`,
+                invalidNodeReferences,
+              );
+            }
           }
         }
       }
@@ -507,17 +692,27 @@ export function inspectVrmExtensions(glbBytes: Uint8Array): VrmExtensionInspecti
   const hasVrmCore =
     rootExtensions.includes('VRMC_vrm') &&
     extensionsUsed.includes('VRMC_vrm') &&
-    Object.keys(humanoidBones).length > 0;
+    vrmBoneNames.length > 0;
+
+  const hasKhrCharacter =
+    rootExtensions.includes('KHR_character') &&
+    extensionsUsed.includes('KHR_character') &&
+    khrBoneNames.length > 0;
 
   return {
     hasVrmCore,
+    hasKhrCharacter,
     rootExtensions,
     extensionsUsed,
     nodeConstraintCount,
     springBoneChainCount,
     springBoneColliderCount,
-    humanoidBoneCount: Object.keys(humanoidBones).length,
+    springBoneLimitCount,
+    humanoidBoneCount: vrmBoneNames.length,
     humanoidBones,
+    khrCharacterBoneCount: khrBoneNames.length,
+    khrCharacterBones,
+    khrCharacterSockets,
     invalidNodeReferences,
   };
 }

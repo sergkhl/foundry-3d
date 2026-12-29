@@ -14,6 +14,9 @@ export {
 export * from './hairMaterialTsl.ts';
 export * from './avatarCustomizerEngine.ts';
 export * from './avatarRecipe.ts';
+export * from './traitBasis.ts';
+export * from './rigidSocketBatch.ts';
+export * from './avatarLod.ts';
 export * from './proportionSolver.ts';
 export * from './tutorFaceDriver.ts';
 export * from './realisticSkinMaterialTsl.ts';

@@ -209,6 +209,14 @@ export class AvatarLightingModel extends StudioLightingModel {
     const direct = input.reflectedLight.directDiffuse as Node<'vec3'>;
     direct.addAssign(mix(pbr, cel, this.strength.clamp()));
   }
+
+  override indirect(builder: NodeBuilder): void {
+    super.indirect(builder);
+    const { reflectedLight } = builder.context as StudioLightContext;
+    // Gently moderate ambient/IBL fill when celStrength > 0 so key-light cel
+    // bands stay crisp in bright front-lit scenes while keeping PBR (cel=0) identical.
+    reflectedLight.indirectDiffuse.mulAssign(mix(float(1), float(0.76), this.strength.clamp()));
+  }
 }
 
 /** Use a flat integer varying so adjacent atlas layers never interpolate. */

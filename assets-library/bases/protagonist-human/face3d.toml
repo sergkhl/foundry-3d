@@ -1,6 +1,5 @@
-# protagonist-human | Tripo Smart Mesh P2.0 | units are rest-space mm.
-# Mesh +X = anatomical left, Y points back, +Z up. The paired geometry
-# is centered at 0. The center column quantizes to -0.43 mm in the FBX.
+# Canonical quad source. Blender-local millimetres, +X left, -Y forward, +Z up.
+# Selectors resolve named anatomical groups on the shared rest mesh.
 version = 2
 
 [rig]
@@ -11,10 +10,10 @@ brow_mode = "surface_skin"
 shader_mode = "stylized-pbr"
 
 [head]
-midline = 0.0
+midline = -1.569798
 bone = "head"
 floor = 1460
-nose = [-0.430, -107.904, 1584.602]
+nose = [-1.569798, -107.9, 1584.6]
 front_depth = [-20, -64]
 
 [parts]
@@ -36,22 +35,17 @@ lower_teeth = {group = "MandibularArch"}
 tongue = {group = "Tongue"}
 
 [eye]
-# Measured bounds centers of the scan globes are (+30.09/-30.52, -58.47,
-# 1618.99). Fit the optical axes to the aperture, accounting for the upper
-# lid. The original scan has two separate 16-segment spheres.
-pole = [31.383, -77.811, 1618.134]
-# Center on the visible aperture. Seat the outer sclera behind the
-# waterline while retaining a forward-facing optical axis at rest.
+pole = [31.76, -76.61, 1615.78]
 pivot_mm = [31.76, -57.46, 1615.78]
-radius_mm = 19.62
+radius_mm = 19.15
 gaze_degrees = [15.0, 17.0, 10.8, 12.1]
-lid_drop_mm = -3.18
+lid_drop_mm = -1.74
 # Paired upper and lower central displacements. Positive follows up in +Z.
 lid_up_mm = [6.65, 0.75]
 lid_down_mm = [-2.37, -1.72]
 ivory = [221, 214, 208]
 upper_shade = [185, 180, 177]
-iris_radius = 6.55
+iris_radius = 6.42
 pupil_radius = 3.24
 working_space = "sRGB"
 bake_sclera = false
@@ -67,19 +61,19 @@ inner_up = 8.1
 outer_up = 7.5
 
 [mouth]
-corner = [20.205, -76.952, 1550.210]
+corner = [18.635202, -77.06, 1550.56]
 # Initial insert tip, then rest and extended tip after lip fitting.
-tongue_tip = [0.0, -72.0, 1545.1]
-rest_tip_mm = [0.0, -55.5, 1557.8]
-extended_tip_mm = [0.0, -115.5, 1533.45]
-throat = [-0.43, -3.87, 1551.07]
+tongue_tip = [-1.569798, -59.0, 1547.0]
+rest_tip_mm = [-1.569798, -59.0, 1547.0]
+extended_tip_mm = [-1.569798, -103.0, 1541.0]
+throat = [-1.569798, -9.0, 1551.46]
 throat_radius = 5
 half_width = 20.205
 line_z = 1552.96
 line_y = -90.15
-depth_bow = 13.20
+depth_bow = 12.50
 bow = -2.40
-recess_mm = 0.82
+recess_mm = 0.59
 patch = [39.0, 1526.0, 1572.4]
 widths = [0.0]
 depths = [0.0]
@@ -111,13 +105,13 @@ funnel = [6.9, 6.1, 4.1]
 round_o = [8.50, 1541.10, 6.50, 99.7, 5.45, 1.0]
 purse = [12.25, 1549.30, 0.66, 101.25, 8.55, 0.245]
 tongue_clearance = [1.145, 0.12, 0.05]
-tongue_reach = 37.5
+tongue_reach = 44.0
 tongue_lift = 8.6
 tongue_curl = 8.2
 # Upper and lower pre-fit incisor margins, half-width of the dental arch.
-upper_incisor_mm = [0.0, -79.9, 1551.9]
-lower_incisor_mm = [0.0, -77.7, 1550.35]
-teeth_half_width = 24.8
+upper_incisor_mm = [-1.569798, -73.2, 1552.25]
+lower_incisor_mm = [-1.569798, -70.4, 1550.43]
+teeth_half_width = 17.75
 
 [cheek]
 ala = [10.4, -94.2, 1577.2]
@@ -152,36 +146,9 @@ roughness = 0.65
 metallic = 0.0
 gutter_px = 2
 
-# Authored from the normalized FBX. These guarded source vertex paths let
-# us follow the actual quad topology even with 3598 fragmented UV charts.
-[scan]
-fbx_sha256 = "8564f3740059a8580f491ea937ccc21fd5853e8b4e3704b88aef85a90f9ded7c"
-vertices = 22136
-polygons = 24380
-nose_tip = 3269
-neck_plane_z = 1490.0
-neck_plane_dz_dy = 0.62
-eye_poles = [14169, 3557]
-upper_lid_left = [14033,14013,14020,14063,14079,14163,14185,14227,14262,14266]
-lower_lid_left = [14033,14035,14015,14053,14150,14174,14233,14244,14287,14266]
-upper_lid_right = [3786,3789,3781,3755,3749,3554,3516,3433,3461,3419]
-lower_lid_right = [3786,3799,3772,3733,3545,3508,3454,3440,3442,3419]
-crease_left = [14032,14064,14081,14164,14187,14228,14273]
-crease_right = [3795,3756,3750,3555,3517,3436,3425]
-nostril_left = [13810,13811,13812,13813,13816,13817,13818,13828,13829,13832,13833,13840,13841,13843,13849,13850]
-nostril_right = [3262,3263,3265,3264,3255,3256,3254,3296,3297,3290,3291,3278,3280,3281,3306,3305]
-upper_lip = [3330,3329,3326,3191,3203,3216,3212,13767,13778,13795,13878,13884,13886]
-lower_lip = [3330,3331,3335,3204,3215,3218,13768,13779,13873,13883,13886]
-pharynx = 3872
-upper_lash_faces = [3678,1101]
-lower_lash_face = 3683
-brow_faces = [3669,1000]
-# Pixel centers of verified unoccupied islands. The continuous lip patch is verified separately.
-[atlas]
-iris = [1980,1134]
-sclera = [677,191]
-dental = [536,208]
-tongue = [2134,154]
-lash = [274,204]
-lining = [3768,46]
-narial = [3349,3748]
+[uv]
+# Blender UV coordinates on the dedicated Head atlas, before tier packing.
+face_bounds = [[0.23, 0.397], [0.77, 0.873]]
+left_iris = [0.092, 0.139]
+right_iris = [0.267, 0.139]
+oral_center = [0.473, 0.135]

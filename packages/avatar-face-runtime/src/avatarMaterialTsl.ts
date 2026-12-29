@@ -3,7 +3,7 @@ import {
   type ColorRepresentation, type Node, type NodeBuilder, type PhysicalLightingModel, type Texture, type UniformNode,
 } from 'three/webgpu';
 import {
-  Fn, attribute, bool, float, materialNormal, mix,
+  Fn, and, attribute, bool, float, lodDither, materialNormal, mix,
   normalLocal, normalMap, positionGeometry, positionLocal, smoothstep, texture,
   uint, uniform, uniformArray, uv, varying, vec3, vec4,
 } from 'three/tsl';
@@ -64,6 +64,8 @@ export interface AvatarMaterialOptions {
   faceNormalBlend?: number;
   /** Disable for committed meshes so the fragment shader contains no discard. */
   liveRegions?: boolean;
+  /** Opt into Three.js r188 screen-door LOD crossfade dithering on beauty and shadow passes. */
+  lodDither?: boolean;
 }
 
 function slotUniforms(slots: readonly AvatarSlotFactors[]) {
@@ -111,6 +113,7 @@ export class AvatarMaterial extends StudioStandardNodeMaterial {
   readonly uHideRegionMask = uniform(0, 'uint').setName('uHideRegionMask');
   readonly tintMode: AvatarTintMode;
   readonly tintMaskMap: Texture | null;
+  readonly lodDitherEnabled: boolean;
   readonly sourceMaps: Pick<AvatarMaterialOptions, 'map' | 'normalMap' | 'ormMap' | 'tintMaskMap'>;
   private readonly slotUnmasked: Node<'float'> | null = null;
   private readonly slotTints: {
@@ -184,17 +187,30 @@ export class AvatarMaterial extends StudioStandardNodeMaterial {
       this.roughnessNode = orm.g.mul(slot?.surface.x ?? uniform(this.roughness).onObjectUpdate(() => this.roughness));
       this.metalnessNode = orm.b.mul(slot?.surface.y ?? uniform(this.metalness).onObjectUpdate(() => this.metalness));
     }
-    if (options.liveRegions !== false) {
-      this.maskNode = Fn(({ geometry }) => {
+    const regionMask = options.liveRegions !== false
+      ? Fn(({ geometry }) => {
         const attr = geometry?.getAttribute('_region_id');
         if (!geometry || !attr) return bool(true);
-        // WebGPU has no 1-component uint8/uint16 vertex format (only uint32); widen GLB scalar byte/short masks.
-        if (attr instanceof BufferAttribute && attr.itemSize === 1 && !(attr.array instanceof Uint32Array)) {
-          geometry.setAttribute('_region_id', new Uint32BufferAttribute(Uint32Array.from(attr.array), 1));
+        // WebGPU has no 1-component uint8/uint16 vertex format (only uint32); widen GLB scalar byte/short masks,
+        // including Meshopt-decoded InterleavedBufferAttribute streams.
+        if (attr.itemSize === 1 && (!(attr instanceof BufferAttribute) || !(attr.array instanceof Uint32Array))) {
+          const widened = new Uint32Array(attr.count);
+          for (let i = 0; i < attr.count; i++) widened[i] = attr.getX(i);
+          geometry.setAttribute('_region_id', new Uint32BufferAttribute(widened, 1));
         }
         const region = varying(attribute('_region_id', 'uint'), 'vRegion').setInterpolation('flat');
         return this.uHideRegionMask.bitAnd(uint(1).shiftLeft(region)).equal(uint(0));
-      })();
+      })()
+      : null;
+
+    this.lodDitherEnabled = options.lodDither === true;
+    if (this.lodDitherEnabled) {
+      const ditherMask = lodDither();
+      this.maskNode = regionMask ? and(regionMask, ditherMask) : ditherMask;
+      this.maskShadowNode = lodDither();
+      this.userData._avatarLodDitherEnabled = true;
+    } else if (regionMask) {
+      this.maskNode = regionMask;
     }
   }
 

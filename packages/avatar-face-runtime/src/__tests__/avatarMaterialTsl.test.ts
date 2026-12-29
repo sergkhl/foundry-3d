@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   AmbientLight, BackSide, Color, CompressedArrayTexture, DataArrayTexture, DirectionalLight, Float32BufferAttribute,
-  HemisphereLight, LinearSRGBColorSpace, Mesh, MeshStandardNodeMaterial, PerspectiveCamera, PlaneGeometry, RGBA_BPTC_Format, RGB_ETC2_Format,
+  HemisphereLight, InterleavedBuffer, InterleavedBufferAttribute, LinearSRGBColorSpace, Mesh, MeshStandardNodeMaterial,
+  PerspectiveCamera, PlaneGeometry, RGBA_BPTC_Format, RGB_ETC2_Format,
   Scene, ShadowNode, SRGBColorSpace, Texture, Uint32BufferAttribute, Uint8BufferAttribute, Vector3, WebGPURenderer,
   WGSLNodeBuilder, type Light, type Material,
 } from 'three/webgpu';
@@ -61,6 +62,7 @@ describe('Three.js WebGPU avatar materials', () => {
     expect(fragment.match(/\birradiance = \( irradiance \+/g)).toHaveLength(2);
     expect(fragment).not.toMatch(/\bradiance = \( radiance \+/);
     expect(fragment).toContain('indirectDiffuse = ( indirectDiffuse +');
+    expect(fragment).toContain('0.76');
   });
 
   it('applies a uint32 hide mask and all four independent filter-normalized linear tint channels', () => {
@@ -93,6 +95,19 @@ describe('Three.js WebGPU avatar materials', () => {
     u8Builder.build();
     expect(u8Geo.getAttribute('_region_id').array).toBeInstanceOf(Uint32Array);
     expect(Array.from(u8Geo.getAttribute('_region_id').array)).toEqual([0, 3, 7, 31]);
+    // Also widen Meshopt-decoded InterleavedBufferAttribute uint16 _region_id streams respecting stride & offset.
+    const interGeo = new PlaneGeometry();
+    const interleaved = new InterleavedBuffer(new Uint16Array([99, 2, 88, 5, 77, 14, 66, 31]), 2);
+    interGeo.setAttribute('_region_id', new InterleavedBufferAttribute(interleaved, 1, 1, false));
+    const interBuilder = new WGSLNodeBuilder(new Mesh(interGeo, createAvatarMaterial()), u8Renderer) as WGSLNodeBuilder & {
+      scene: Scene; lightsNode: ReturnType<typeof lights>; build(): void;
+    };
+    interBuilder.camera = new PerspectiveCamera();
+    interBuilder.scene = new Scene();
+    interBuilder.lightsNode = lights([new DirectionalLight()]);
+    interBuilder.build();
+    expect(interGeo.getAttribute('_region_id').array).toBeInstanceOf(Uint32Array);
+    expect(Array.from(interGeo.getAttribute('_region_id').array)).toEqual([2, 5, 14, 31]);
     mask.colorSpace = SRGBColorSpace;
     expect(() => createAvatarMaterial({ tintMaskMap: mask })).toThrow(/linear UASTC/);
     expect(() => createAvatarMaterial({ normalMap: mask })).toThrow(/linear data/);

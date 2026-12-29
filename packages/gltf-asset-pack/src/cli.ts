@@ -40,6 +40,7 @@ Verify options:
   --max-split-head-verts <n> Assert Split Head vertices <= n
   --max-split-head-morph-mib <n> Assert Split Head morph VRAM <= n MiB
   --require-vrm-core         Assert VRMC_vrm humanoid extension is present
+  --require-khr-character    Assert KHR_character extension is present
   --require-meshopt          Assert EXT_meshopt_compression is present
   --json                     Print machine-readable JSON report
 `;
@@ -99,6 +100,8 @@ export async function runCli(argv: string[]): Promise<CliResult> {
           // handled
         } else if (arg === '--require-vrm-core') {
           budget.requireVrmCore = true;
+        } else if (arg === '--require-khr-character') {
+          budget.requireKhrCharacter = true;
         } else if (arg === '--require-meshopt') {
           budget.requireMeshopt = true;
         } else if (arg === '--max-bytes') {
@@ -142,7 +145,7 @@ export async function runCli(argv: string[]): Promise<CliResult> {
             `VERIFY ${report.ok ? 'PASS' : 'FAIL'}: ${targetPath}`,
             `  size: ${formatBytes(report.bytes)} | tris: ${report.geometry.triangleCount} | verts: ${report.geometry.vertexCount}`,
             `  skins: ${report.geometry.skinCount} (maxJoints=${report.geometry.maxSkinJoints}, maxWeights=${report.geometry.maxWeightsPerVertex})`,
-            `  vrm: ${report.vrm.hasVrmCore ? `VRMC_vrm (${report.vrm.humanoidBoneCount} bones, ${report.vrm.nodeConstraintCount} constraints, ${report.vrm.springBoneChainCount} springs)` : 'none'}`,
+            `  vrm: ${report.vrm.hasVrmCore ? `VRMC_vrm (${report.vrm.humanoidBoneCount} bones, ${report.vrm.nodeConstraintCount} constraints, ${report.vrm.springBoneChainCount} springs, ${report.vrm.springBoneLimitCount} limits)` : 'none'}${report.vrm.hasKhrCharacter ? ` | KHR_character (${report.vrm.khrCharacterBoneCount} bones)` : ''}`,
             `  textures: ${report.textures.length} | rgba8VRAM: ${formatBytes(report.vram.rgba8VramBytes)}`,
             `  animations: ${report.animations.count} (${report.animations.totalChannels} channels)`,
             ...report.errors.map((e) => `  ERROR: ${e}`),

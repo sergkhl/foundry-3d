@@ -320,3 +320,165 @@ describe('resolveHumanoidBone and computeConedLookAt', () => {
     expect(rearNeg).toEqual({ yaw: 0, pitch: 0, weight: 0 });
   });
 });
+
+function limitedSpring(options: {
+  limit: Record<string, unknown>;
+  tipDir?: [number, number, number];
+  gravityDir?: [number, number, number];
+  gravityPower?: number;
+  stiffness?: number;
+  dragForce?: number;
+}) {
+  const scene = new Group(), anchor = new Object3D(), bone = new Bone(), tip = new Bone();
+  scene.add(anchor);
+  anchor.add(bone);
+  bone.add(tip);
+  const [tx, ty, tz] = options.tipDir ?? [0, -1, 0];
+  tip.position.set(tx, ty, tz);
+  const solver = new VrmCoreSolver({
+    scene,
+    nodes: [anchor, bone, tip],
+    userData: {
+      gltfExtensions: {
+        VRMC_springBone: {
+          springs: [{
+            joints: [
+              {
+                node: 1,
+                stiffness: options.stiffness ?? 0.2,
+                dragForce: options.dragForce ?? 0.1,
+                gravityDir: options.gravityDir ?? [1, 0, 0],
+                gravityPower: options.gravityPower ?? 25,
+                extensions: {
+                  VRMC_springBone_limit: { specVersion: '1.0', limit: options.limit },
+                },
+              },
+              { node: 2 },
+            ],
+          }],
+        },
+      },
+    },
+  });
+  return { scene, anchor, bone, tip, solver };
+}
+
+describe('VRMC_springBone_limit (Cone, Hinge, Spherical)', () => {
+  it('clamps cone limits around bone rest axis, supports rotated frames, and stabilizes rapid 180 deg turns', () => {
+    const maxAngle = 0.35;
+    const s = limitedSpring({ limit: { cone: { angle: maxAngle } }, gravityDir: [1, 0.3, 0.4], gravityPower: 40 });
+    for (let i = 0; i < 60; i++) s.solver.step(1 / 60);
+    const restDown = new Vector3(0, -1, 0);
+    const dir = world(s.tip).sub(world(s.bone));
+    expect(dir.length()).toBeCloseTo(1, 6);
+    expect(dir.angleTo(restDown)).toBeLessThanOrEqual(maxAngle + 1e-5);
+    expect(dir.angleTo(restDown)).toBeGreaterThan(maxAngle - 0.01);
+
+    // Zero cone angle locks bone strictly to rest axis.
+    const locked = limitedSpring({ limit: { cone: { angle: 0 } }, gravityDir: [1, 0, 0], gravityPower: 50 });
+    for (let i = 0; i < 20; i++) locked.solver.step(1 / 60);
+    expect(world(locked.tip).sub(world(locked.bone)).angleTo(restDown)).toBeLessThan(1e-6);
+
+    // Rotated cone frame tilts allowed cone axis cleanly off rest.
+    const tilt = rotate(z, 0.5);
+    const tilted = limitedSpring({
+      limit: { cone: { angle: 0.1, rotation: tilt.toArray() as [number, number, number, number] } },
+      tipDir: [0, 1, 0],
+      gravityDir: [0, 1, 0],
+      gravityPower: 20,
+    });
+    for (let i = 0; i < 30; i++) tilted.solver.step(1 / 60);
+    const expectedCenter = new Vector3(0, 1, 0).applyQuaternion(tilt);
+    expect(world(tilted.tip).sub(world(tilted.bone)).angleTo(expectedCenter)).toBeLessThanOrEqual(0.1 + 1e-5);
+
+    // Rapid 180-deg head turn: direction stays inside cone in anchor's local frame without runaway velocity.
+    const turn = limitedSpring({ limit: { cone: { angle: 0.4 } }, gravityPower: 0, dragForce: 0.05 });
+    for (let i = 0; i < 60; i++) {
+      turn.anchor.rotation.y = i < 10 ? (i / 10) * Math.PI : Math.PI;
+      turn.solver.step(1 / 60);
+      const localTip = turn.anchor.worldToLocal(world(turn.tip)).normalize();
+      expect(localTip.angleTo(restDown)).toBeLessThanOrEqual(0.4 + 1e-5);
+      expect(Number.isFinite(localTip.x + localTip.y + localTip.z)).toBe(true);
+    }
+  });
+
+  it('constrains hinge limits strictly to 1 DOF in the hinge plane including rotated frames', () => {
+    const maxAngle = 0.45;
+    const h = limitedSpring({
+      limit: { hinge: { angle: maxAngle } },
+      tipDir: [0, 1, 0],
+      gravityDir: [1, 0, 1.5],
+      gravityPower: 35,
+    });
+    for (let i = 0; i < 45; i++) h.solver.step(1 / 60);
+    const d = world(h.tip).sub(world(h.bone));
+    expect(d.length()).toBeCloseTo(1, 6);
+    expect(Math.abs(d.z)).toBeLessThan(1e-5);
+    expect(Math.abs(Math.atan2(d.x, d.y))).toBeLessThanOrEqual(maxAngle + 1e-5);
+    expect(Math.atan2(d.x, d.y)).toBeCloseTo(maxAngle, 3);
+
+    // Rotate hinge plane by 90 deg around Y -> now swings purely in YZ (x == 0).
+    const rotY = rotate(y, Math.PI / 2);
+    const rotated = limitedSpring({
+      limit: { hinge: { angle: 0.4, rotation: rotY.toArray() as [number, number, number, number] } },
+      tipDir: [0, 1, 0],
+      gravityDir: [1.5, 0, -1],
+      gravityPower: 35,
+    });
+    for (let i = 0; i < 45; i++) rotated.solver.step(1 / 60);
+    const rd = world(rotated.tip).sub(world(rotated.bone));
+    expect(Math.abs(rd.x)).toBeLessThan(1e-5);
+    expect(Math.abs(Math.atan2(-rd.z, rd.y))).toBeLessThanOrEqual(0.4 + 1e-5);
+  });
+
+  it('enforces asymmetric spherical pitch/yaw bounds, rotated frames, and deterministic evaluateAtTime scrubbing', () => {
+    const pitchMin = -0.15, pitchMax = 0.55;
+    const yawMin = -0.25, yawMax = 0.35;
+    const sph = limitedSpring({
+      limit: { spherical: { pitch: [pitchMin, pitchMax], yaw: [yawMin, yawMax] } },
+      tipDir: [0, 1, 0],
+      gravityDir: [1, -0.5, 1],
+      gravityPower: 40,
+    });
+    for (let i = 0; i < 60; i++) sph.solver.step(1 / 60);
+    const d = world(sph.tip).sub(world(sph.bone)).normalize();
+    const pitch = Math.atan2(d.z, d.y);
+    const yaw = Math.atan2(d.x, Math.hypot(d.y, d.z));
+    expect(pitch).toBeGreaterThanOrEqual(pitchMin - 1e-5);
+    expect(pitch).toBeLessThanOrEqual(pitchMax + 1e-5);
+    expect(yaw).toBeGreaterThanOrEqual(yawMin - 1e-5);
+    expect(yaw).toBeLessThanOrEqual(yawMax + 1e-5);
+
+    // Opposite gravity hits the negative asymmetric bounds cleanly.
+    const sphNeg = limitedSpring({
+      limit: { spherical: { pitch: [pitchMin, pitchMax], yaw: [yawMin, yawMax] } },
+      tipDir: [0, 1, 0],
+      gravityDir: [-1, -0.2, -1],
+      gravityPower: 40,
+    });
+    for (let i = 0; i < 60; i++) sphNeg.solver.step(1 / 60);
+    const dn = world(sphNeg.tip).sub(world(sphNeg.bone)).normalize();
+    expect(Math.atan2(dn.z, dn.y)).toBeGreaterThanOrEqual(pitchMin - 1e-5);
+    expect(Math.atan2(dn.x, Math.hypot(dn.y, dn.z))).toBeGreaterThanOrEqual(yawMin - 1e-5);
+
+    // Deterministic evaluateAtTime across rapid 180-deg turns with spherical limits.
+    const pose = (t: number) => {
+      sph.anchor.rotation.y = Math.sin(t * 9) * Math.PI;
+      sph.anchor.position.x = Math.cos(t * 5) * 0.4;
+    };
+    const sample = (t: number) => {
+      sph.solver.evaluateAtTime(t, pose);
+      return [...sph.bone.quaternion.toArray(), ...world(sph.tip).toArray()];
+    };
+    const first = sample(0.613);
+    sample(1.42);
+    sample(0.08);
+    expect(sample(0.613)).toEqual(first);
+
+    // Strict validation of invalid VRMC_springBone_limit definitions.
+    expect(() => limitedSpring({ limit: { cone: { angle: 4 } } })).toThrow(RangeError);
+    expect(() => limitedSpring({ limit: { hinge: { angle: -0.1 } } })).toThrow(RangeError);
+    expect(() => limitedSpring({ limit: { spherical: { pitch: [0.5, 0.2], yaw: [-0.2, 0.2] } } })).toThrow(RangeError);
+    expect(() => limitedSpring({ limit: { cone: { angle: 0.3, rotation: [0, 0, 0, 0] } } })).toThrow(RangeError);
+  });
+});

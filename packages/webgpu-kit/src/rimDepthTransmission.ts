@@ -183,19 +183,78 @@ export function createRimDepthTransmissionPass(options: RimDepthTransmissionOpti
   const selected = new Set<Mesh>();
   const skeletons = new Set<Skeleton>();
   const state = {} as RendererUtils.RendererAndSceneState;
-  let pose: number[] = [], previous: number[] = [];
+  let pose = new Float64Array(256);
+  let previous = new Float64Array(256);
+  let poseLength = 0;
+  let previousLength = -1;
   let lastHash: RimDepthTransmissionFrame['morphHash'];
+  let activeMorphHash: RimDepthTransmissionFrame['morphHash'];
   let disposed = false, dirty = true;
+
+  function ensurePoseCapacity(additional: number): void {
+    const needed = poseLength + additional;
+    if (needed <= pose.length) return;
+    let nextCapacity = pose.length;
+    while (nextCapacity < needed) nextCapacity *= 2;
+    const grown = new Float64Array(nextCapacity);
+    grown.set(pose.subarray(0, poseLength));
+    pose = grown;
+  }
+
+  function pushMat4(elements: ArrayLike<number>): void {
+    ensurePoseCapacity(16);
+    const base = poseLength;
+    for (let i = 0; i < 16; i++) pose[base + i] = elements[i]!;
+    poseLength = base + 16;
+  }
+
   function recordMaterial(mesh: Mesh, material: Material): void {
     const source = material as SourceMaterial;
     const skin = isSkin(mesh, source);
-    pose.push(source.id, Number(source.visible), Number(skin));
+    ensurePoseCapacity(skin ? 3 : 10);
+    let p = poseLength;
+    pose[p++] = source.id;
+    pose[p++] = source.visible ? 1 : 0;
+    pose[p++] = skin ? 1 : 0;
     // Binding the output depth map changes the beauty skin's version only.
     if (!skin) {
-      pose.push(source.version, source.alphaTest, source.opacity, source.map?.id ?? -1, source.map?.version ?? 0,
-        source.alphaMap?.id ?? -1, source.alphaMap?.version ?? 0);
+      pose[p++] = source.version;
+      pose[p++] = source.alphaTest;
+      pose[p++] = source.opacity;
+      pose[p++] = source.map?.id ?? -1;
+      pose[p++] = source.map?.version ?? 0;
+      pose[p++] = source.alphaMap?.id ?? -1;
+      pose[p++] = source.alphaMap?.version ?? 0;
     }
+    poseLength = p;
   }
+
+  const visitMesh = (object: unknown): void => {
+    const mesh = object as Mesh;
+    if (!mesh.isMesh || !camera.layers.test(mesh.layers) || (options.filter && !options.filter(mesh))) return;
+    selected.add(mesh);
+    ensurePoseCapacity(18);
+    let p = poseLength;
+    pose[p++] = mesh.id;
+    pose[p++] = mesh.geometry.id;
+    const elements = mesh.matrixWorld.elements;
+    for (let i = 0; i < 16; i++) pose[p++] = elements[i]!;
+    poseLength = p;
+    if (Array.isArray(mesh.material)) {
+      for (let i = 0; i < mesh.material.length; i++) recordMaterial(mesh, mesh.material[i]!);
+    } else recordMaterial(mesh, mesh.material);
+    if ((mesh as SkinnedMesh).isSkinnedMesh) skeletons.add((mesh as SkinnedMesh).skeleton);
+    if (activeMorphHash === undefined && mesh.morphTargetInfluences) {
+      const influences = mesh.morphTargetInfluences;
+      const count = influences.length;
+      ensurePoseCapacity(count + 1);
+      let mp = poseLength;
+      pose[mp++] = count;
+      for (let i = 0; i < count; i++) pose[mp++] = influences[i]!;
+      poseLength = mp;
+    }
+  };
+
   return {
     camera, renderTarget, enabled,
     get disposed() { return disposed; },
@@ -205,25 +264,26 @@ export function createRimDepthTransmissionPass(options: RimDepthTransmissionOpti
       dirty = updateView(frame) || dirty || !!frame.force || lastHash !== frame.morphHash;
       selected.clear();
       skeletons.clear();
-      pose.length = 0;
-      if (frame.headMatrix) pose.push(...frame.headMatrix.elements);
+      poseLength = 0;
+      activeMorphHash = frame.morphHash;
+      if (frame.headMatrix) pushMat4(frame.headMatrix.elements);
       if (scene.matrixWorldAutoUpdate) scene.updateMatrixWorld();
-      scene.traverseVisible(object => {
-        const mesh = object as Mesh;
-        if (!mesh.isMesh || !camera.layers.test(mesh.layers) || (options.filter && !options.filter(mesh))) return;
-        selected.add(mesh);
-        pose.push(mesh.id, mesh.geometry.id, ...mesh.matrixWorld.elements);
-        if (Array.isArray(mesh.material)) {
-          for (const material of mesh.material) recordMaterial(mesh, material);
-        } else recordMaterial(mesh, mesh.material);
-        if ((mesh as SkinnedMesh).isSkinnedMesh) skeletons.add((mesh as SkinnedMesh).skeleton);
-        if (frame.morphHash === undefined && mesh.morphTargetInfluences) pose.push(...mesh.morphTargetInfluences);
-      });
+      scene.traverseVisible(visitMesh);
       // A bone-only head turn or swinging hair can leave mesh.matrixWorld unchanged.
       for (const skeleton of skeletons) {
-        for (const bone of skeleton.bones) pose.push(...bone.matrixWorld.elements);
+        const bones = skeleton.bones;
+        for (let i = 0; i < bones.length; i++) pushMat4(bones[i]!.matrixWorld.elements);
       }
-      if (!dirty && pose.length === previous.length && pose.every((n, i) => n === previous[i])) return false;
+      if (!dirty && poseLength === previousLength) {
+        let identical = true;
+        for (let i = 0; i < poseLength; i++) {
+          if (pose[i] !== previous[i]) {
+            identical = false;
+            break;
+          }
+        }
+        if (identical) return false;
+      }
       dirty = true;
       drawNumber++;
       const clear = renderer.getClearDepth();
@@ -251,7 +311,10 @@ export function createRimDepthTransmissionPass(options: RimDepthTransmissionOpti
         release(entry);
         materials.delete(source);
       }
-      [previous, pose] = [pose, previous];
+      const swapped = previous;
+      previous = pose;
+      pose = swapped;
+      previousLength = poseLength;
       lastHash = frame.morphHash;
       dirty = false;
       return true;
@@ -261,6 +324,8 @@ export function createRimDepthTransmissionPass(options: RimDepthTransmissionOpti
       disposed = true;
       selected.clear();
       skeletons.clear();
+      poseLength = 0;
+      previousLength = -1;
       for (const entry of materials.values()) release(entry);
       materials.clear();
       renderTarget.dispose();

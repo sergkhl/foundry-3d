@@ -334,4 +334,48 @@ describe('Desktop Ultra rim entry depth', () => {
     expect(owned).toHaveBeenCalledOnce();
     expect(borrowed).not.toHaveBeenCalled();
   });
+
+  it('grows the flat Float64Array snapshot buffer across large rigs and detects single-value mutations with fast clean frames', () => {
+    const { renderer, scene, head, render } = setup();
+    const bones = Array.from({ length: 64 }, () => new Bone());
+    for (let i = 1; i < bones.length; i++) bones[i - 1]!.add(bones[i]!);
+    const skinned = new SkinnedMesh(head.geometry, new MeshBasicMaterial());
+    skinned.add(bones[0]!);
+    skinned.bind(new Skeleton(bones));
+    skinned.morphTargetInfluences = new Array<number>(52).fill(0);
+    scene.add(skinned);
+
+    const pass = createRimDepthTransmissionPass();
+    // Initial draw exceeds initial 256-float capacity (64 bones * 16 + 52 morphs + matrices > 1,100 floats).
+    expect(pass.render(renderer, scene)).toBe(true);
+    expect(pass.render(renderer, scene)).toBe(false);
+    const baselineDraws = render.mock.calls.length;
+
+    // Single distal bone change triggers redraw, then settles clean.
+    bones[63]!.rotation.z = 0.05;
+    expect(pass.render(renderer, scene)).toBe(true);
+    expect(pass.render(renderer, scene)).toBe(false);
+
+    // Single morph weight change triggers redraw, then settles clean.
+    skinned.morphTargetInfluences[51] = 0.001;
+    expect(pass.render(renderer, scene)).toBe(true);
+    expect(pass.render(renderer, scene)).toBe(false);
+
+    // Material opacity mutation triggers redraw, then settles clean.
+    skinned.material.opacity = 0.85;
+    expect(pass.render(renderer, scene)).toBe(true);
+    expect(pass.render(renderer, scene)).toBe(false);
+    expect(render.mock.calls.length).toBe(baselineDraws + 3);
+
+    // 1,000 steady-state clean frames perform zero redraws and stay fast.
+    const start = performance.now();
+    for (let i = 0; i < 1000; i++) {
+      expect(pass.render(renderer, scene)).toBe(false);
+    }
+    const elapsedMs = performance.now() - start;
+    expect(render.mock.calls.length).toBe(baselineDraws + 3);
+    expect(elapsedMs).toBeLessThan(process.env.CI ? 500 : 150);
+
+    pass.dispose();
+  });
 });

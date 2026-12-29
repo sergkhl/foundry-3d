@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://foundry-3d.local/contracts/humanoid-rig-v1.schema.json",
   "title": "HumanoidRigV1",
-  "description": "Canonical Foundry 3D VRM 1.0 Wire-Standard Core humanoid skeleton contract: ground root + 54 VRMC_vrm humanoid bones + 4 default (8 max) procedural VRMC_node_constraint roll-twist bones + VRMC_springBone + rigid Socket_* attachment nodes, zero-roll world-aligned T-pose in glTF Y-up +Z-forward.",
+  "description": "Canonical Foundry 3D VRM 1.0 Wire-Standard Core humanoid skeleton contract: ground root + 54 VRMC_vrm humanoid bones + 4 default (8 max) procedural VRMC_node_constraint roll-twist bones + VRMC_springBone (with optional VRMC_springBone_limit cone/hinge/spherical angular limits) + dual Khronos KHR_character emission + rigid Socket_* attachment nodes, zero-roll world-aligned T-pose in glTF Y-up +Z-forward.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -134,6 +134,7 @@
       }
     ],
     "standardSockets": [
+      "Socket_Head",
       "Socket_HeadTop",
       "Socket_Forehead",
       "Socket_EyeBridge",
@@ -194,7 +195,54 @@
           "stiffness": { "type": "number", "minimum": 0 },
           "dragForce": { "type": "number", "minimum": 0, "maximum": 1 },
           "gravityPower": { "type": "number", "minimum": 0 },
-          "hitRadius": { "type": "number", "minimum": 0 }
+          "hitRadius": { "type": "number", "minimum": 0 },
+          "limit": {
+            "$ref": "#/$defs/SpringBoneLimit",
+            "description": "Optional chain-level VRMC_springBone_limit angular constraint (cone, hinge, or spherical)."
+          },
+          "springBoneLimits": {
+            "type": "object",
+            "description": "Optional per-joint VRMC_springBone_limit angular constraints keyed by spring joint node name.",
+            "additionalProperties": { "$ref": "#/$defs/SpringBoneLimit" }
+          }
+        }
+      }
+    },
+    "dualExtensions": {
+      "type": "object",
+      "description": "Optional declaration of dual open-standard glTF extensions emitted together: VRMC_vrm (with optional VRMC_springBone_limit) and Khronos KHR_character.",
+      "additionalProperties": false,
+      "properties": {
+        "vrm": { "type": "string", "const": "VRMC_vrm" },
+        "springBoneLimit": { "type": "string", "const": "VRMC_springBone_limit" },
+        "khrCharacter": { "type": "string", "const": "KHR_character" }
+      }
+    },
+    "khrCharacter": {
+      "type": "object",
+      "description": "Optional Khronos KHR_character extension summary emitted alongside VRMC_vrm (with VRMC_springBone_limit on spring joints) with exact humanoid bone node parity.",
+      "additionalProperties": false,
+      "required": ["specVersion", "skeleton"],
+      "properties": {
+        "specVersion": { "type": "string", "const": "1.0" },
+        "skeleton": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["root", "humanoid"],
+          "properties": {
+            "root": { "type": "integer", "minimum": 0 },
+            "humanoid": {
+              "type": "object",
+              "description": "Map of canonical humanoid bone names to glTF node indices matching VRMC_vrm.humanoid.humanBones.",
+              "minProperties": 54,
+              "additionalProperties": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "sockets": {
+          "type": "object",
+          "description": "Map of rigid Socket_* attachment node names to glTF node indices.",
+          "additionalProperties": { "type": "integer", "minimum": 0 }
         }
       }
     },
@@ -222,6 +270,77 @@
         "maxSplitHeadMorphVramMiB": { "type": "number", "const": 7.5 },
         "maxMobileDressedTriangles": { "type": "integer", "const": 15000 }
       }
+    }
+  },
+  "$defs": {
+    "UnitQuaternion": {
+      "type": "array",
+      "description": "Unit quaternion [x, y, z, w] defining the local limit frame orientation.",
+      "items": { "type": "number" },
+      "minItems": 4,
+      "maxItems": 4
+    },
+    "AngleRange": {
+      "type": "array",
+      "description": "Ordered angular range [min, max] in radians with -pi <= min <= max <= pi.",
+      "items": { "type": "number", "minimum": -3.1415926535897936, "maximum": 3.1415926535897936 },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "SpringBoneLimit": {
+      "type": "object",
+      "description": "VRMC_springBone_limit angular constraint (cone, hinge, or spherical).",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cone"],
+          "properties": {
+            "cone": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["angle"],
+              "properties": {
+                "angle": { "type": "number", "minimum": 0, "maximum": 3.1415926535897936 },
+                "rotation": { "$ref": "#/$defs/UnitQuaternion" }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["hinge"],
+          "properties": {
+            "hinge": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["angle"],
+              "properties": {
+                "angle": { "type": "number", "minimum": 0, "maximum": 3.1415926535897936 },
+                "rotation": { "$ref": "#/$defs/UnitQuaternion" }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["spherical"],
+          "properties": {
+            "spherical": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["pitch", "yaw"],
+              "properties": {
+                "pitch": { "$ref": "#/$defs/AngleRange" },
+                "yaw": { "$ref": "#/$defs/AngleRange" },
+                "rotation": { "$ref": "#/$defs/UnitQuaternion" }
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }

@@ -18,6 +18,41 @@ export const CANONICAL_HAIRSTYLE_IDS = Object.freeze([
 
 export type CanonicalHairstyleId = (typeof CANONICAL_HAIRSTYLE_IDS)[number];
 
+export const BODY_TRAIT_IDS = Object.freeze([
+  'muscle',
+  'weight',
+  'shoulderVolume',
+  'hipVolume',
+  'chestBuild',
+  'agePosture',
+] as const);
+
+export const FACE_TRAIT_IDS = Object.freeze([
+  'jawWidth',
+  'chinLength',
+  'cheekFullness',
+  'noseBridge',
+  'noseWidth',
+  'browHeight',
+  'eyeTilt',
+  'lipFullness',
+] as const);
+
+export const CANONICAL_TRAIT_IDS = Object.freeze([
+  ...BODY_TRAIT_IDS,
+  ...FACE_TRAIT_IDS,
+] as const);
+
+export type AvatarBodyTraitId = (typeof BODY_TRAIT_IDS)[number];
+export type AvatarFaceTraitId = (typeof FACE_TRAIT_IDS)[number];
+export type AvatarTraitId = (typeof CANONICAL_TRAIT_IDS)[number];
+
+const CANONICAL_TRAIT_SET: ReadonlySet<string> = new Set(CANONICAL_TRAIT_IDS);
+
+export function isCanonicalTraitId(value: unknown): value is AvatarTraitId {
+  return typeof value === 'string' && CANONICAL_TRAIT_SET.has(value);
+}
+
 const CANONICAL_HAIRSTYLE_SET: ReadonlySet<string> = new Set(CANONICAL_HAIRSTYLE_IDS);
 
 export function isCanonicalHairstyleId(value: unknown): value is CanonicalHairstyleId {
@@ -43,9 +78,18 @@ export interface AvatarProportions {
   weight: number;
   headScale?: number;
   eyeScale?: number;
+  shoulderVolume?: number;
+  hipVolume?: number;
+  chestBuild?: number;
+  agePosture?: number;
   jawWidth?: number;
+  chinLength?: number;
+  cheekFullness?: number;
   noseBridge?: number;
+  noseWidth?: number;
   browHeight?: number;
+  eyeTilt?: number;
+  lipFullness?: number;
   bodyBones?: Partial<AvatarBodyBones>;
 }
 
@@ -124,9 +168,18 @@ export const DEFAULT_PROPORTIONS: Readonly<ProportionControls> = Object.freeze({
   weight: 0.45,
   headScale: 1.04,
   eyeScale: 1.12,
+  shoulderVolume: 0,
+  hipVolume: 0,
+  chestBuild: 0,
+  agePosture: 0,
   jawWidth: 0,
+  chinLength: 0,
+  cheekFullness: 0,
   noseBridge: 0,
+  noseWidth: 0,
   browHeight: 0,
+  eyeTilt: 0,
+  lipFullness: 0,
 });
 
 export const PROPORTION_BOUNDS: Readonly<Bounds<ProportionControls>> = Object.freeze({
@@ -138,9 +191,18 @@ export const PROPORTION_BOUNDS: Readonly<Bounds<ProportionControls>> = Object.fr
   weight: [0, 1] as const,
   headScale: [0.85, 1.25] as const,
   eyeScale: [0.85, 1.35] as const,
+  shoulderVolume: [-1, 1] as const,
+  hipVolume: [-1, 1] as const,
+  chestBuild: [-1, 1] as const,
+  agePosture: [-1, 1] as const,
   jawWidth: [-1, 1] as const,
+  chinLength: [-1, 1] as const,
+  cheekFullness: [-1, 1] as const,
   noseBridge: [-1, 1] as const,
+  noseWidth: [-1, 1] as const,
   browHeight: [-1, 1] as const,
+  eyeTilt: [-1, 1] as const,
+  lipFullness: [-1, 1] as const,
 });
 
 export const DEFAULT_AVATAR_RECIPE: AvatarRecipe = {
@@ -235,6 +297,38 @@ export function sanitizeProportions(raw?: unknown): SanitizedAvatarProportions {
     }
   }
   return { ...result, bodyBones: sanitizeBodyBones(isRecord(raw) ? raw.bodyBones : undefined) };
+}
+
+function piecewiseUnitTraitWeight(value: number): number {
+  const raw = value >= 0.45 ? (value - 0.45) / 0.55 : (value - 0.45) / 0.45;
+  const clamped = Math.max(-1, Math.min(1, raw));
+  return clamped === 0 ? 0 : clamped;
+}
+
+/**
+ * Convert AvatarProportions slider values into signed [-1, 1] basis weights for all
+ * 14 canonical static traits (piecewise-linear centered at 0.45 for muscle & weight).
+ */
+export function traitWeightsFromProportions(
+  proportions: Partial<AvatarProportions> = {},
+): Record<AvatarTraitId, number> {
+  const p = sanitizeProportions(proportions);
+  return {
+    muscle: piecewiseUnitTraitWeight(p.muscle),
+    weight: piecewiseUnitTraitWeight(p.weight),
+    shoulderVolume: p.shoulderVolume || 0,
+    hipVolume: p.hipVolume || 0,
+    chestBuild: p.chestBuild || 0,
+    agePosture: p.agePosture || 0,
+    jawWidth: p.jawWidth || 0,
+    chinLength: p.chinLength || 0,
+    cheekFullness: p.cheekFullness || 0,
+    noseBridge: p.noseBridge || 0,
+    noseWidth: p.noseWidth || 0,
+    browHeight: p.browHeight || 0,
+    eyeTilt: p.eyeTilt || 0,
+    lipFullness: p.lipFullness || 0,
+  };
 }
 
 function requiredString(value: unknown, field: string): string {

@@ -3,21 +3,21 @@
   "category": "base",
   "version": "1.0.0",
   "license": "CC-BY-4.0",
-  "description": "Neko Scholar packed companion and locomotion.",
-  "source": "Foundry face3d_kit / Neko Scholar companion",
+  "description": "Neko Scholar companion with humanoid character metadata, constrained ear, coat and tail springs, and locomotion.",
+  "source": "Foundry 3D / Neko Scholar companion",
   "files": [
     {
       "role": "runtime_glb",
       "path": "bases/neko-scholar/companion_desktop.glb",
-      "sha256": "ecb82ec982a40abeaa195c2e30307643f54f897dbff2fb615455fd7b5eb8a487",
-      "sizeBytes": 8274564,
+      "sha256": "8c992d40c890092b142907f75ec5956ea5e149cc01ed5e108d1075be99fb6f52",
+      "sizeBytes": 8285876,
       "tier": "desktop"
     },
     {
       "role": "runtime_glb",
       "path": "bases/neko-scholar/companion_mobile.glb",
-      "sha256": "222033d85b2168ecc5c25622ac5bca09960fa85c09669b447d585f2e5ef9537f",
-      "sizeBytes": 2486780,
+      "sha256": "c4eb0322b46decf965cb0453dc563d37b7472f8730a3ae355bb40f489ac50b69",
+      "sizeBytes": 2495612,
       "tier": "mobile"
     },
     {
@@ -39,6 +39,8 @@
     "sourceSkeleton": "mixamo",
     "rig": "humanoid-rig-v1",
     "expressions": "ARKit-52",
-    "motion": "avatar-clip-npz-v1"
+    "motion": "avatar-clip-npz-v1",
+    "springChains": 7,
+    "springJointLimits": 27
   }
 }
