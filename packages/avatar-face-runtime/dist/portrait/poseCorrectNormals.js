@@ -2,6 +2,9 @@ import { DataTexture, LinearFilter, NoColorSpace, RGBAFormat, UnsignedByteType, 
 import { clamp01 } from '../arkitNames.js';
 const SEAM_WELD_EPS = 1e-5;
 const SEAM_CELL_SCALE = 1 / SEAM_WELD_EPS;
+function seamCellKey(cx, cy, cz) {
+    return (Math.imul(cx, 73856093) ^ Math.imul(cy, 19349663) ^ Math.imul(cz, 83492791)) | 0;
+}
 function finiteWeight(weights, i) {
     const value = weights[i] ?? 0;
     return Number.isFinite(value) ? value : 0;
@@ -109,11 +112,13 @@ function buildSeamWelds(rest, targets, relative) {
         const cy = Math.floor(y * SEAM_CELL_SCALE);
         const cz = Math.floor(z * SEAM_CELL_SCALE);
         let matched = -1;
-        // Check 3x3x3 neighbor cells so points straddling a grid boundary still weld cleanly.
+        // Check 3x3x3 neighbor cells via integer spatial hash (zero per-cell string allocations).
         search: for (let dx = -1; dx <= 1; dx++) {
+            const hx = Math.imul(cx + dx, 73856093);
             for (let dy = -1; dy <= 1; dy++) {
+                const hxy = hx ^ Math.imul(cy + dy, 19349663);
                 for (let dz = -1; dz <= 1; dz++) {
-                    const list = buckets.get(`${cx + dx},${cy + dy},${cz + dz}`);
+                    const list = buckets.get((hxy ^ Math.imul(cz + dz, 83492791)) | 0);
                     if (!list)
                         continue;
                     for (let k = 0; k < list.length; k++) {
@@ -137,7 +142,7 @@ function buildSeamWelds(rest, targets, relative) {
             group.push(i);
         }
         else {
-            const key = `${cx},${cy},${cz}`;
+            const key = seamCellKey(cx, cy, cz);
             let list = buckets.get(key);
             if (!list) {
                 list = [];
