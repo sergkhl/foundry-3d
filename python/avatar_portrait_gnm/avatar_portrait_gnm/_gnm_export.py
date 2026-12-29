@@ -9,19 +9,23 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
-
 from avatar_rig_kit._face3d import ARKIT_NAMES as CHANNELS
 from avatar_rig_kit._gltf import read_glb_chunks
-from avatar_rig_kit._gnm_hair import HAIR_PARTS, SCALP_MATERIAL, SPRINGS
-from avatar_rig_kit._gnm_io import (
+from avatar_rig_kit._portrait import area_resize, linear_to_srgb, require, rgb8, srgb_to_linear, tangents
+from avatar_rig_kit._tooling import ktx_extract_rgba8_file, ktx_validate, run_toktx
+from avatar_rig_kit.cage_baker import verify_linear_uastc_tint_mask
+from avatar_rig_kit.hair_card_gen import atlas_baker
+
+from avatar_portrait_gnm._gnm_hair import HAIR_PARTS, SCALP_MATERIAL, SPRINGS
+from avatar_portrait_gnm._gnm_io import (
     CLIPS,
     DECODED,
     EYE_ANCHOR,
-    GLB,
     KTX_DIR,
     RAW_GLB,
     ROOT,
     ROUNDTRIP,
+    SUBJECT_CONFIG,
     WORK,
     Frame,
     cache,
@@ -30,13 +34,8 @@ from avatar_rig_kit._gnm_io import (
     read_parts,
     sha,
 )
-from avatar_rig_kit._gnm_lips import ORAL_LINING_RECT
-from avatar_rig_kit._gnm_rig import pivots_for_sockets, skeleton
-from avatar_rig_kit._portrait import area_resize, linear_to_srgb, require, rgb8, srgb_to_linear, tangents
-from avatar_rig_kit._tooling import ktx_extract_rgba8_file, ktx_validate, run_toktx
-from avatar_rig_kit.cage_baker import verify_linear_uastc_tint_mask
-from avatar_rig_kit.hair_card_gen import atlas_baker
-from avatar_rig_kit.portrait_face import (
+from avatar_portrait_gnm._gnm_rig import pivots_for_sockets, skeleton
+from avatar_portrait_gnm.portrait_face import (
     CONJUNCTIVA_COLOR,
     CONJUNCTIVA_ROUGHNESS,
     CREPE_NORMAL_SCALE,
@@ -47,7 +46,7 @@ from avatar_rig_kit.portrait_face import (
     oral_material,
     spring_colliders,
 )
-from avatar_rig_kit.portrait_skin import roughness_variance_mipmaps, runtime_uv
+from avatar_portrait_gnm.portrait_skin import roughness_variance_mipmaps, runtime_uv
 
 DETAIL_TEXTURES = {"wrinkleTextureIndex": "skin_wrinkles", "microPoreTextureIndex": "skin_micro_pores"}
 STRAND_COUNTS = {"standardCount": 256, "ultraCount": 1024, "pointCountPerStrand": 9}
@@ -158,21 +157,22 @@ def encode():
     print("Total KTX2 bytes", sum(encode_texture(name) for name in (*KTX_SRGB, *KTX_LINEAR)))
 
 
-MATERIALS = {
-    "skinShader": "realistic-skin",
-    "eyeShader": "realistic-eye",
-    "hairShader": "avatar-hair",
-    "defaultHairAlphaMode": "mask",
-}
+MATERIALS = SUBJECT_CONFIG.materials.to_manifest_dict()
 _GAZE_JOINTS = ("leftEye", "rightEye")
 FRAMING = {
     "eyeHeightM": float(EYE_ANCHOR[1]),
-    "bustCenterY": 1.494,
+    "bustCenterY": SUBJECT_CONFIG.framing.bust_center_y,
     # Preserve the old vertical span at the target with a longer lens.
-    "defaultCameraDistM": 1.212,
-    "cameraFovDeg": 22.5,
-    "supportsCatExtras": False,
+    "defaultCameraDistM": SUBJECT_CONFIG.framing.default_camera_dist_m,
+    "cameraFovDeg": SUBJECT_CONFIG.framing.camera_fov_deg,
+    "supportsCatExtras": SUBJECT_CONFIG.framing.supports_cat_extras,
 }
+
+
+def portrait_appearance(subject=None):
+    """Return runtime appearance overrides embedded into GLB root and scene extras."""
+    cfg = SUBJECT_CONFIG if subject is None else subject
+    return cfg.appearance.to_runtime_dict()
 
 
 def _framing(doc=None):
@@ -217,15 +217,16 @@ def _framing(doc=None):
     return {**framing, "crownHeightM": round(float(crown), 4)}
 
 
-def studio_hints():
+def studio_hints(subject=None):
     # The manifest schema closes every object. Keep the shader binding
     # contract alongside the glTF primitives that actually consume it.
+    cfg = SUBJECT_CONFIG if subject is None else subject
     return {
-        "id": "realistic-female",
+        "id": cfg.id,
         "units": "m",
         "up": "+Y",
         "forward": "+Z",
-        "materials": MATERIALS,
+        "materials": cfg.materials.to_manifest_dict(),
         "framing": _framing(),
         "headMesh": "Head",
         "bodyMesh": "Body_Bust",
@@ -238,11 +239,11 @@ def studio_hints():
             "normal": "skin_normal",
             "ormSss": "skin_orm_sss",
             "channels": ["ao", "roughness", "thickness", "oil"],
-            "oralLiningUvRect": list(ORAL_LINING_RECT),
+            "oralLiningUvRect": list(cfg.oral_uv.lining_rect),
         },
         "eyes": {
-            "irisUvCenter": IRIS_UV_CENTER,
-            "irisUvRadius": IRIS_UV_RADIUS,
+            "irisUvCenter": list(cfg.eye_calibration.iris_uv_center),
+            "irisUvRadius": cfg.eye_calibration.iris_uv_radius,
             "irisUvLinear": True,
             "bakedLidShadow": False,
             "interior": ["Eye_Interior_L", "Eye_Interior_R"],
@@ -265,19 +266,25 @@ def studio_hints():
             "flowB": "strand normal Z",
             "depthRGB": ["relief", "ao", "strandId"],
             "rootDirection": "+V",
-            "alphaMode": "mask",
+            "alphaMode": cfg.materials.default_hair_alpha_mode,
         },
     }
 
 
-def install_rig(doc):
+def install_rig(doc, *, subject=None):
     from avatar_rig_kit import normalize_humanoid_rig as vrm
 
+    cfg = SUBJECT_CONFIG if subject is None else subject
+    appearance = portrait_appearance(cfg)
     data = doc.data
     nodes = data["nodes"]
     parents, pos = skeleton()
     ids = {name: i for i, name in enumerate(parents)}
-    data["scenes"][0].update(name="Studio tutor", extras={"foundryTutorBust": studio_hints()})
+    data.setdefault("extras", {})["portraitAppearance"] = appearance
+    data["scenes"][0].update(
+        name="Studio tutor",
+        extras={"foundryTutorBust": studio_hints(cfg), "portraitAppearance": appearance},
+    )
     data["scenes"][0]["nodes"].append(ids["root"])
     for name, parent in parents.items():
         offset = pos[name] - pos[parent] if parent else pos[name]
@@ -308,7 +315,7 @@ def install_rig(doc):
         }
     )
     colliders = spring_colliders()
-    vrm._extensions(data, humanoid, {"name": "Studio Tutor", "version": "1.0.0"}, SPRINGS, colliders)
+    vrm._extensions(data, humanoid, {"name": cfg.display_name, "version": "1.0.0"}, SPRINGS, colliders)
     return ids
 
 
@@ -695,10 +702,11 @@ def unpacked_parts():
     return result
 
 
-def manifest_for(doc, pack_report, memory, digest):
+def manifest_for(doc, pack_report, memory, digest, *, subject=None):
     """Stay within the closed manifest schema. Shader bindings live on the GLB."""
     from jsonschema import Draft202012Validator
 
+    cfg = SUBJECT_CONFIG if subject is None else subject
     schema = json.loads((ROOT / "contracts/tutor-bust.schema.json").read_text())
     split = pack_report["geometry"]["splitHead"]
     parts = {p["extras"]["name"] for m in doc["meshes"] for p in m["primitives"]}
@@ -709,11 +717,11 @@ def manifest_for(doc, pack_report, memory, digest):
     chains = doc["extensions"]["VRMC_springBone"]["springs"]
     obj = {
         "schemaVersion": "1.0.0",
-        "id": "realistic-female",
+        "id": cfg.id,
         "version": "1.0.0",
-        "style": "realistic",
-        "displayName": "Studio Tutor",
-        "glbUrl": GLB.name,
+        "style": cfg.style,
+        "displayName": cfg.display_name,
+        "glbUrl": cfg.glb_filename,
         "sha256": digest,
         "geometry": {
             "headVertices": split["vertices"],
@@ -738,9 +746,11 @@ def manifest_for(doc, pack_report, memory, digest):
         },
         "clips": [a["name"] for a in doc["animations"]],
         "framing": _framing(doc),
-        "materials": MATERIALS,
+        "materials": cfg.materials.to_manifest_dict(),
         "privacyZone": "public_asset",
     }
+    if "appearance" in schema["properties"]:
+        obj["appearance"] = cfg.appearance.to_manifest_dict()
     require(obj["framing"] == doc["scenes"][0]["extras"]["foundryTutorBust"]["framing"], "Framing mismatch")
     Draft202012Validator.check_schema(schema)
     Draft202012Validator(schema).validate(obj)

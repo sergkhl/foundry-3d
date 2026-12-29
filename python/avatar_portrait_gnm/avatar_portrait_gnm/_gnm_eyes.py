@@ -7,18 +7,20 @@ wet shell. Its UVs describe physical radii, independent of mesh density.
 from __future__ import annotations
 
 import numpy as np
-
 from avatar_rig_kit._portrait import mix, require, smooth, split_uv, unit
 
-IRIS_UV_CENTER = [0.5, 0.5]
-IRIS_UV_RADIUS = 0.355
-IRIS_MM = 5.55
-GLOBE_MM = 11.85
-CORNEA_MM = 8.05
-DOME_MM = 1.08
-APEX_MM = GLOBE_MM + DOME_MM
-PIGMENT_MM = GLOBE_MM - 0.40
-IRIS_APEX_MM = np.sqrt(PIGMENT_MM**2 - IRIS_MM**2) + 0.47
+from avatar_portrait_gnm.subject_config import default_subject_config
+
+_EYE_CFG = default_subject_config().eye_calibration
+IRIS_UV_CENTER = list(_EYE_CFG.iris_uv_center)
+IRIS_UV_RADIUS = _EYE_CFG.iris_uv_radius
+IRIS_MM = _EYE_CFG.iris_mm
+GLOBE_MM = _EYE_CFG.globe_mm
+CORNEA_MM = _EYE_CFG.cornea_mm
+DOME_MM = _EYE_CFG.dome_mm
+APEX_MM = _EYE_CFG.apex_mm
+PIGMENT_MM = _EYE_CFG.pigment_mm
+IRIS_APEX_MM = np.sqrt(PIGMENT_MM**2 - IRIS_MM**2) + _EYE_CFG.iris_apex_offset_mm
 
 
 def _cornea(h, ids, joint):
@@ -119,7 +121,8 @@ def _polar_field(rng, turns, radius, columns, rows):
     )
 
 
-def _stroma(rng, r, a, observed):
+def _stroma(rng, r, a, observed, *, eye_cfg=None):
+    cfg = _EYE_CFG if eye_cfg is None else eye_cfg
     # Wind each bundle separately. Local shear and splitting are strongest
     # near the collarette, where the two radial fiber systems meet.
     def field(cols, rows, shift=0.0):
@@ -141,9 +144,9 @@ def _stroma(rng, r, a, observed):
     crypts = smooth(0.78, 1.54, holes) * (0.42 + 0.58 * np.exp(-(((distance - 0.10) / 0.18) ** 2)))
     fringe = np.exp(-(((holes - 0.69) / 0.25) ** 2))
     relief = 10 * cloud + 8 * bundles + 9 * fibers + 4 * fleck - 36 * crypts + 8 * fringe
-    slate = np.array([121, 137, 146]) + 0.45 * (observed - 124)
+    slate = np.array(cfg.stroma_slate_rgb) + 0.45 * (observed - 124)
     blue = slate + relief[..., None] + tint[..., None] * [6.0, 2.0, -3.0]
-    gold = np.array([152, 134, 101]) + (0.81 * relief + 5 * lace)[..., None]
+    gold = np.array(cfg.stroma_gold_rgb) + (0.81 * relief + 5 * lace)[..., None]
     feather = (0.57 + 0.08 * bundles + 0.05 * lace).clip(0.30, 0.77)
     warmth = feather * smooth(0.065, -0.092, distance) + 0.10 * smooth(0.36, 0.03, distance)
     pigment = mix(blue, gold, warmth[..., None])
@@ -153,10 +156,10 @@ def _stroma(rng, r, a, observed):
     # A translucent limbus. Avoid a separate hard outline on either side
     # of the chart boundary, including after ETC1S mip generation.
     edge = r + 0.005 * tint + 0.0035 * bundles
-    border = np.array([82, 96, 106]) + (5 * cloud + 3 * fibers)[..., None]
+    border = np.array(cfg.limbus_border_rgb) + (5 * cloud + 3 * fibers)[..., None]
     pigment = mix(pigment, border, smooth(0.80, 0.991, edge)[..., None])
     pupil = smooth(0.253, 0.274, r + 0.0015 * fleck)
-    pigment = mix(np.array([9, 13, 18]), pigment.clip(38, 208), pupil[..., None])
+    pigment = mix(np.array(cfg.pupil_rgb), pigment.clip(38, 208), pupil[..., None])
     return pigment, edge
 
 
@@ -193,24 +196,26 @@ def _vessels(rng, size):
     return cv2.resize(canvas, (size, size), interpolation=cv2.INTER_AREA).astype(np.float32) / 255
 
 
-def iris_texture(front, rim, side, size=512):
+def iris_texture(front, rim, side, size=512, *, subject=None):
     """Delit, independent irises with a pigment palette from the lower stroma."""
+    eye_cfg = _EYE_CFG if subject is None else subject.eye_calibration
     center = rim.mean(0)
     radius = np.linalg.norm(rim - center, axis=1).mean()
     y, x = np.ogrid[: front.shape[0], : front.shape[1]]
     radial = np.hypot(x - center[0], y - center[1]) / radius
     lit = (y > center[1]) & (radial > 0.52) & (radial < 0.80)
     observed = np.median(front[lit], axis=0)
-    rng = np.random.default_rng({"L": 9007, "R": 9137}[side])
-    v, u = (np.arange(size, dtype=np.float32) + 0.5) / size, np.asarray(IRIS_UV_CENTER)
-    x, y = np.meshgrid((v - u[0]) / IRIS_UV_RADIUS, (v - u[1]) / IRIS_UV_RADIUS)
+    rng = np.random.default_rng({"L": eye_cfg.left_seed, "R": eye_cfg.right_seed}[side])
+    v = (np.arange(size, dtype=np.float32) + 0.5) / size
+    u = np.asarray(eye_cfg.iris_uv_center)
+    x, y = np.meshgrid((v - u[0]) / eye_cfg.iris_uv_radius, (v - u[1]) / eye_cfg.iris_uv_radius)
     r, turns = np.hypot(x, y), np.arctan2(y, x) / (2 * np.pi)
-    pigment, edge = _stroma(rng, r, turns, observed)
+    pigment, edge = _stroma(rng, r, turns, observed, eye_cfg=eye_cfg)
     # No illumination is attached to the moving globe. The vessels thin
     # toward the limbus and neither the tear duct nor a glint is painted on.
     flush = smooth(1.065, 1.36, r)
     wash = _polar_field(rng, turns, r, 39, 11) + 0.45 * _polar_field(rng, turns, r, 123, 37)
-    ivory = np.array([216, 209, 201]) + flush[..., None] * [-8, -16, -14]
+    ivory = np.array(eye_cfg.sclera_ivory_rgb) + flush[..., None] * [-8, -16, -14]
     ivory += (2.15 * wash)[..., None] * [0.54, 0.88, 1.0]
     ivory += (_vessels(rng, size) * smooth(1.055, 1.17, r))[..., None] * [8, -40, -32]
     return mix(pigment, ivory, smooth(0.942, 1.102, edge)[..., None])

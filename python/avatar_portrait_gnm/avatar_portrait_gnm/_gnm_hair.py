@@ -5,9 +5,12 @@ from __future__ import annotations
 from itertools import pairwise
 
 import numpy as np
+from avatar_rig_kit._portrait import Part, angles, mix, polar, sample, smooth, unit
+from avatar_rig_kit.hair_card_gen import HairGuide
 
-from avatar_rig_kit._gnm_io import (
+from avatar_portrait_gnm._gnm_io import (
     EYE_ANCHOR,
+    SUBJECT_CONFIG,
     WORK,
     Frame,
     Head,
@@ -20,78 +23,48 @@ from avatar_rig_kit._gnm_io import (
     save,
     style_path,
 )
-from avatar_rig_kit._portrait import Part, angles, mix, polar, sample, smooth, unit
-from avatar_rig_kit.hair_card_gen import HairGuide
 
 
-def hair_samples(photos):
+def hair_samples(photos, *, subject=None):
     """Inboard swatches in the two calibrated 768 px views, away from the ear and backdrop."""
     import cv2
 
+    cfg = (SUBJECT_CONFIG if subject is None else subject).hair_sampling
     regions = {
-        "front": [
-            [158, 157],
-            [226, 76],
-            [289, 43],
-            [365, 25],
-            [463, 36],
-            [539, 73],
-            [605, 163],
-            [538, 138],
-            [474, 110],
-            [302, 109],
-            [219, 141],
-        ],
-        "right": [
-            [36, 327],
-            [87, 213],
-            [168, 133],
-            [286, 74],
-            [390, 34],
-            [478, 50],
-            [550, 103],
-            [519, 130],
-            [416, 157],
-            [347, 236],
-            [297, 347],
-            [175, 369],
-            [46, 425],
-        ],
+        "front": [list(pt) for pt in cfg.front_polygon],
+        "right": [list(pt) for pt in cfg.right_polygon],
     }
+    quantiles = list(cfg.quantiles)
     result = {}
     for (view, polygon), photo in zip(regions.items(), photos, strict=True):
         mask = np.zeros(photo.shape[:2], np.uint8)
         cv2.fillPoly(mask, [np.array(polygon, np.int32)], 1)
         color = photo[mask > 0, :3]
-        samples = np.quantile(color, [0.15, 0.50, 0.85], axis=0)
+        samples = np.quantile(color, quantiles, axis=0)
         result[view] = {"polygonPx": polygon, "sampleCount": len(color), "rgb": samples.tolist()}
     return result
 
 
-def hair_palette(reference_image=None, style_image=None):
+def hair_palette(reference_image=None, style_image=None, *, subject=None):
     from PIL import Image
 
-    photos = crops(reference_image)
-    views = hair_samples(photos)
+    cfg = SUBJECT_CONFIG if subject is None else subject
+    hs = cfg.hair_sampling
+    photos = crops(reference_image, subject=cfg)
+    views = hair_samples(photos, subject=cfg)
     resolved_style = style_path(style_image)
     style_digest = check_style(resolved_style)
     # Use clean inboard patches. Sample both sides of the key, lifting the
     # darker image values to reflectance before the studio relights the hair.
-    boxes = [
-        [463, 124, 669, 214],
-        [140, 660, 256, 945],
-        [903, 555, 956, 928],
-        [148, 1105, 310, 1390],
-        [853, 1046, 978, 1147],
-    ]
+    boxes = [list(box) for box in hs.style_boxes]
+    quantiles = list(hs.quantiles)
     with Image.open(resolved_style) as style:
-        samples = np.array(
-            [np.quantile(np.array(style.crop(box)), [0.15, 0.50, 0.85], axis=(0, 1)) for box in boxes]
-        )
-    root = 0.72 * samples[0, 1] + 0.28 * np.mean([v["rgb"][1] for v in views.values()], 0)
+        samples = np.array([np.quantile(np.array(style.crop(box)), quantiles, axis=(0, 1)) for box in boxes])
+    blend = hs.root_style_blend
+    root = blend * samples[0, 1] + (1.0 - blend) * np.mean([v["rgb"][1] for v in views.values()], 0)
     length = samples[1:3, 1].mean(0)
     tips = samples[3:, 2].mean(0)
-    ramp = np.array([root, length, tips]) * [[1.12, 1.12, 1.10], [1.28, 1.29, 1.29], [1.33, 1.36, 1.42]]
+    ramp = np.array([root, length, tips]) * np.asarray(hs.ramp_lift, dtype=float)
     dump(
         WORK / "palette.json",
         {
@@ -100,21 +73,22 @@ def hair_palette(reference_image=None, style_image=None):
             "styleSamples": [
                 {"boundsPx": box, "rgb": rgb.tolist()} for box, rgb in zip(boxes, samples, strict=True)
             ],
-            "quantiles": [0.15, 0.50, 0.85],
+            "quantiles": quantiles,
             "views": views,
             "ashBlondeRgb": ramp.tolist(),
         },
     )
 
 
-def skull_field():
+def skull_field(*, subject=None):
     """A smooth radial field of the individual cranium, excluding protruding ears."""
     from scipy.ndimage import gaussian_filter
     from scipy.spatial import ConvexHull
 
+    cfg = SUBJECT_CONFIG if subject is None else subject
     h, frame = Head(), Frame()
     p = frame.local(cache("neutral")["xyz"])
-    center = np.array([0.0, 0.009, -0.062])
+    center = np.array(cfg.hair_groom.skull_center_m, dtype=float)
     # Exclude the bridge of the nose, orbits, and lower neck. This convex
     # envelope is used for dressing only. It never replaces the skin surface.
     keep = h.g["skin_exterior"] & ~h.g["ears"] & (p[:, 1] > -0.100)
@@ -186,37 +160,7 @@ def fitted_scalp():
 
 
 # Perimeter of the follicle bed, in azimuth and elevation on the fitted skull.
-HAIRLINE = np.array(
-    [
-        [0, 36.7],
-        [11, 36.6],
-        [20, 37.2],
-        [27, 37.4],
-        [35, 36.4],
-        [41, 34.8],
-        [47, 32.8],
-        [51, 30.7],
-        [54, 28.1],
-        [58, 24.2],
-        [62, 20],
-        [66, 14.5],
-        [69, 9.3],
-        [72, 1.5],
-        [75, -8.3],
-        [78, -11.1],
-        [83, -9.6],
-        [93, -4.9],
-        [101, -0.9],
-        [108, 0.1],
-        [115, -11.5],
-        [120, -22],
-        [124, -30],
-        [137, -43],
-        [155, -49],
-        [174, -51.3],
-        [180, -51.6],
-    ]
-)
+HAIRLINE = np.array(SUBJECT_CONFIG.hair_groom.hairline_az_el, dtype=float)
 
 
 class Sweep:
@@ -486,15 +430,9 @@ HAIR_PARTS = {
 # the joint pivots and the weights so a shoulder lock never follows its
 # opposite number. Z is relative to the eyes, positive toward the viewer.
 DRAPE_PATHS = {
-    "frontL": [[90, -27, -98], [100, -123, -33], [102, -221, 10]],
-    "frontR": [[-75, -22, 5], [-78, -139, 19], [-80, -293, 48]],
-    "shoulderL": [[97, -30, -91], [97, -142, -164], [94, -258, -184]],
-    "shoulderR": [[-98, -30, -99], [-97, -142, -164], [-91, -270, -184]],
-    "rearL": [[62, -44, -153], [63, -158, -182], [57, -311, -199]],
-    "rearCenter": [[0, -42, -175], [0, -161, -192], [0, -342, -205]],
-    "rearR": [[-62, -44, -153], [-63, -158, -182], [-57, -311, -199]],
+    name: np.asarray(path, dtype=float) * 0.001
+    for name, path in SUBJECT_CONFIG.hair_groom.drape_paths_mm.items()
 }
-DRAPE_PATHS = {name: np.asarray(path) * 0.001 for name, path in DRAPE_PATHS.items()}
 SPRINGS = [
     {
         "name": name,
@@ -547,7 +485,7 @@ def _part_underlay(sweep):
         yield HairGuide((p + n * lift[:, None]) * 0.001, 0.017 + 0.004 * i, 1, "base")
 
 
-def fitted_guides(sweep, *, seed=67712):
+def fitted_guides(sweep, *, seed=SUBJECT_CONFIG.hair_groom.guide_seed):
     """Parted, multi-depth locks. Each guide is a separate native Hair Curve."""
     rng = np.random.default_rng(seed)
     for side in (-1, 1):
@@ -830,7 +768,7 @@ def hair_parts(meshes, frame, blockers):
 
 def _seat_strands(strands, head, frame):
     """Seat the roots on the final indexed skin, including the split brow."""
-    from .cage_baker import bake_cage
+    from avatar_rig_kit.cage_baker import bake_cage
 
     xyz = frame.world(head.xyz)
     ns = head.normal @ frame.rotation.T
@@ -862,10 +800,10 @@ def _seat_strands(strands, head, frame):
         strand.points[:] = path
 
 
-def micro_guides(guides, frame, parts, *, seed=5017):
+def micro_guides(guides, frame, parts, *, seed=SUBJECT_CONFIG.hair_groom.micro_strand_seed):
     """Stratify the first 256 close-up fibers over both sides of all five regions."""
-    from .hair_card_gen import resample_guide
-    from .hair_card_gen.curves_groom import MicroStrand
+    from avatar_rig_kit.hair_card_gen import resample_guide
+    from avatar_rig_kit.hair_card_gen.curves_groom import MicroStrand
 
     guides, parts = tuple(guides), tuple(parts)
     head = next((p for p in parts if p.name == "Head"), None)

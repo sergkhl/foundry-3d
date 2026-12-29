@@ -6,9 +6,9 @@ import json
 import subprocess
 
 import numpy as np
-
-from avatar_rig_kit._gnm_io import PACKED, ROOT, WORK, dump, save, sha
 from avatar_rig_kit._portrait import require
+
+from avatar_portrait_gnm._gnm_io import PACKED, ROOT, WORK, dump, save, sha
 
 # Shared by the bake and the separate published-asset integration test.
 THREE_LOAD = r"""
@@ -299,7 +299,8 @@ def _animated_stack(parts, names, frame):
 
 def _clearance(strips, skin, threshold):
     from avatar_rig_kit._wearable_geometry import TriangleIndex
-    from avatar_rig_kit.portrait_face import triangle_distance_squared
+
+    from avatar_portrait_gnm.portrait_face import triangle_distance_squared
 
     # All pairs closer than the threshold have overlapping expanded AABBs.
     # Test triangle interiors, edges and corners, including thin helix folds.
@@ -315,10 +316,10 @@ def _clearance(strips, skin, threshold):
 
 def _silhouette_probe():
     """Resolve the flyaways from their actual skin triangles after skinning."""
+    from avatar_rig_kit.hair_card_gen.curves_groom import _ATTACHMENT, _POINT, _frames
     from mathutils import Vector
 
-    from avatar_rig_kit._gnm_export import embedded_strands
-    from avatar_rig_kit.hair_card_gen.curves_groom import _ATTACHMENT, _POINT, _frames
+    from avatar_portrait_gnm._gnm_export import embedded_strands
 
     encoded = embedded_strands(PACKED)
     records = np.frombuffer(encoded.attachments, _ATTACHMENT)
@@ -396,9 +397,9 @@ def groom_studies(parts, *, stride=1, expressions=()):
     """Compare solve-space triangles with head, ears, neck, hem and garment."""
     from mathutils.bvhtree import BVHTree
 
-    from avatar_rig_kit._gnm_hair import fitted_scalp
-    from avatar_rig_kit._gnm_io import EYE_ANCHOR, Frame, cache, record
-    from avatar_rig_kit.portrait_face import deform
+    from avatar_portrait_gnm._gnm_hair import fitted_scalp
+    from avatar_portrait_gnm._gnm_io import EYE_ANCHOR, Frame, cache, record
+    from avatar_portrait_gnm.portrait_face import deform
 
     studies = cache("spring_studies")
     playback = record("runtime")

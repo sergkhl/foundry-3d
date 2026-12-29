@@ -11,15 +11,17 @@ import itertools
 from typing import NamedTuple
 
 import numpy as np
-
 from avatar_rig_kit._face3d import ARKIT_NAMES as CHANNELS
 from avatar_rig_kit._portrait import anchors, boundaries, mix, require, smooth, unit
 
-ORAL_LINING_RECT = (0.866, 0.0, 1.0, 0.063)
-ORAL_CENTER = (0.927, 0.034)
-WET_RADII = (0.036, 0.012)
-CORNER_RADIUS_M = 0.014
-_PRESSED_ROW = 3
+from avatar_portrait_gnm.subject_config import default_subject_config
+
+_SUBJECT = default_subject_config()
+ORAL_LINING_RECT = _SUBJECT.oral_uv.lining_rect
+ORAL_CENTER = _SUBJECT.oral_uv.center
+WET_RADII = _SUBJECT.oral_uv.wet_radii
+CORNER_RADIUS_M = _SUBJECT.oral_uv.corner_radius_m
+_PRESSED_ROW = _SUBJECT.landmarks.lip_pressed_row
 LIP_CONTROLS = (
     "jawOpen",
     "mouthClose",
@@ -51,10 +53,11 @@ class LipLoops(NamedTuple):
         return LipLoops(self.upper[index], self.lower[index])
 
 
-def lip_loops(h):
+def lip_loops(h, *, subject=None):
+    lm = _SUBJECT.landmarks if subject is None else subject.landmarks
     rim = boundaries(h.faces[h.g["skin_exterior"][h.faces].all(1)])[1]
-    rim = np.roll(rim, -np.flatnonzero(rim == 4608).item())
-    end = np.flatnonzero(rim == 10736).item()
+    rim = np.roll(rim, -np.flatnonzero(rim == lm.lip_start_vertex).item())
+    end = np.flatnonzero(rim == lm.lip_end_vertex).item()
     loops = LipLoops(np.r_[rim[0], rim[: end - 1 : -1]], rim[: end + 1])
     require(tuple(map(len, loops)) == (31, 29), "Unexpected GNM mouth boundary")
     require(all(np.array_equal(h.mirror[row], row[::-1]) for row in loops), "Asymmetric commissures")
@@ -95,7 +98,7 @@ def _sample(s, domain, xyz):
 # The extra upper samples subdivide the two segments at the greatest
 # difference in sampling density. A midpoint stays on the same segment
 # under *every* additive combination of closed poses.
-_EXTRA = (6, 24)
+_EXTRA = _SUBJECT.landmarks.lip_extra_upper_indices
 _KNOTS = np.delete(np.arange(31), _EXTRA)
 
 
@@ -219,8 +222,8 @@ def condition_cheeks(xyz, faces, uv, allowed, corners):
         changed.update((i, j))
 
 
-_GAPE_MM = 22.90
-_SEAL_SLOPE = 0.125
+_GAPE_MM = _SUBJECT.lip_seal.gape_mm
+_SEAL_SLOPE = _SUBJECT.lip_seal.seal_slope
 
 
 def _lower_pad(span):

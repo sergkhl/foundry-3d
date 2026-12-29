@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from avatar_rig_kit import portrait_skin as skin
+from avatar_portrait_gnm import portrait_skin as skin
 from avatar_rig_kit._portrait import area_resize, linear_to_srgb, srgb_to_linear
 
 

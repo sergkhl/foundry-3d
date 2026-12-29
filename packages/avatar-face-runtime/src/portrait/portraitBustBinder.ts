@@ -11,12 +11,16 @@ import {
   AvatarHairMaterial, type AvatarHairAlphaMode, type AvatarHairAlphaResolution,
 } from '../hairMaterialTsl.ts';
 import {
-  RealisticEyeMaterial, createRealisticCaruncleMaterial, createRealisticConjunctivaMaterial,
+  DEFAULT_PORTRAIT_EYE_PALETTE, RealisticEyeMaterial, createRealisticCaruncleMaterial, createRealisticConjunctivaMaterial,
   createRealisticCorneaMaterial, createRealisticTearLineMaterial,
-  type RealisticCaruncleMaterial, type RealisticConjunctivaMaterial, type RealisticCorneaMaterial,
-  type RealisticLidState,
+  type PortraitEyePalette, type RealisticCaruncleMaterial, type RealisticConjunctivaMaterial,
+  type RealisticCorneaMaterial, type RealisticLidState, type RealisticTearLineMaterial,
 } from '../realisticEyeMaterialTsl.ts';
 import { RealisticSkinMaterial, type RimDepthTransmissionConfig } from '../realisticSkinMaterialTsl.ts';
+import {
+  parsePortraitSpeechCalibration, resolveSpeechCalibration,
+  type PortraitSpeechCalibrationConfig, type ResolvedSpeechCalibration,
+} from '../speechCalibration.ts';
 import type { TutorFacePoseOutput, TutorFaceRigTargets } from '../tutorFaceDriver.ts';
 import { VrmCoreSolver, type VrmCoreSource } from '../vrmCoreSolver.ts';
 import { applyMorphAwareVelocityFix, type MorphVelocityTracker } from './morphVelocityFix.ts';
@@ -25,7 +29,8 @@ import {
   type ArkitWrinkleWeights, type PoseCorrectNormalsUpdater,
 } from './poseCorrectNormals.ts';
 import {
-  MicroStrandRibbons, parseMicroStrandBuffers, type MicroStrandData, type MicroStrandTier,
+  DEFAULT_MICRO_STRAND_COLORS, MicroStrandRibbons, parseMicroStrandBuffers,
+  type MicroStrandColorPalette, type MicroStrandData, type MicroStrandTier,
 } from './microStrandRibbons.ts';
 import {
   RealisticOralMaterial, computeLipAperture, createRealisticOralMaterial, type RealisticOralPart,
@@ -34,12 +39,390 @@ import type { PortraitStyle } from './portraitStudioRig.ts';
 
 export * from './morphVelocityFix.ts';
 export * from './poseCorrectNormals.ts';
+export {
+  DEFAULT_PORTRAIT_EYE_PALETTE,
+  type PortraitEyePalette,
+} from '../realisticEyeMaterialTsl.ts';
+export {
+  parsePortraitSpeechCalibration,
+  resolveSpeechCalibration,
+  type PortraitSpeechCalibrationConfig,
+  type ResolvedSpeechCalibration,
+} from '../speechCalibration.ts';
 
 export type PortraitDisposable = { dispose(): void };
 export type PortraitReflectionTarget = { readonly texture: Texture; dispose(): void };
 export type PortraitSkinnedMesh = SkinnedMesh<BufferGeometry, Material>;
 
 const DEFAULT_ORAL_LINING_UV_RECT: readonly [number, number, number, number] = [0.866, 0.0, 1.0, 0.063];
+const DEFAULT_UPPER_LASH_CARD_HEX = '#1b120e';
+const DEFAULT_LOWER_LASH_CARD_HEX = '#32241d';
+const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
+/** Optional per-subject hair card / scalp optical calibration overrides. */
+export interface PortraitHairCalibration {
+  readonly hairCenter?: readonly [number, number, number];
+  readonly hairRadii?: readonly [number, number, number];
+  readonly normalTransfer?: number;
+  readonly anisotropy?: number;
+  readonly specSharpness?: number;
+  readonly secondaryStrength?: number;
+  readonly rootAO?: number;
+  readonly rimTransmission?: number;
+  readonly fiberDetail?: number;
+}
+
+/** Declarative per-subject portrait appearance configuration read from manifest or GLB extras. */
+export interface PortraitAppearanceConfig {
+  /** GPU micro-strand fiber colors (upper/lower lash, brow, hairline, flyaways, transmitted tint). */
+  microStrandColors?: Partial<MicroStrandColorPalette>;
+  /** Optional dye hex applied to `AvatarHairMaterial` meshes via live `material.color` uniform. */
+  hairTintHex?: string;
+  /** Optional hair optical calibration overrides (anisotropy, spec sharpness, rim transmission, etc.). */
+  hairCalibration?: Partial<PortraitHairCalibration>;
+  /** Ocular appearance overrides (iris/sclera tint, limbal darken, cornea/tear finish, caruncle/conjunctiva). */
+  eyePalette?: Partial<PortraitEyePalette>;
+  /** Optional per-subject speech calibration overrides (profile, gains, aperture budget, thresholds). */
+  speechCalibration?: PortraitSpeechCalibrationConfig;
+  /** Optional skin lip satin wetness strength [0, 1] (default 0.14). */
+  lipWetStrength?: number;
+  /** Optional skin lip satin roughness [0, 1] (default 0.36). */
+  lipWetRoughness?: number;
+}
+
+/** Sources accepted by `extractPortraitAppearance`. */
+export interface PortraitAppearanceSource {
+  readonly manifest?: unknown;
+  readonly gltfJson?: unknown;
+  readonly root?: Object3D;
+}
+
+/** Default studio portrait appearance preserving 100% parity for shipping busts when extras are omitted. */
+export const DEFAULT_PORTRAIT_APPEARANCE: Readonly<{
+  microStrandColors: Readonly<Required<MicroStrandColorPalette>>;
+  eyePalette: Readonly<{
+    irisTintHex: string;
+    scleraTintHex: string;
+    limbalDarken: number;
+    irisSssStrength: number;
+    irisCausticTint: readonly [number, number, number];
+    pupilScale: number;
+    irisRoughness: number;
+    upperLidShadow: number;
+    lowerLidShadow: number;
+    corneaRoughness: number;
+    corneaSpecularIntensity: number;
+    corneaIor: number;
+    tearLineRoughness: number;
+    tearLineSpecularIntensity: number;
+    tearLineMeniscusStrength: number;
+    conjunctivaRecessHex: string;
+  }>;
+  lipWetStrength: number;
+  lipWetRoughness: number;
+}> = Object.freeze({
+  microStrandColors: DEFAULT_MICRO_STRAND_COLORS,
+  eyePalette: Object.freeze({
+    irisTintHex: DEFAULT_PORTRAIT_EYE_PALETTE.irisTintHex,
+    scleraTintHex: DEFAULT_PORTRAIT_EYE_PALETTE.scleraTintHex,
+    limbalDarken: DEFAULT_PORTRAIT_EYE_PALETTE.limbalDarken,
+    irisSssStrength: DEFAULT_PORTRAIT_EYE_PALETTE.irisSssStrength,
+    irisCausticTint: DEFAULT_PORTRAIT_EYE_PALETTE.irisCausticTint,
+    pupilScale: DEFAULT_PORTRAIT_EYE_PALETTE.pupilScale,
+    irisRoughness: DEFAULT_PORTRAIT_EYE_PALETTE.irisRoughness,
+    upperLidShadow: DEFAULT_PORTRAIT_EYE_PALETTE.upperLidShadow,
+    lowerLidShadow: DEFAULT_PORTRAIT_EYE_PALETTE.lowerLidShadow,
+    corneaRoughness: DEFAULT_PORTRAIT_EYE_PALETTE.corneaRoughness,
+    corneaSpecularIntensity: DEFAULT_PORTRAIT_EYE_PALETTE.corneaSpecularIntensity,
+    corneaIor: DEFAULT_PORTRAIT_EYE_PALETTE.corneaIor,
+    tearLineRoughness: DEFAULT_PORTRAIT_EYE_PALETTE.tearLineRoughness,
+    tearLineSpecularIntensity: DEFAULT_PORTRAIT_EYE_PALETTE.tearLineSpecularIntensity,
+    tearLineMeniscusStrength: DEFAULT_PORTRAIT_EYE_PALETTE.tearLineMeniscusStrength,
+    conjunctivaRecessHex: DEFAULT_PORTRAIT_EYE_PALETTE.conjunctivaRecessHex,
+  }),
+  lipWetStrength: 0.14,
+  lipWetRoughness: 0.36,
+});
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseHexColor(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return HEX_COLOR_RE.test(trimmed) ? trimmed : undefined;
+}
+
+function parseFinite(value: unknown, min = -Infinity, max = Infinity): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  return Math.max(min, Math.min(max, value));
+}
+
+function parseVec3Tuple(value: unknown, nonNegative = false): readonly [number, number, number] | undefined {
+  if (!Array.isArray(value) || value.length !== 3) return undefined;
+  const [x, y, z] = value;
+  if (typeof x !== 'number' || typeof y !== 'number' || typeof z !== 'number') return undefined;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return undefined;
+  if (nonNegative && (x < 0 || y < 0 || z < 0)) return undefined;
+  return [x, y, z] as const;
+}
+
+function parseMicroStrandColors(raw: unknown): Partial<MicroStrandColorPalette> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const out: Partial<MicroStrandColorPalette> = {};
+  const upperLashHex = parseHexColor(raw.upperLashHex);
+  const lowerLashHex = parseHexColor(raw.lowerLashHex);
+  const browHex = parseHexColor(raw.browHex);
+  const hairlineHex = parseHexColor(raw.hairlineHex);
+  const flyawayHex = parseHexColor(raw.flyawayHex);
+  const transmittedTint = parseVec3Tuple(raw.transmittedTint, true);
+  if (upperLashHex) out.upperLashHex = upperLashHex;
+  if (lowerLashHex) out.lowerLashHex = lowerLashHex;
+  if (browHex) out.browHex = browHex;
+  if (hairlineHex) out.hairlineHex = hairlineHex;
+  if (flyawayHex) out.flyawayHex = flyawayHex;
+  if (transmittedTint) out.transmittedTint = transmittedTint;
+  return Object.keys(out).length ? out : undefined;
+}
+
+function parseHairCalibration(raw: unknown): Partial<PortraitHairCalibration> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const out: {
+    hairCenter?: readonly [number, number, number];
+    hairRadii?: readonly [number, number, number];
+    normalTransfer?: number;
+    anisotropy?: number;
+    specSharpness?: number;
+    secondaryStrength?: number;
+    rootAO?: number;
+    rimTransmission?: number;
+    fiberDetail?: number;
+  } = {};
+  const hairCenter = parseVec3Tuple(raw.hairCenter);
+  const hairRadii = parseVec3Tuple(raw.hairRadii, true);
+  if (hairCenter) out.hairCenter = hairCenter;
+  if (hairRadii) out.hairRadii = hairRadii;
+  const normalTransfer = parseFinite(raw.normalTransfer, 0, 1);
+  const anisotropy = parseFinite(raw.anisotropy, 0, 2);
+  const specSharpness = parseFinite(raw.specSharpness, 4, 512);
+  const secondaryStrength = parseFinite(raw.secondaryStrength, 0, 2);
+  const rootAO = parseFinite(raw.rootAO, 0, 1);
+  const rimTransmission = parseFinite(raw.rimTransmission, 0, 2);
+  const fiberDetail = parseFinite(raw.fiberDetail, 0, 1);
+  if (normalTransfer !== undefined) out.normalTransfer = normalTransfer;
+  if (anisotropy !== undefined) out.anisotropy = anisotropy;
+  if (specSharpness !== undefined) out.specSharpness = specSharpness;
+  if (secondaryStrength !== undefined) out.secondaryStrength = secondaryStrength;
+  if (rootAO !== undefined) out.rootAO = rootAO;
+  if (rimTransmission !== undefined) out.rimTransmission = rimTransmission;
+  if (fiberDetail !== undefined) out.fiberDetail = fiberDetail;
+  return Object.keys(out).length ? out : undefined;
+}
+
+function parseEyePalette(raw: unknown): Partial<PortraitEyePalette> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const out: Partial<PortraitEyePalette> = {};
+  const irisTintHex = parseHexColor(raw.irisTintHex);
+  const scleraTintHex = parseHexColor(raw.scleraTintHex);
+  const caruncleHex = parseHexColor(raw.caruncleHex);
+  const conjunctivaIvoryHex = parseHexColor(raw.conjunctivaIvoryHex);
+  const conjunctivaRecessHex = parseHexColor(raw.conjunctivaRecessHex);
+  const irisCausticTint = parseVec3Tuple(raw.irisCausticTint, true);
+  if (irisTintHex) out.irisTintHex = irisTintHex;
+  if (scleraTintHex) out.scleraTintHex = scleraTintHex;
+  if (caruncleHex) out.caruncleHex = caruncleHex;
+  if (conjunctivaIvoryHex) out.conjunctivaIvoryHex = conjunctivaIvoryHex;
+  if (conjunctivaRecessHex) out.conjunctivaRecessHex = conjunctivaRecessHex;
+  if (irisCausticTint) out.irisCausticTint = irisCausticTint;
+
+  const limbalDarken = parseFinite(raw.limbalDarken, 0, 1);
+  const irisSssStrength = parseFinite(raw.irisSssStrength, 0, 1);
+  const pupilScale = parseFinite(raw.pupilScale, 0.65, 1.45);
+  const scleraRoughness = parseFinite(raw.scleraRoughness, 0.04, 1);
+  const irisRoughness = parseFinite(raw.irisRoughness, 0.04, 1);
+  const upperLidShadow = parseFinite(raw.upperLidShadow, 0, 1);
+  const lowerLidShadow = parseFinite(raw.lowerLidShadow, 0, 1);
+  const corneaRoughness = parseFinite(raw.corneaRoughness, 0, 1);
+  const corneaSpecularIntensity = parseFinite(raw.corneaSpecularIntensity, 0, 4);
+  const corneaIor = parseFinite(raw.corneaIor, 1.0, 2.5);
+  const tearLineRoughness = parseFinite(raw.tearLineRoughness, 0, 1);
+  const tearLineSpecularIntensity = parseFinite(raw.tearLineSpecularIntensity, 0, 4);
+  const tearLineMeniscusStrength = parseFinite(raw.tearLineMeniscusStrength, 0, 1);
+
+  if (limbalDarken !== undefined) out.limbalDarken = limbalDarken;
+  if (irisSssStrength !== undefined) out.irisSssStrength = irisSssStrength;
+  if (pupilScale !== undefined) out.pupilScale = pupilScale;
+  if (scleraRoughness !== undefined) out.scleraRoughness = scleraRoughness;
+  if (irisRoughness !== undefined) out.irisRoughness = irisRoughness;
+  if (upperLidShadow !== undefined) out.upperLidShadow = upperLidShadow;
+  if (lowerLidShadow !== undefined) out.lowerLidShadow = lowerLidShadow;
+  if (corneaRoughness !== undefined) out.corneaRoughness = corneaRoughness;
+  if (corneaSpecularIntensity !== undefined) out.corneaSpecularIntensity = corneaSpecularIntensity;
+  if (corneaIor !== undefined) out.corneaIor = corneaIor;
+  if (tearLineRoughness !== undefined) out.tearLineRoughness = tearLineRoughness;
+  if (tearLineSpecularIntensity !== undefined) out.tearLineSpecularIntensity = tearLineSpecularIntensity;
+  if (tearLineMeniscusStrength !== undefined) out.tearLineMeniscusStrength = tearLineMeniscusStrength;
+
+  return Object.keys(out).length ? out : undefined;
+}
+
+function mergeSpeechCalibration(
+  base?: PortraitSpeechCalibrationConfig,
+  next?: PortraitSpeechCalibrationConfig,
+): PortraitSpeechCalibrationConfig | undefined {
+  if (!base) return next;
+  if (!next) return base;
+  return {
+    ...(base.profile !== undefined ? { profile: base.profile } : {}),
+    ...(next.profile !== undefined ? { profile: next.profile } : {}),
+    ...(base.archetype !== undefined ? { archetype: base.archetype } : {}),
+    ...(next.archetype !== undefined ? { archetype: next.archetype } : {}),
+    ...(next.gains === null
+      ? { gains: null }
+      : next.gains !== undefined
+        ? { gains: { ...(base.gains ?? {}), ...next.gains } }
+        : base.gains !== undefined
+          ? { gains: base.gains }
+          : {}),
+    ...(base.aperture || next.aperture ? { aperture: { ...base.aperture, ...next.aperture } } : {}),
+    ...(base.thresholds || next.thresholds ? { thresholds: { ...base.thresholds, ...next.thresholds } } : {}),
+  };
+}
+
+function mergeAppearanceConfigs(
+  base: PortraitAppearanceConfig,
+  next?: Partial<PortraitAppearanceConfig> | null,
+): PortraitAppearanceConfig {
+  if (!next) return { ...base };
+  const merged: PortraitAppearanceConfig = { ...base };
+  if (next.microStrandColors) {
+    merged.microStrandColors = { ...base.microStrandColors, ...next.microStrandColors };
+  }
+  if (next.hairTintHex !== undefined) merged.hairTintHex = next.hairTintHex;
+  if (next.hairCalibration) {
+    merged.hairCalibration = { ...base.hairCalibration, ...next.hairCalibration };
+  }
+  if (next.eyePalette) {
+    merged.eyePalette = { ...base.eyePalette, ...next.eyePalette };
+  }
+  if (next.speechCalibration !== undefined) {
+    merged.speechCalibration = mergeSpeechCalibration(base.speechCalibration, next.speechCalibration);
+  }
+  if (next.lipWetStrength !== undefined) merged.lipWetStrength = next.lipWetStrength;
+  if (next.lipWetRoughness !== undefined) merged.lipWetRoughness = next.lipWetRoughness;
+  return merged;
+}
+
+function parseAppearanceBlock(raw: unknown): PortraitAppearanceConfig {
+  if (!isRecord(raw)) return {};
+  const out: PortraitAppearanceConfig = {};
+  const microStrandColors = parseMicroStrandColors(raw.microStrandColors);
+  const hairTintHex = parseHexColor(raw.hairTintHex);
+  const hairCalibration = parseHairCalibration(raw.hairCalibration);
+  const eyePalette = parseEyePalette(raw.eyePalette);
+  const speechCalibration = parsePortraitSpeechCalibration(raw.speechCalibration);
+  const lipWetStrength = parseFinite(raw.lipWetStrength, 0, 1);
+  const lipWetRoughness = parseFinite(raw.lipWetRoughness, 0, 1);
+  if (microStrandColors) out.microStrandColors = microStrandColors;
+  if (hairTintHex) out.hairTintHex = hairTintHex;
+  if (hairCalibration) out.hairCalibration = hairCalibration;
+  if (eyePalette) out.eyePalette = eyePalette;
+  if (speechCalibration) out.speechCalibration = speechCalibration;
+  if (lipWetStrength !== undefined) out.lipWetStrength = lipWetStrength;
+  if (lipWetRoughness !== undefined) out.lipWetRoughness = lipWetRoughness;
+  return out;
+}
+
+function parseHintsAppearance(hints: unknown): PortraitAppearanceConfig {
+  if (!isRecord(hints)) return {};
+  let acc: PortraitAppearanceConfig = {};
+  if (isRecord(hints.microStrands)) {
+    const colors = parseMicroStrandColors(hints.microStrands.colors);
+    if (colors) acc = mergeAppearanceConfigs(acc, { microStrandColors: colors });
+  }
+  if (isRecord(hints.eyes)) {
+    const palette = parseEyePalette(hints.eyes.palette);
+    if (palette) acc = mergeAppearanceConfigs(acc, { eyePalette: palette });
+  }
+  if (isRecord(hints.hair)) {
+    const tintHex = parseHexColor(hints.hair.tintHex);
+    const calibration = parseHairCalibration(hints.hair.calibration);
+    if (tintHex || calibration) {
+      acc = mergeAppearanceConfigs(acc, {
+        ...(tintHex ? { hairTintHex: tintHex } : {}),
+        ...(calibration ? { hairCalibration: calibration } : {}),
+      });
+    }
+  }
+  acc = mergeAppearanceConfigs(acc, parseAppearanceBlock(hints));
+  acc = mergeAppearanceConfigs(acc, parseAppearanceBlock(hints.appearance));
+  acc = mergeAppearanceConfigs(acc, parseAppearanceBlock(hints.portraitAppearance));
+  return acc;
+}
+
+function parseContainerAppearance(container: unknown): PortraitAppearanceConfig {
+  if (!isRecord(container)) return {};
+  let acc: PortraitAppearanceConfig = {};
+  if (container.foundryTutorBust) acc = mergeAppearanceConfigs(acc, parseHintsAppearance(container.foundryTutorBust));
+  acc = mergeAppearanceConfigs(acc, parseAppearanceBlock(container));
+  acc = mergeAppearanceConfigs(acc, parseAppearanceBlock(container.appearance));
+  acc = mergeAppearanceConfigs(acc, parseAppearanceBlock(container.portraitAppearance));
+  return acc;
+}
+
+function hasAnyAppearance(config: PortraitAppearanceConfig): boolean {
+  return Object.keys(config).length > 0;
+}
+
+function extractRawPortraitAppearance(source: PortraitAppearanceSource = {}): PortraitAppearanceConfig {
+  let acc: PortraitAppearanceConfig = {};
+  if (source.root?.userData) {
+    acc = mergeAppearanceConfigs(acc, parseContainerAppearance(source.root.userData));
+  }
+  if (isRecord(source.gltfJson)) {
+    if (isRecord(source.gltfJson.asset) && source.gltfJson.asset.extras) {
+      acc = mergeAppearanceConfigs(acc, parseContainerAppearance(source.gltfJson.asset.extras));
+    }
+    if (source.gltfJson.extras) {
+      acc = mergeAppearanceConfigs(acc, parseContainerAppearance(source.gltfJson.extras));
+    }
+    if (Array.isArray(source.gltfJson.scenes) && isRecord(source.gltfJson.scenes[0]) && source.gltfJson.scenes[0].extras) {
+      acc = mergeAppearanceConfigs(acc, parseContainerAppearance(source.gltfJson.scenes[0].extras));
+    }
+  }
+  if (source.manifest !== undefined) {
+    acc = mergeAppearanceConfigs(acc, parseContainerAppearance(source.manifest));
+  }
+  return acc;
+}
+
+function resolvePortraitAppearance(raw: PortraitAppearanceConfig): PortraitAppearanceConfig {
+  return {
+    microStrandColors: {
+      ...DEFAULT_PORTRAIT_APPEARANCE.microStrandColors,
+      ...raw.microStrandColors,
+    },
+    ...(raw.hairTintHex !== undefined ? { hairTintHex: raw.hairTintHex } : {}),
+    ...(raw.hairCalibration ? { hairCalibration: { ...raw.hairCalibration } } : {}),
+    eyePalette: {
+      ...DEFAULT_PORTRAIT_APPEARANCE.eyePalette,
+      ...raw.eyePalette,
+    },
+    ...(raw.speechCalibration !== undefined ? { speechCalibration: raw.speechCalibration } : {}),
+    lipWetStrength: raw.lipWetStrength ?? DEFAULT_PORTRAIT_APPEARANCE.lipWetStrength,
+    lipWetRoughness: raw.lipWetRoughness ?? DEFAULT_PORTRAIT_APPEARANCE.lipWetRoughness,
+  };
+}
+
+/**
+ * Extract declarative `appearance` / `portraitAppearance` fields from portrait manifest,
+ * GLB JSON extras (`scenes[0].extras`, `asset.extras`, `foundryTutorBust`), or scene root `userData`,
+ * falling back to exact shipping defaults when absent.
+ */
+export function extractPortraitAppearance(source: PortraitAppearanceSource = {}): PortraitAppearanceConfig {
+  return resolvePortraitAppearance(extractRawPortraitAppearance(source));
+}
 
 export interface ZeroDeltaMorphReclaimResult {
   readonly reclaimed: boolean;
@@ -101,6 +484,7 @@ export interface PortraitBindingHints {
     standardCount: number;
     ultraCount: number;
     pointCountPerStrand: number;
+    colors?: Partial<MicroStrandColorPalette>;
   };
   eyes: {
     interior: string[];
@@ -112,13 +496,19 @@ export interface PortraitBindingHints {
     irisUvRadius: number;
     irisUvLinear?: boolean;
     bakedLidShadow?: boolean;
+    palette?: Partial<PortraitEyePalette>;
   };
   hair: {
     materials: string[];
     threeAttribute: string;
     bindAs: string;
     shadowCasters: string[];
+    tintHex?: string;
+    calibration?: Partial<PortraitHairCalibration>;
   };
+  appearance?: PortraitAppearanceConfig;
+  portraitAppearance?: PortraitAppearanceConfig;
+  speechCalibration?: PortraitSpeechCalibrationConfig;
 }
 
 /** Structural GLTF / scene input accepted by the portrait bust binder. */
@@ -144,6 +534,10 @@ export interface PortraitHairMaterialConfig {
   alphaToCoverage?: boolean;
   /** Specialize the fixed photorealistic preset when there is no material editor. */
   studioCards?: boolean;
+  /** Optional declarative hair dye hex applied via `material.color` without texture cloning. */
+  hairTintHex?: string;
+  /** Optional per-subject optical calibration overrides. */
+  hairCalibration?: Partial<PortraitHairCalibration>;
 }
 
 export interface PortraitBustBindOptions {
@@ -165,6 +559,10 @@ export interface PortraitBustBindOptions {
   createEyeReflection?: () => PortraitReflectionTarget;
   /** Explicit binding hints override; defaults to `gltf.parser.json.scenes[0].extras.foundryTutorBust`. */
   hints?: PortraitBindingHints;
+  /** Optional portrait manifest metadata carrying declarative `appearance` / `portraitAppearance` fields. */
+  manifest?: unknown;
+  /** Optional runtime appearance overrides applied immediately after bind (resettable via `applyAppearanceOverrides(null)`). */
+  appearance?: Partial<PortraitAppearanceConfig>;
   /** Fixed step frequency for `VrmCoreSolver` in Hz (default 90). */
   solverFixedHz?: number;
   /** Enforce canonical 52-channel ARKit morph dictionary on face primitives (default true). */
@@ -278,15 +676,22 @@ export function createPortraitHairMaterial(
 ): AvatarHairMaterial {
   // HairScalp carries RGBA root coverage and the card atlas. Only the
   // stylized Scalp is an opaque shell with arbitrary UVs.
-  const blonde = config.realistic || raw.name === 'HairScalp';
+  const realisticCards = config.realistic || raw.name === 'HairScalp';
   const shell = raw.name === 'Scalp';
   const scalp = raw.name === 'HairScalp', baby = raw.name === 'HairBaby';
   // The fine layers contain partial density throughout each strand. Four MSAA
   // samples cannot represent these fades. Composite them over the combed depth
   // in both tiers, retaining explicit opaque mode for callers that request it.
-  const soft = blonde && config.alphaMode !== 'opaque' && (scalp || baby || raw.name === 'HairFlyaways');
+  const soft = realisticCards && config.alphaMode !== 'opaque' && (scalp || baby || raw.name === 'HairFlyaways');
+  const cal = config.hairCalibration;
+  const center = cal?.hairCenter
+    ? new Vector3(cal.hairCenter[0], cal.hairCenter[1], cal.hairCenter[2])
+    : realisticCards ? new Vector3(0, 1.607, 0.019) : new Vector3(0, 1.645, 0);
+  const radii = cal?.hairRadii
+    ? new Vector3(cal.hairRadii[0], cal.hairRadii[1], cal.hairRadii[2])
+    : realisticCards ? new Vector3(0.077, 0.096, 0.09) : new Vector3(0.097, 0.106, 0.108);
   const material = new AvatarHairMaterial({
-    color: raw.color,
+    color: config.hairTintHex ?? raw.color,
     roughness: raw.roughness,
     metalness: raw.metalness,
     map: raw.map,
@@ -294,18 +699,18 @@ export function createPortraitHairMaterial(
     alphaMode: shell ? 'opaque' : soft ? 'blend' : config.alphaMode,
     alphaCutoff: scalp && !raw.alphaTest ? undefined : raw.alphaTest,
     // The combed atlas keeps a faint fringe even in filtered gutter texels.
-    hashAlphaFloor: blonde ? 0.28 : 0,
+    hashAlphaFloor: realisticCards ? 0.28 : 0,
     alphaToCoverage: !shell && !soft && config.alphaMode === 'mask' && Boolean(config.alphaToCoverage),
-    hairCenter: blonde ? new Vector3(0, 1.607, 0.019) : new Vector3(0, 1.645, 0),
-    hairRadii: blonde ? new Vector3(0.077, 0.096, 0.09) : new Vector3(0.097, 0.106, 0.108),
-    normalTransfer: shell ? 0.36 : blonde ? 0.74 : 0.7,
-    anisotropy: blonde ? 0.56 : 0.65,
-    specSharpness: blonde ? 122 : 96,
-    secondaryStrength: blonde ? 0.30 : 0.38,
-    rootAO: soft && (scalp || baby) ? 0.08 : blonde ? 0.24 : 0.55,
-    rimTransmission: blonde ? 0.48 : 0.65,
-    fiberDetail: blonde ? 0.43 : 0.35,
-    tintMaskMap: blonde ? null : raw.aoMap,
+    hairCenter: center,
+    hairRadii: radii,
+    normalTransfer: cal?.normalTransfer ?? (shell ? 0.36 : realisticCards ? 0.74 : 0.7),
+    anisotropy: cal?.anisotropy ?? (realisticCards ? 0.56 : 0.65),
+    specSharpness: cal?.specSharpness ?? (realisticCards ? 122 : 96),
+    secondaryStrength: cal?.secondaryStrength ?? (realisticCards ? 0.30 : 0.38),
+    rootAO: cal?.rootAO ?? (soft && (scalp || baby) ? 0.08 : realisticCards ? 0.24 : 0.55),
+    rimTransmission: cal?.rimTransmission ?? (realisticCards ? 0.48 : 0.65),
+    fiberDetail: cal?.fiberDetail ?? (realisticCards ? 0.43 : 0.35),
+    tintMaskMap: realisticCards ? null : raw.aoMap,
     ...(shell ? {
       normalMap: raw.normalMap,
       normalScale: raw.normalScale,
@@ -314,14 +719,14 @@ export function createPortraitHairMaterial(
       tangentMode: 'cranial' as const,
     } : {
       flowMap: raw.normalMap,
-      depthMap: blonde ? raw.aoMap : raw.roughnessMap,
+      depthMap: realisticCards ? raw.aoMap : raw.roughnessMap,
     }),
   });
   if (!shell) {
     material.userData.hairGeometryStyle = 'cards';
     material.userData.hairMaskCutoff = scalp && !raw.alphaTest ? DEFAULT_HAIR_ALPHA_CUTOFF : raw.alphaTest;
   }
-  if (blonde && scalp && raw.vertexColors) {
+  if (realisticCards && scalp && raw.vertexColors) {
     // Three already multiplies in the interpolated RGBA fade. Ease just
     // the first half of the root ramp, where overlapping strips accumulate.
     const root = attribute('color', 'vec4').a;
@@ -352,6 +757,38 @@ interface HairCardEntry {
   readonly mesh: PortraitSkinnedMesh;
   readonly raw: MeshStandardMaterial;
   readonly renderOrder: number;
+}
+
+interface BoundHairEntry {
+  readonly mesh: PortraitSkinnedMesh;
+  readonly raw: MeshStandardMaterial;
+  readonly baseColor: Color;
+  readonly baseCenter: Vector3;
+  readonly baseRadii: Vector3;
+  readonly baseNormalTransfer: number;
+  readonly baseAnisotropy: number;
+  readonly baseSpecSharpness: number;
+  readonly baseSecondaryStrength: number;
+  readonly baseRimTransmission: number;
+  readonly baseFiberDetail: number;
+}
+
+interface BoundFacialCardEntry {
+  readonly mesh: PortraitSkinnedMesh;
+  readonly material: MeshStandardMaterial;
+  readonly kind: 0 | 1 | 2;
+  readonly defaultColor: Color;
+}
+
+interface BoundEyeInteriorEntry {
+  readonly material: RealisticEyeMaterial;
+  readonly baseRoughness: number;
+}
+
+interface BoundCorneaEntry {
+  readonly material: RealisticCorneaMaterial;
+  readonly baseIor: number;
+  readonly baseUpperLidShadow: number;
 }
 
 // Shade the mucosal mouth lining strictly inside its dedicated UV island
@@ -433,15 +870,25 @@ export class PortraitBustBinding {
   private readonly facialCards: {
     mesh: PortraitSkinnedMesh; opacity: number; firstStrand: number; kind: 0 | 1 | 2;
   }[] = [];
+  private readonly facialCardEntries: BoundFacialCardEntry[] = [];
   private readonly hairMeshes: PortraitSkinnedMesh[] = [];
+  private readonly hairEntries: BoundHairEntry[] = [];
+  private readonly eyeInteriorEntries: BoundEyeInteriorEntry[] = [];
+  private readonly corneaEntries: BoundCorneaEntry[] = [];
   private readonly eyeEnvMaterials: MeshPhysicalNodeMaterial[] = [];
   private reflection?: PortraitReflectionTarget;
   private leftEyeMaterial?: RealisticEyeMaterial;
   private rightEyeMaterial?: RealisticEyeMaterial;
   private leftCorneaMaterial?: RealisticCorneaMaterial;
   private rightCorneaMaterial?: RealisticCorneaMaterial;
+  private tearLineMaterial?: RealisticTearLineMaterial;
   private caruncleMaterial?: RealisticCaruncleMaterial;
   private conjunctivaMaterial?: RealisticConjunctivaMaterial;
+  private caruncleBaseColor?: Color;
+  private conjunctivaBaseColor?: Color;
+  private baselineRawAppearance: PortraitAppearanceConfig = {};
+  private overrideRawAppearance: Partial<PortraitAppearanceConfig> | null = null;
+  private hasLipWetnessOverride = false;
   private onHairMaterial?: PortraitBustBindOptions['onHairMaterial'];
   private _alphaMode: AvatarHairAlphaMode = 'opaque';
   private _alphaToCoverage = false;
@@ -495,6 +942,7 @@ export class PortraitBustBinding {
     readonly right?: RealisticEyeMaterial;
     readonly leftCornea?: RealisticCorneaMaterial;
     readonly rightCornea?: RealisticCorneaMaterial;
+    readonly tearLine?: RealisticTearLineMaterial;
     readonly caruncle?: RealisticCaruncleMaterial;
     readonly conjunctiva?: RealisticConjunctivaMaterial;
   } {
@@ -503,9 +951,186 @@ export class PortraitBustBinding {
       right: this.rightEyeMaterial,
       leftCornea: this.leftCorneaMaterial,
       rightCornea: this.rightCorneaMaterial,
+      tearLine: this.tearLineMaterial,
       caruncle: this.caruncleMaterial,
       conjunctiva: this.conjunctivaMaterial,
     };
+  }
+
+  /** Effective resolved portrait appearance (extracted manifest/GLB baseline plus active runtime overrides). */
+  get appearance(): Readonly<PortraitAppearanceConfig> {
+    return resolvePortraitAppearance(this.effectiveRawAppearance());
+  }
+
+  private effectiveRawAppearance(): PortraitAppearanceConfig {
+    return mergeAppearanceConfigs(this.baselineRawAppearance, this.overrideRawAppearance);
+  }
+
+  /** Merge additional manifest-level baseline appearance fields (e.g. from `PortraitBustController`). */
+  mergeBaselineAppearance(baseline: Partial<PortraitAppearanceConfig>): void {
+    const parsed = parseAppearanceBlock(baseline);
+    if (!hasAnyAppearance(parsed)) return;
+    this.baselineRawAppearance = mergeAppearanceConfigs(this.baselineRawAppearance, parsed);
+    this.applyCurrentAppearance();
+  }
+
+  /** Update GPU micro-strand fiber colors (and lash/brow backing cards) live, or pass null to reset to baseline. */
+  setMicroStrandColors(palette: Partial<MicroStrandColorPalette> | null): void {
+    if (palette === null) {
+      if (this.overrideRawAppearance?.microStrandColors !== undefined) {
+        const next = { ...this.overrideRawAppearance };
+        delete next.microStrandColors;
+        this.overrideRawAppearance = hasAnyAppearance(next) ? next : null;
+      }
+    } else {
+      const parsed = parseMicroStrandColors(palette);
+      if (parsed) {
+        this.overrideRawAppearance = {
+          ...(this.overrideRawAppearance ?? {}),
+          microStrandColors: {
+            ...(this.overrideRawAppearance?.microStrandColors ?? {}),
+            ...parsed,
+          },
+        };
+      }
+    }
+    this.applyMicroStrandAppearance();
+  }
+
+  /**
+   * Apply declarative runtime appearance overrides (micro-strand colors, hair tint/calibration,
+   * eye palette, lip satin finish) live on GPU uniforms without shader recompiles or texture cloning.
+   * Pass `null` to reset all overrides cleanly back to the bust's bound baseline.
+   */
+  applyAppearanceOverrides(overrides: Partial<PortraitAppearanceConfig> | null): void {
+    if (overrides === null) {
+      this.overrideRawAppearance = null;
+    } else {
+      const parsed = parseAppearanceBlock(overrides);
+      this.overrideRawAppearance = hasAnyAppearance(parsed) ? parsed : {};
+    }
+    this.applyCurrentAppearance();
+  }
+
+  private applyMicroStrandAppearance(): void {
+    const raw = this.effectiveRawAppearance();
+    const resolved = resolvePortraitAppearance(raw);
+    this.microStrandRibbons?.setColors(resolved.microStrandColors ?? DEFAULT_MICRO_STRAND_COLORS);
+    for (const entry of this.facialCardEntries) {
+      const hex = entry.kind === 0
+        ? raw.microStrandColors?.upperLashHex
+        : entry.kind === 1
+          ? raw.microStrandColors?.lowerLashHex
+          : raw.microStrandColors?.browHex;
+      if (hex) entry.material.color.set(hex);
+      else entry.material.color.copy(entry.defaultColor);
+    }
+  }
+
+  private applyCurrentAppearance(): void {
+    const raw = this.effectiveRawAppearance();
+    const resolved = resolvePortraitAppearance(raw);
+
+    // 1. Micro-strand ribbons + lash/brow backing cards.
+    this.applyMicroStrandAppearance();
+
+    // 2. Hair card / scalp dye tint and optical uniforms (live GPU updates, zero texture cloning).
+    const realistic = !!this.hints;
+    const cal = raw.hairCalibration;
+    for (const entry of this.hairEntries) {
+      const mat = entry.mesh.material;
+      if (!(mat instanceof AvatarHairMaterial)) continue;
+      if (raw.hairTintHex) mat.color.set(raw.hairTintHex);
+      else mat.color.copy(entry.baseColor);
+      if (cal?.hairCenter) mat.uHairCenter.value.set(cal.hairCenter[0], cal.hairCenter[1], cal.hairCenter[2]);
+      else mat.uHairCenter.value.copy(entry.baseCenter);
+      if (cal?.hairRadii) mat.uHairRadii.value.set(cal.hairRadii[0], cal.hairRadii[1], cal.hairRadii[2]);
+      else mat.uHairRadii.value.copy(entry.baseRadii);
+      mat.uNormalTransfer.value = clamp01(cal?.normalTransfer ?? entry.baseNormalTransfer);
+      mat.uAnisotropy.value = cal?.anisotropy ?? entry.baseAnisotropy;
+      mat.uSpecSharpness.value = cal?.specSharpness ?? entry.baseSpecSharpness;
+      mat.uSecondaryStrength.value = cal?.secondaryStrength ?? entry.baseSecondaryStrength;
+      mat.uRimTransmission.value = cal?.rimTransmission ?? entry.baseRimTransmission;
+      mat.uFiberDetail.value = clamp01(cal?.fiberDetail ?? entry.baseFiberDetail);
+      const realisticCards = realistic || entry.raw.name === 'HairScalp';
+      const scalp = entry.raw.name === 'HairScalp', baby = entry.raw.name === 'HairBaby';
+      const soft = realisticCards && this._alphaMode !== 'opaque' && (scalp || baby || entry.raw.name === 'HairFlyaways');
+      const defaultRootAO = soft && (scalp || baby) ? 0.08 : realisticCards ? 0.24 : 0.55;
+      mat.uRootAO.value = clamp01(cal?.rootAO ?? defaultRootAO);
+    }
+
+    // 3. Realistic eye interior, cornea, tear line, caruncle, conjunctiva.
+    const rawEye = raw.eyePalette;
+    const eyePalette = resolved.eyePalette!;
+    for (const entry of this.eyeInteriorEntries) {
+      entry.material.applyEyePalette({
+        irisTintHex: eyePalette.irisTintHex,
+        scleraTintHex: eyePalette.scleraTintHex,
+        limbalDarken: eyePalette.limbalDarken,
+        irisSssStrength: eyePalette.irisSssStrength,
+        irisCausticTint: eyePalette.irisCausticTint,
+        scleraRoughness: rawEye?.scleraRoughness ?? entry.baseRoughness,
+        upperLidShadow: eyePalette.upperLidShadow,
+        lowerLidShadow: eyePalette.lowerLidShadow,
+        ...(rawEye?.pupilScale !== undefined ? { pupilScale: rawEye.pupilScale } : {}),
+      });
+    }
+    for (const entry of this.corneaEntries) {
+      entry.material.roughness = clamp01(eyePalette.corneaRoughness ?? DEFAULT_PORTRAIT_EYE_PALETTE.corneaRoughness);
+      const spec = Math.max(0, eyePalette.corneaSpecularIntensity ?? DEFAULT_PORTRAIT_EYE_PALETTE.corneaSpecularIntensity);
+      entry.material.specularIntensity = spec;
+      entry.material.uSpecularIntensity.value = spec;
+      entry.material.ior = rawEye?.corneaIor ?? entry.baseIor;
+      entry.material.uUpperLidShadow.value = clamp01(rawEye?.upperLidShadow ?? entry.baseUpperLidShadow);
+    }
+    if (this.tearLineMaterial) {
+      this.tearLineMaterial.roughness = clamp01(eyePalette.tearLineRoughness ?? DEFAULT_PORTRAIT_EYE_PALETTE.tearLineRoughness);
+      this.tearLineMaterial.specularIntensity = Math.max(
+        0,
+        eyePalette.tearLineSpecularIntensity ?? DEFAULT_PORTRAIT_EYE_PALETTE.tearLineSpecularIntensity,
+      );
+      this.tearLineMaterial.uMeniscusStrength.value = clamp01(
+        eyePalette.tearLineMeniscusStrength ?? DEFAULT_PORTRAIT_EYE_PALETTE.tearLineMeniscusStrength,
+      );
+    }
+    if (this.caruncleMaterial) {
+      if (rawEye?.caruncleHex) this.caruncleMaterial.color.set(rawEye.caruncleHex);
+      else if (this.caruncleBaseColor) this.caruncleMaterial.color.copy(this.caruncleBaseColor);
+    }
+    if (this.conjunctivaMaterial) {
+      const scleraTint = new Color(eyePalette.scleraTintHex ?? DEFAULT_PORTRAIT_EYE_PALETTE.scleraTintHex);
+      if (rawEye?.conjunctivaIvoryHex) {
+        this.conjunctivaMaterial.uIvoryColor.value.set(rawEye.conjunctivaIvoryHex);
+      } else if (this.conjunctivaBaseColor) {
+        this.conjunctivaMaterial.uIvoryColor.value.copy(this.conjunctivaBaseColor).multiply(scleraTint);
+      } else {
+        this.conjunctivaMaterial.uIvoryColor.value.set(DEFAULT_PORTRAIT_EYE_PALETTE.conjunctivaIvoryHex);
+      }
+      this.conjunctivaMaterial.color.copy(this.conjunctivaMaterial.uIvoryColor.value);
+      this.conjunctivaMaterial.uRecessColor.value.set(
+        eyePalette.conjunctivaRecessHex ?? DEFAULT_PORTRAIT_EYE_PALETTE.conjunctivaRecessHex,
+      );
+      this.conjunctivaMaterial.uUpperLidShadow.value = clamp01(rawEye?.upperLidShadow ?? 0.78);
+      this.conjunctivaMaterial.uLowerLidShadow.value = clamp01(rawEye?.lowerLidShadow ?? 0.28);
+    }
+
+    // 4. Optional skin lip satin override (never clobber manual setLipWetness() unless overridden).
+    const overrideHasLip = this.overrideRawAppearance?.lipWetStrength !== undefined
+      || this.overrideRawAppearance?.lipWetRoughness !== undefined;
+    if (overrideHasLip) {
+      this.hasLipWetnessOverride = true;
+      this.setLipWetness(
+        resolved.lipWetStrength ?? DEFAULT_PORTRAIT_APPEARANCE.lipWetStrength,
+        resolved.lipWetRoughness ?? DEFAULT_PORTRAIT_APPEARANCE.lipWetRoughness,
+      );
+    } else if (this.hasLipWetnessOverride) {
+      this.hasLipWetnessOverride = false;
+      const baseResolved = resolvePortraitAppearance(this.baselineRawAppearance);
+      this.setLipWetness(
+        baseResolved.lipWetStrength ?? DEFAULT_PORTRAIT_APPEARANCE.lipWetStrength,
+        baseResolved.lipWetRoughness ?? DEFAULT_PORTRAIT_APPEARANCE.lipWetRoughness,
+      );
+    }
   }
 
   /** Sync custom eye reflection envMaps (`Eye_Cornea`, `Eye_TearLine`, `Eye_Caruncle`) with studio orbit. */
@@ -521,6 +1146,26 @@ export class PortraitBustBinding {
     options.signal?.throwIfAborted();
     const hints = this.hints;
     this.onHairMaterial = options.onHairMaterial;
+
+    let baselineRaw = extractRawPortraitAppearance({
+      manifest: options.manifest,
+      gltfJson: gltf.parser?.json,
+      root: gltf.scene,
+    });
+    if (hints) baselineRaw = mergeAppearanceConfigs(parseHintsAppearance(hints), baselineRaw);
+    this.baselineRawAppearance = baselineRaw;
+    if (options.appearance) {
+      const parsedOverride = parseAppearanceBlock(options.appearance);
+      this.overrideRawAppearance = hasAnyAppearance(parsedOverride) ? parsedOverride : null;
+      this.hasLipWetnessOverride = parsedOverride.lipWetStrength !== undefined || parsedOverride.lipWetRoughness !== undefined;
+    } else {
+      this.overrideRawAppearance = null;
+      this.hasLipWetnessOverride = false;
+    }
+    const effectiveRaw = this.effectiveRawAppearance();
+    const effectiveAppearance = resolvePortraitAppearance(effectiveRaw);
+    const effectiveEyePalette = effectiveAppearance.eyePalette!;
+    const rawEyePalette = effectiveRaw.eyePalette;
 
     if (options.style === 'realistic') {
       if (hints?.id !== options.id) throw new Error('Missing realistic tutor bindings.');
@@ -623,8 +1268,8 @@ export class PortraitBustBinding {
           wrinkleMap,
           rimTransmissionStrength: 1,
           // Soft satin with a broad highlight across the natural lip creases.
-          lipWetStrength: 0.14,
-          lipWetRoughness: 0.36,
+          lipWetStrength: effectiveAppearance.lipWetStrength ?? DEFAULT_PORTRAIT_APPEARANCE.lipWetStrength,
+          lipWetRoughness: effectiveAppearance.lipWetRoughness ?? DEFAULT_PORTRAIT_APPEARANCE.lipWetRoughness,
           ...(options.microPoreMap ? { microPoreMap: options.microPoreMap } : {}),
         };
         const skin = new RealisticSkinMaterial(skinOptions);
@@ -642,8 +1287,18 @@ export class PortraitBustBinding {
           irisUvCenter: new Vector2(irisUvCenter[0], irisUvCenter[1]),
           irisUvRadius,
           ...(irisUvLinear !== undefined ? { irisUvLinear } : {}),
-          eyeRoughness: roughness,
+          irisTint: effectiveEyePalette.irisTintHex,
+          scleraTint: effectiveEyePalette.scleraTintHex,
+          limbalDarken: effectiveEyePalette.limbalDarken,
+          irisSssStrength: effectiveEyePalette.irisSssStrength,
+          irisCausticTint: effectiveEyePalette.irisCausticTint,
+          pupilScale: effectiveEyePalette.pupilScale,
+          irisRoughness: effectiveEyePalette.irisRoughness,
+          upperLidShadow: effectiveEyePalette.upperLidShadow,
+          lowerLidShadow: effectiveEyePalette.lowerLidShadow,
+          eyeRoughness: rawEyePalette?.scleraRoughness ?? roughness,
         });
+        this.eyeInteriorEntries.push({ material: eye, baseRoughness: roughness });
         if (meta.gazeBone === 'leftEye') {
           this.leftEyeMaterial = eye;
           this.targets.leftEyeMaterial = eye;
@@ -657,17 +1312,29 @@ export class PortraitBustBinding {
       } else if (hints && (hints.eyes.cornea.includes(name) || hints.eyes.tearLine === name)) {
         const tear = hints.eyes.tearLine === name;
         const { irisUvCenter, irisUvRadius } = hints.eyes;
+        const baseIor = typeof meta.ior === 'number'
+          ? meta.ior
+          : (tear ? 1.336 : DEFAULT_PORTRAIT_EYE_PALETTE.corneaIor);
         const surface = tear
           ? createRealisticTearLineMaterial({
-            ...(typeof meta.ior === 'number' ? { ior: meta.ior } : {}),
+            ior: baseIor,
+            roughness: effectiveEyePalette.tearLineRoughness,
+            specularIntensity: effectiveEyePalette.tearLineSpecularIntensity,
+            meniscusStrength: effectiveEyePalette.tearLineMeniscusStrength,
           })
           : createRealisticCorneaMaterial({
             irisUvCenter: new Vector2(irisUvCenter[0], irisUvCenter[1]),
             irisUvRadius,
-            ...(typeof meta.ior === 'number' ? { ior: meta.ior } : {}),
+            ior: rawEyePalette?.corneaIor ?? baseIor,
+            roughness: effectiveEyePalette.corneaRoughness,
+            specularIntensity: effectiveEyePalette.corneaSpecularIntensity,
+            ...(rawEyePalette?.upperLidShadow !== undefined ? { upperLidShadow: rawEyePalette.upperLidShadow } : {}),
           });
-        if (!tear) {
+        if (tear) {
+          this.tearLineMaterial = surface as RealisticTearLineMaterial;
+        } else {
           const cornea = surface as RealisticCorneaMaterial;
+          this.corneaEntries.push({ material: cornea, baseIor, baseUpperLidShadow: 0.82 });
           if (meta.gazeBone === 'leftEye' || name === hints.eyes.cornea[0] || /_L$/i.test(name)) {
             this.leftCorneaMaterial = cornea;
           } else if (meta.gazeBone === 'rightEye' || name === hints.eyes.cornea[1] || /_R$/i.test(name)) {
@@ -684,8 +1351,9 @@ export class PortraitBustBinding {
         this.eyeMeshes.push(mesh);
         material = surface;
       } else if (hints && name === caruncleName) {
+        this.caruncleBaseColor = color.clone();
         const caruncle = createRealisticCaruncleMaterial({
-          color,
+          color: rawEyePalette?.caruncleHex ?? color,
           roughness: Math.min(roughness || 0.24, 0.28),
         });
         if (this.reflection) {
@@ -701,10 +1369,15 @@ export class PortraitBustBinding {
       } else if (hints && name === liningName) {
         // Match Eye_Interior's peripheral sclera reflectance (calibrated GLB baseColor * scleraTint)
         // and disable directional cast-shadow reception so Head shadow maps never black out eye corners.
-        const scleraTint = new Color('#ebe0d6');
-        const calibratedIvory = color ? color.clone().multiply(scleraTint) : undefined;
+        this.conjunctivaBaseColor = color ? color.clone() : undefined;
+        const scleraTint = new Color(effectiveEyePalette.scleraTintHex ?? DEFAULT_PORTRAIT_EYE_PALETTE.scleraTintHex);
+        const calibratedIvory = rawEyePalette?.conjunctivaIvoryHex
+          ?? (color ? color.clone().multiply(scleraTint) : undefined);
         const conjunctiva = createRealisticConjunctivaMaterial({
           ...(calibratedIvory ? { ivoryColor: calibratedIvory } : {}),
+          ...(effectiveEyePalette.conjunctivaRecessHex ? { recessColor: effectiveEyePalette.conjunctivaRecessHex } : {}),
+          ...(rawEyePalette?.upperLidShadow !== undefined ? { upperLidShadow: rawEyePalette.upperLidShadow } : {}),
+          ...(rawEyePalette?.lowerLidShadow !== undefined ? { lowerLidShadow: rawEyePalette.lowerLidShadow } : {}),
         });
         mesh.castShadow = false;
         mesh.receiveShadow = false;
@@ -723,11 +1396,28 @@ export class PortraitBustBinding {
         if (name === 'HairScalp' && (!raw.vertexColors || mesh.geometry.getAttribute('color')?.itemSize !== 4)) {
           throw new Error('Missing RGBA scalp coverage.');
         }
+        const realisticCards = !!hints || raw.name === 'HairScalp';
+        const shell = raw.name === 'Scalp';
         const hair = createPortraitHairMaterial(raw, {
           realistic: !!hints,
           studioCards: !options.onHairMaterial,
           alphaMode: mode,
           alphaToCoverage: this._alphaToCoverage,
+          hairTintHex: effectiveRaw.hairTintHex,
+          hairCalibration: effectiveRaw.hairCalibration,
+        });
+        this.hairEntries.push({
+          mesh,
+          raw,
+          baseColor: raw.color.clone(),
+          baseCenter: realisticCards ? new Vector3(0, 1.607, 0.019) : new Vector3(0, 1.645, 0),
+          baseRadii: realisticCards ? new Vector3(0.077, 0.096, 0.09) : new Vector3(0.097, 0.106, 0.108),
+          baseNormalTransfer: shell ? 0.36 : realisticCards ? 0.74 : 0.7,
+          baseAnisotropy: realisticCards ? 0.56 : 0.65,
+          baseSpecSharpness: realisticCards ? 122 : 96,
+          baseSecondaryStrength: realisticCards ? 0.30 : 0.38,
+          baseRimTransmission: realisticCards ? 0.48 : 0.65,
+          baseFiberDetail: realisticCards ? 0.43 : 0.35,
         });
         this.attachResource(hair);
         this.hairMeshes.push(mesh);
@@ -758,11 +1448,21 @@ export class PortraitBustBinding {
         material.depthWrite = false;
         material.forceSinglePass = true;
         const brow = name.startsWith('Eyebrow');
-        const kind = brow ? 2 : name.includes('Lower') ? 1 : 0;
+        const kind: 0 | 1 | 2 = brow ? 2 : name.includes('Lower') ? 1 : 0;
+        const defaultColor = brow
+          ? raw.color.clone()
+          : new Color(kind === 0 ? DEFAULT_UPPER_LASH_CARD_HEX : DEFAULT_LOWER_LASH_CARD_HEX);
         if (!brow) {
-          raw.color.set(kind === 0 ? '#1b120e' : '#32241d');
+          raw.color.copy(defaultColor);
           raw.roughness = 0.9;
         }
+        const overrideHex = kind === 0
+          ? effectiveRaw.microStrandColors?.upperLashHex
+          : kind === 1
+            ? effectiveRaw.microStrandColors?.lowerLashHex
+            : effectiveRaw.microStrandColors?.browHex;
+        if (overrideHex) raw.color.set(overrideHex);
+        this.facialCardEntries.push({ mesh, material: raw, kind, defaultColor });
         if (options.microStrandData && mesh.visible) {
           const firstStrand = options.microStrandData.kinds.indexOf(kind);
           if (firstStrand >= 0) {
@@ -824,6 +1524,7 @@ export class PortraitBustBinding {
         source: this._primaryFaceMesh,
         data: options.microStrandData,
         tier: options.microStrandTier ?? 'standard',
+        colors: effectiveAppearance.microStrandColors,
       });
       this.microStrandRibbons = ribbons;
       this.attachResource(ribbons);
@@ -935,12 +1636,13 @@ export class PortraitBustBinding {
     if (!this.cards.length) return;
     this._alphaToCoverage = alphaToCoverage;
     const realistic = !!this.hints;
+    const customRootAO = this.effectiveRawAppearance().hairCalibration?.rootAO;
     for (const { mesh, raw, renderOrder } of this.cards) {
       const material = mesh.material;
       if (!(material instanceof AvatarHairMaterial)) continue;
-      const blonde = realistic || raw.name === 'HairScalp';
+      const realisticCards = realistic || raw.name === 'HairScalp';
       const scalp = raw.name === 'HairScalp', baby = raw.name === 'HairBaby';
-      const soft = blonde && mode !== 'opaque' && (scalp || baby || raw.name === 'HairFlyaways');
+      const soft = realisticCards && mode !== 'opaque' && (scalp || baby || raw.name === 'HairFlyaways');
       const layerMode: AvatarHairAlphaMode = soft ? 'blend' : mode;
       const layerA2c = !soft && mode === 'mask' && alphaToCoverage;
       const cutoff = scalp && !raw.alphaTest ? DEFAULT_HAIR_ALPHA_CUTOFF : raw.alphaTest;
@@ -966,7 +1668,9 @@ export class PortraitBustBinding {
           alphaToCoverage: layerA2c,
         };
       AvatarHairMaterial.applyHairAlphaResolution(material, resolution);
-      material.uRootAO.value = soft && (scalp || baby) ? 0.08 : blonde ? 0.24 : 0.55;
+      material.uRootAO.value = customRootAO !== undefined
+        ? clamp01(customRootAO)
+        : (soft && (scalp || baby) ? 0.08 : realisticCards ? 0.24 : 0.55);
       material.opacity = soft && baby ? 0.62 : raw.opacity;
       configureHairLayer(mesh, raw, material, renderOrder, this.hints);
       this.onHairMaterial?.(material, raw, mesh);
@@ -983,6 +1687,10 @@ export class PortraitBustBinding {
     for (const resource of this.resources) resource.dispose();
     this.resources.clear();
     this.poreStrengths.clear();
+    this.hairEntries.length = 0;
+    this.facialCardEntries.length = 0;
+    this.eyeInteriorEntries.length = 0;
+    this.corneaEntries.length = 0;
     this.eyeEnvMaterials.length = 0;
     this.poseNormalUpdaters.length = this.morphVelocityTrackers.length = 0;
   }

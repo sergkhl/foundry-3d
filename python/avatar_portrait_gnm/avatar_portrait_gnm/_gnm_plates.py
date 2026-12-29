@@ -6,13 +6,27 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import numpy as np
-
 from avatar_rig_kit._face3d import ARKIT_NAMES as CHANNELS
-from avatar_rig_kit._gnm_export import embedded_strands, studio_hints, texture_for, unpacked_parts
-from avatar_rig_kit._gnm_eyes import IRIS_UV_CENTER, IRIS_UV_RADIUS
-from avatar_rig_kit._gnm_fit import fit_errors, outlines
-from avatar_rig_kit._gnm_hair import SCALP_MATERIAL
-from avatar_rig_kit._gnm_io import (
+from avatar_rig_kit._portrait import (
+    OrthographicCamera,
+    anchors,
+    blender_coords,
+    mix,
+    normals,
+    require,
+    rgb8,
+    silhouette_mask,
+    smooth,
+    srgb_to_linear,
+    transported_normals,
+    unit,
+)
+
+from avatar_portrait_gnm._gnm_export import embedded_strands, studio_hints, texture_for, unpacked_parts
+from avatar_portrait_gnm._gnm_eyes import IRIS_UV_CENTER, IRIS_UV_RADIUS
+from avatar_portrait_gnm._gnm_fit import fit_errors, outlines
+from avatar_portrait_gnm._gnm_hair import SCALP_MATERIAL
+from avatar_portrait_gnm._gnm_io import (
     DECODED,
     EYE_ANCHOR,
     PACKED,
@@ -28,21 +42,7 @@ from avatar_rig_kit._gnm_io import (
     sha,
     turntable,
 )
-from avatar_rig_kit._portrait import (
-    OrthographicCamera,
-    anchors,
-    blender_coords,
-    mix,
-    normals,
-    require,
-    rgb8,
-    silhouette_mask,
-    smooth,
-    srgb_to_linear,
-    transported_normals,
-    unit,
-)
-from avatar_rig_kit.portrait_face import (
+from avatar_portrait_gnm.portrait_face import (
     CONJUNCTIVA_COLOR,
     CONJUNCTIVA_ROUGHNESS,
     CREPE_NORMAL_SCALE,
@@ -54,7 +54,7 @@ from avatar_rig_kit.portrait_face import (
     gaze_rotation,
     oral_material,
 )
-from avatar_rig_kit.portrait_skin import runtime_uv
+from avatar_portrait_gnm.portrait_skin import runtime_uv
 
 
 def cycles(width, height, samples):
@@ -835,7 +835,6 @@ class _Preview(list):
 
     def __init__(self, scene, parts, directory):
         import bpy
-
         from avatar_rig_kit.hair_card_gen.curves_groom import EncodedStrands, new_hair_curves
 
         super().__init__(preview_objects(scene, parts, directory))

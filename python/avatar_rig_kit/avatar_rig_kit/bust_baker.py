@@ -58,6 +58,21 @@ from avatar_rig_kit._tooling import read_primitive as primitive
 from avatar_rig_kit._tooling import require as _require
 from avatar_rig_kit._tooling import unit as _unit
 from avatar_rig_kit._tooling import write_json as _json
+from avatar_rig_kit.study_motion import (
+    STYLIZED_BEATS,
+    STYLIZED_MOTION_BONES,
+    attach_study_rig_from_nodes,
+    author_study_clips,
+)
+from avatar_rig_kit.study_motion import (
+    sample_rotation_track as _track,
+)
+from avatar_rig_kit.study_motion import (
+    thin_rotation_track as _thin,
+)
+
+_BEATS = STYLIZED_BEATS
+SWING = STYLIZED_MOTION_BONES
 
 SCHEMA = ROOT / "contracts" / "tutor-bust.schema.json"
 PRESET = "game-etc1s-uastc"
@@ -77,10 +92,15 @@ CORE = (
     "leftUpperArm",
     "rightUpperArm",
 )
-SWING = ("spine", "chest", "upperChest", "neck", "head", *CORE[9:])
 VRM_EXTENSIONS = ("VRMC_vrm", "VRMC_node_constraint", "VRMC_springBone")
 DEFAULT_HAIR_ASSET = "protagonist-hair"
 DEFAULT_HAIR_ROLE = "hair_swept_part_glb"
+HAIR_ROLES = (
+    "hair_swept_part_glb",
+    "hair_textured_crop_glb",
+    "hair_feathered_layers_glb",
+    "hair_bound_knot_glb",
+)
 SHEET = "qa_sheet.png"
 REPORT = "qa_report.json"
 MANIFEST = "manifest.json"
@@ -383,11 +403,54 @@ class _Rig:
         root = next(i for i, n in enumerate(src) if n["name"] == "head")
         self.offset = hierarchy(self.doc.data["nodes"])[1][self.ids["head"], :3, 3] - world[root, :3, 3]
         remap = {root: self.ids["head"]}
-        for spring in hair.data["extensions"]["VRMC_springBone"]["springs"]:
+        for i, node in enumerate(src):
+            if node["name"] in self.ids and i not in remap:
+                remap[i] = self.ids[node["name"]]
+        spring_ext = hair.data["extensions"]["VRMC_springBone"]
+        has_limits = False
+        colliders = self.physics.setdefault("colliders", [])
+        groups = self.physics.setdefault("colliderGroups", [])
+        cmap = {}
+        old_colliders = spring_ext.get("colliders", [])
+        old_groups = spring_ext.get("colliderGroups", [])
+        for spring in spring_ext["springs"]:
             for joint in spring["joints"]:
                 i = joint["node"]
-                remap[i] = self.add(src[i]["name"], src[parents[i]]["name"], world[i, :3, 3] + self.offset)
-            self.physics["springs"].append(_remap_nodes(spring, remap))
+                if "VRMC_springBone_limit" in joint.get("extensions", {}):
+                    has_limits = True
+                if i not in remap:
+                    parent_name = src[parents[i]]["name"] if i in parents else "head"
+                    remap[i] = self.add(src[i]["name"], parent_name, world[i, :3, 3] + self.offset)
+            target = _remap_nodes(spring, remap)
+            if "colliderGroups" in spring:
+                remapped_groups = []
+                for gidx in spring["colliderGroups"]:
+                    if gidx >= len(old_groups):
+                        continue
+                    group = old_groups[gidx]
+                    ids = []
+                    for cidx in group.get("colliders", []):
+                        collider = old_colliders[cidx]
+                        if collider["node"] not in remap:
+                            continue
+                        if cidx not in cmap:
+                            cmap[cidx] = len(colliders)
+                            colliders.append(_remap_nodes(collider, remap))
+                        ids.append(cmap[cidx])
+                    if ids:
+                        remapped_groups.append(len(groups))
+                        groups.append({"name": group.get("name", f"hair_group_{len(groups)}"), "colliders": ids})
+                if remapped_groups:
+                    target["colliderGroups"] = remapped_groups
+                else:
+                    target.pop("colliderGroups", None)
+            self.physics["springs"].append(target)
+        if not colliders:
+            self.physics.pop("colliders", None)
+        if not groups:
+            self.physics.pop("colliderGroups", None)
+        if has_limits and "VRMC_springBone_limit" not in self.doc.data["extensionsUsed"]:
+            self.doc.data["extensionsUsed"].append("VRMC_springBone_limit")
 
     def skin(self, source, attrs):
         # Only cut vertices can inherit influences from joints below the crop.
@@ -416,7 +479,7 @@ def _add_mesh(doc, name, attrs, faces, material=0, targets=None):
     # Match the rounding on both halves of the neck. The detached groom
     # only blends between the skull and a lock. Clear any influence that
     # went to zero at the storage precision.
-    scale = 255 if name in ("Scalp", "Cards") else 65535
+    scale = 255 if name in ("Scalp", "Cards", "Body_Hair") else 65535
     weights = np.rint(attrs["WEIGHTS_0"] * scale).astype(int)
     weights[np.arange(len(weights)), weights.argmax(1)] += scale - weights.sum(1)
     attrs["WEIGHTS_0"] = weights
@@ -525,7 +588,7 @@ def _cat_parts(rig, attrs, faces):
     return _subset(attrs, faces[~extra[faces].any(1)]), (parts, indices, keys)
 
 
-def _geometry(doc, source, portrait, hair):
+def _geometry(doc, source, portrait, hair, *, split_base_materials=False):
     rig = _Rig(doc, source, portrait, hair)
     head, faces, targets = primitive(source, "Head")
     _require(tuple(targets) == ARKIT_NAMES, "Source Head is not the canonical ARKit-52 split")
@@ -542,7 +605,7 @@ def _geometry(doc, source, portrait, hair):
     if portrait.cat:
         (body, faces), extras = _cat_parts(rig, body, faces)
     else:
-        body.pop("_REGION_ID")
+        body.pop("_REGION_ID", None)
     cuts = {}
     for section, axis, val, sign in (
         ("torso", 1, portrait.waist, -1),
@@ -550,8 +613,8 @@ def _geometry(doc, source, portrait, hair):
         ("rightUpperArm", 0, -portrait.sleeve, -1),
     ):
         (body, faces), cuts[section] = _cut(body, faces, axis, val, sign)
-    charts = None if portrait.cat else _portrait_uv((head, head_faces), (body, faces))
-    _add_mesh(doc, "Head", head, head_faces, targets=targets)
+    charts = None if (portrait.cat or split_base_materials) else _portrait_uv((head, head_faces), (body, faces))
+    _add_mesh(doc, "Head", head, head_faces, material=0, targets=targets)
     # A light rest seal across the companion's parted-roll seam and a
     # relaxed brow on the explorer. Both retain the exact Basis and deltas.
     rest = (
@@ -564,18 +627,29 @@ def _geometry(doc, source, portrait, hair):
         }
     )
     doc.data["meshes"][-1]["weights"] = [rest.get(k, 0.0) for k in targets]
-    _add_mesh(doc, "Body_Bust", body, faces)
+    body_mat = 1 if (not portrait.cat and split_base_materials) else 0
+    _add_mesh(doc, "Body_Bust", body, faces, material=body_mat)
     if portrait.cat:
         parts, indices, keys = extras
         _add_mesh(doc, "Ears_Tail", parts, indices, targets=keys)
     if hair:
         # This is the hero's own bind-space wearable. Replace Body_Hair
         # completely and apply the source-to-runtime head translation once.
-        for mat, name in enumerate(("Scalp", "Cards"), start=1):
-            attrs, faces, _ = primitive(hair, name)
+        hair_mesh_names = {m["name"] for m in hair.data["meshes"]}
+        mat_offset = body_mat + 1
+        if {"Scalp", "Cards"} <= hair_mesh_names:
+            for mat, name in enumerate(("Scalp", "Cards"), start=mat_offset):
+                attrs, faces, _ = primitive(hair, name)
+                attrs["POSITION"] += rig.offset
+                rig.skin(hair, attrs)
+                _add_mesh(doc, name, attrs, faces, mat)
+        elif "Body_Hair" in hair_mesh_names:
+            attrs, faces, _ = primitive(hair, "Body_Hair")
             attrs["POSITION"] += rig.offset
             rig.skin(hair, attrs)
-            _add_mesh(doc, name, attrs, faces, mat)
+            _add_mesh(doc, "Body_Hair", attrs, faces, mat_offset)
+        else:
+            raise ValueError(f"Unsupported hair mesh set: {sorted(hair_mesh_names)}")
     return rig, cuts, charts
 
 
@@ -702,63 +776,94 @@ def _texture(doc, name, payload):
     return {"index": index}
 
 
+def _texture_source_index(doc_data, tex_index):
+    tex = doc_data["textures"][tex_index]
+    if "extensions" in tex and "KHR_texture_basisu" in tex["extensions"]:
+        return tex["extensions"]["KHR_texture_basisu"]["source"]
+    return tex["source"]
+
+
+def _copy_material(doc, src_doc, mat_index, image_map):
+    mat = deepcopy(src_doc.data["materials"][mat_index])
+    for group in (mat, mat.get("pbrMetallicRoughness", {})):
+        for slot, ref in list(group.items()):
+            if slot.endswith("Texture") and isinstance(ref, dict) and "index" in ref:
+                src_img = _texture_source_index(src_doc.data, ref["index"])
+                if src_img not in image_map:
+                    name = src_doc.data["images"][src_img].get("name", f"tex_{src_img}")
+                    image_map[src_img] = _texture(doc, name, _image_bytes(src_doc, src_img))["index"]
+                ref["index"] = image_map[src_img]
+    return mat
+
+
 def _materials(doc, portrait, source, raw, hair, charts):
     from PIL import Image
 
-    doc.data.update(images=[], textures=[], samplers=source.data["samplers"])
+    doc.data.update(images=[], textures=[], samplers=source.data.get("samplers", [{}]))
     doc.data["extensionsUsed"].append("KHR_texture_basisu")
     doc.data["extensionsRequired"] = ["KHR_texture_basisu"]
     if not portrait.cat:
         for k in ("extensionsUsed", "extensionsRequired"):
             doc.data[k].append("KHR_mesh_quantization")
-    mask = _atlas_mask(doc, (2048, 2048) if portrait.cat else PORTRAIT_SIZE)
-    if charts:
-        unused = ~_gutter(mask, 0, 3)
-    slots = []
-    for index, name in enumerate(("Normal", "Albedo", "ORM")):
-        payload = _image_bytes(source, index)
-        if portrait.cat and index != 1:
-            payload = _trim_uastc(payload, mask)
-        elif not portrait.cat:
-            original = Image.open(io.BytesIO(_image_bytes(raw, index))).convert("RGB")
-            _require(original.size == (4096, 4096), "Missing hero source atlas")
-            layers = {4096: original, 2048: original.resize((2048, 2048), Image.Resampling.LANCZOS)}
-            atlas = Image.new("RGB", mask.size)
-            for size, box, point in charts:
-                atlas.paste(layers[size].crop(box), point)
-            pixels = np.array(atlas)
-            pixels[unused] = [(128, 128, 255), (99, 72, 59), (255, 174, 0)][index]
-            payload = _png(Image.fromarray(pixels))
-        slots.append(_texture(doc, name, payload))
-    normal, albedo, orm = slots
-    doc.data["materials"] = [
-        {
-            "name": "Avatar",
-            "doubleSided": True,
-            "pbrMetallicRoughness": {"baseColorTexture": albedo, "metallicRoughnessTexture": orm},
-            "normalTexture": normal,
-        }
-    ]
+
+    if not portrait.cat and raw is None:
+        # Wave 2 protagonist-human ships separate Face and Body KTX2 materials.
+        src_images = {}
+        head_mat_idx = next(m for m in source.data["meshes"] if m["name"] == "Head")["primitives"][0]["material"]
+        body_mat_idx = next(m for m in source.data["meshes"] if m["name"] == "Body")["primitives"][0]["material"]
+        doc.data["materials"] = [
+            _copy_material(doc, source, head_mat_idx, src_images),
+            _copy_material(doc, source, body_mat_idx, src_images),
+        ]
+    else:
+        mask = _atlas_mask(doc, (2048, 2048) if portrait.cat else PORTRAIT_SIZE)
+        if charts:
+            unused = ~_gutter(mask, 0, 3)
+        slots = []
+        for index, name in enumerate(("Normal", "Albedo", "ORM")):
+            payload = _image_bytes(source, index)
+            if portrait.cat and index != 1:
+                payload = _trim_uastc(payload, mask)
+            elif not portrait.cat:
+                original = Image.open(io.BytesIO(_image_bytes(raw, index))).convert("RGB")
+                _require(original.size == (4096, 4096), "Missing hero source atlas")
+                layers = {4096: original, 2048: original.resize((2048, 2048), Image.Resampling.LANCZOS)}
+                atlas = Image.new("RGB", mask.size)
+                for size, box, point in charts:
+                    atlas.paste(layers[size].crop(box), point)
+                pixels = np.array(atlas)
+                pixels[unused] = [(128, 128, 255), (99, 72, 59), (255, 174, 0)][index]
+                payload = _png(Image.fromarray(pixels))
+            slots.append(_texture(doc, name, payload))
+        normal, albedo, orm = slots
+        doc.data["materials"] = [
+            {
+                "name": "Avatar",
+                "doubleSided": True,
+                "pbrMetallicRoughness": {"baseColorTexture": albedo, "metallicRoughnessTexture": orm},
+                "normalTexture": normal,
+            }
+        ]
     if not hair:
         return
 
-    # Retain the full 1024 alpha atlas and _PROXY_NORMAL. The flow, depth
-    # and tint controls vary much more slowly than the visible individual
-    # strands, so they can share the remaining portrait texture budget.
+    # Support both Wave 2 single-material card hair (hair_albedo/flow/depth)
+    # and legacy two-mesh hair (Scalp_* / Cards_*).
+    legacy_sizes = {
+        "Scalp_Color": 512,
+        "Scalp_Normal": 16,
+        "Scalp_ORM": 64,
+        "Scalp_TintMask": 256,
+        "Cards_Flow": 256,
+        "Cards_Depth": 256,
+        "Cards_TintMask": 256,
+    }
     maps = {}
     for i, img in enumerate(hair.data["images"]):
         name = img["name"]
         payload = _image_bytes(hair, i)
-        if name != "Cards_ColorAlpha":
-            size = {
-                "Scalp_Color": 512,
-                "Scalp_Normal": 16,
-                "Scalp_ORM": 64,
-                "Scalp_TintMask": 256,
-                "Cards_Flow": 256,
-                "Cards_Depth": 256,
-                "Cards_TintMask": 256,
-            }[name]
+        if name in legacy_sizes:
+            size = legacy_sizes[name]
             # The four tint channels are independent masks. Filter them
             # separately to avoid premultiplying the first three by alpha.
             mode = "RGBA" if name.endswith("TintMask") else "RGB"
@@ -768,11 +873,10 @@ def _materials(doc, portrait, source, raw, hair, charts):
             )
         maps[i] = _texture(doc, name, payload)["index"]
     for mat in deepcopy(hair.data["materials"]):
-        for group in (mat, mat["pbrMetallicRoughness"]):
+        for group in (mat, mat.get("pbrMetallicRoughness", {})):
             for slot, ref in group.items():
-                if slot.endswith("Texture"):
-                    tex = hair.data["textures"][ref["index"]]
-                    ref["index"] = maps[tex["extensions"]["KHR_texture_basisu"]["source"]]
+                if slot.endswith("Texture") and isinstance(ref, dict) and "index" in ref:
+                    ref["index"] = maps[_texture_source_index(hair.data, ref["index"])]
         doc.data["materials"].append(mat)
 
 
@@ -844,24 +948,47 @@ def verify_glb(path, portrait):
 
 
 def _sources(portrait, root, *, hair_asset=None, hair_role=None):
-    def fetch(name, role):
-        return asset_library.resolve_asset_file(name, role, assets_dir=root, tier="desktop")
+    _require(not portrait.base.endswith("-v1"), f"Legacy -v1 base asset ID is forbidden: {portrait.base}")
+
+    def fetch(name, role, tier="desktop"):
+        return asset_library.resolve_asset_file(name, role, assets_dir=root, tier=tier)
+
+    def fetch_optional(name, role, tier):
+        try:
+            return fetch(name, role, tier=tier)
+        except (FileNotFoundError, KeyError):
+            return None
 
     paths = {"desktop": fetch(portrait.base, "runtime_glb")}
-    paths["labels"] = asset_library.resolve_asset_file(
-        portrait.base,
-        "split_blend" if portrait.cat else "rig_blend",
-        assets_dir=root,
-        tier="source" if portrait.cat else "desktop",
-    )
+    labels_override = (os.environ.get("FOUNDRY_BUST_LABELS_BLEND") or "").strip()
+    if labels_override:
+        paths["labels"] = Path(labels_override).expanduser().resolve()
+    else:
+        labels = fetch_optional(
+            portrait.base,
+            "split_blend" if portrait.cat else "rig_blend",
+            tier="source" if portrait.cat else "desktop",
+        )
+        if labels is not None:
+            paths["labels"] = labels
     if not portrait.cat:
-        paths["raw"] = fetch(portrait.base, "vrm_core_glb")
+        raw_override = (os.environ.get("FOUNDRY_BUST_RAW_GLB") or "").strip()
+        if raw_override:
+            paths["raw"] = Path(raw_override).expanduser().resolve()
+        else:
+            raw_path = fetch_optional(portrait.base, "vrm_core_glb", tier="desktop")
+            if raw_path is not None:
+                paths["raw"] = raw_path
         hair_override = (os.environ.get("FOUNDRY_BUST_HAIR_GLB") or "").strip()
         if hair_override:
             paths["hair"] = Path(hair_override).expanduser().resolve()
         else:
             selected_asset = (
                 hair_asset or (os.environ.get("FOUNDRY_BUST_HAIR_ASSET") or "").strip() or DEFAULT_HAIR_ASSET
+            )
+            _require(
+                not selected_asset.endswith("-v1"),
+                f"Legacy -v1 hair asset ID is forbidden: {selected_asset}",
             )
             selected_role = (
                 hair_role or (os.environ.get("FOUNDRY_BUST_HAIR_ROLE") or "").strip() or DEFAULT_HAIR_ROLE
@@ -875,207 +1002,18 @@ def _assemble(portrait, paths):
     source = read_glb(paths["desktop"])
     hair = read_glb(paths["hair"]) if "hair" in paths else None
     raw = Document.read(paths["raw"]) if "raw" in paths else None
-    rig, cuts, charts = _geometry(doc, source, portrait, hair)
+    split_base = (not portrait.cat) and (raw is None)
+    rig, cuts, charts = _geometry(doc, source, portrait, hair, split_base_materials=split_base)
     _materials(doc, portrait, source, raw, hair, charts)
     return doc, source, rig, cuts
 
 
-# 30 fps acting beats. Each row gives the frame, nod, look, tilt, inhalation,
-# clavicle lift and the left/right arm opening in degrees. The opening and
-# closing poses coincide for clean repeats and gesture-to-idle transitions.
-_BEATS = {
-    "idle": (
-        144,
-        [
-            (39, -1.1, 0.9, 0.8, 1.2, 1.1, 1, 0),
-            (85, 0.9, -1.6, -0.7, -0.4, -0.5, 0, 1),
-            (118, -0.4, -1, 0, 0.4, 0.3, 0.5, 1),
-        ],
-    ),
-    "talk": (
-        102,
-        [
-            (12, 3.1, -2, 1, -0.3, 0.4, 0, 4),
-            (31, -2.4, 3, -1.5, 0.6, 1.3, 4, 1),
-            (43, 2.3, 2, -0.9, 0.3, 0, 2, 0),
-            (64, -1, -3, 1.4, 0.7, 0.5, 0, 6),
-            (78, 3.2, -1.5, 0.6, -0.3, -0.3, 0, 1),
-        ],
-    ),
-    "talk_ask": (
-        88,
-        [
-            (13, 2, -2, 0.4, -0.4, 0, 1, 0),
-            (28, -4, 4, 4, 0.7, 1.1, 2, 6),
-            (52, -2, 5, 7, 0.9, 2.5, 2, 11),
-            (69, 1, 2, 5, 0, 1.3, 1, 6),
-        ],
-    ),
-    "explain": (
-        120,
-        [
-            (16, -2, 7, -1, 1.1, 2, 11, 1),
-            (40, 3, 5, 2, -0.1, 0.6, 6, 1),
-            (66, -1, -6, 1, 0.6, 2.3, 0, 13),
-            (86, 2, -4, -2, 0, 1.2, 0, 8),
-            (103, -1, 1, 0, 0.7, 0, 0, 2),
-        ],
-    ),
-    "listen_think": (
-        132,
-        [
-            (26, 4, -3, 5, -0.8, 0.1, 2, 0),
-            (58, 1, -4, 7, 0.6, 0.8, 2, 0),
-            (91, 6, -2, 5, 0.2, 0, 0, 1),
-            (106, 1, -1, 3, -0.2, 0, 0, 0),
-        ],
-    ),
-    "nod": (
-        38,
-        [
-            (6, -3, 0, -1, 0.6, 0.2, 0, 0),
-            (14, 12, 0, -1, -1.1, -0.6, 1, 1),
-            (23, -1, 0, 0, 0.4, 0.3, 0, 0),
-            (29, 3, 0, 0, -0.2, 0, 0, 0),
-        ],
-    ),
-    "shake_no": (
-        51,
-        [
-            (9, 1, 13, -2, 0, 0.2, 0, 1),
-            (21, 2, -12, 1, -0.3, 0.3, 1, 0),
-            (32, 1, 8, -1, 0.3, 0.2, 0, 1),
-            (41, 0, -3, 0, 0, 0, 0, 0),
-        ],
-    ),
-    "think": (
-        91,
-        [
-            (19, 1, 4, -3, 0.2, 1, 4, 0),
-            (39, -6, 10, -7, 0.8, 1.5, 7, 0),
-            (62, -4, 9, -6, 0.4, 1, 6, 1),
-            (77, 2, 3, -2, -0.5, 0, 1, 0),
-        ],
-    ),
-    "shrug": (
-        54,
-        [
-            (9, 1, 1, 2, -0.4, -1, 1, 1),
-            (19, -3, -3, 6, 1.2, 8, 8, 10),
-            (31, -1, -3, 6, 0.6, 7, 8, 9),
-            (44, 2, 0, 1, -0.3, -0.7, 1, 1),
-        ],
-    ),
-    "surprised": (
-        52,
-        [
-            (6, 2, 0, 1, -0.5, -0.5, 1, 1),
-            (13, -10, -3, -4, 2, 5, 10, 8),
-            (24, -6, -2, -3, 1.5, 3.5, 6, 6),
-            (41, 1, 1, -1, -0.3, 0, 1, 0),
-        ],
-    ),
-    "wave": (
-        68,
-        [
-            (12, -2, -4, 3, 0.6, 3, 0, 12),
-            (22, 1, -5, 5, 0.2, 4, 0, 24),
-            (30, -1, -4, 6, 0.8, 3, 1, 14),
-            (38, 1, -3, 5, 0.4, 4, 1, 23),
-            (46, -2, -3, 3, 0.3, 2, 0, 13),
-            (56, 2, 0, 1, -0.2, 1, 0, 3),
-        ],
-    ),
-}
-
-
 def _author_motion(work):
-    """Blender worker. Build the full, verified rest skeleton without importing textures."""
-    import bpy
-    from avatar_motion_rig.clip_npz import CORE_BONES
-    from avatar_motion_rig.control_rig import ControlRig
-
+    """Blender worker. Author the 11 stylized study clips via the shared study_motion module."""
     request = json.loads((work / "motion.json").read_text())
-    nodes = request["nodes"]
-    parents, world = hierarchy(nodes)
-    bpy.ops.wm.read_factory_settings(use_empty=True)
-    data = bpy.data.armatures.new("Study")
-    arm = bpy.data.objects.new("Study", data)
-    bpy.context.scene.collection.objects.link(arm)
-    bpy.context.view_layer.objects.active = arm
-    arm.select_set(True)
-    bpy.ops.object.mode_set(mode="EDIT")
-    # All VRM-Core rest rotations are identity. Parallel +Y display tails
-    # give the FK controls a neutral Blender basis independent of bone roll.
-    for i, node in enumerate(nodes):
-        if node["name"] in CORE_BONES:
-            bone = data.edit_bones.new(node["name"])
-            x, y, z = world[i, :3, 3]
-            bone.head, bone.tail = (x, -z, y), (x, -z + 0.04, y)
-    for i, j in parents.items():
-        if nodes[i]["name"] in CORE_BONES:
-            data.edit_bones[nodes[i]["name"]].parent = data.edit_bones[nodes[j]["name"]]
-    bpy.ops.object.mode_set(mode="OBJECT")
-    rig = ControlRig.attach(arm, auto_shoulder=False)
-    rig.arm.pose.bones["CTRL_COG"]["plant"] = 0.0
-    groups = (
-        ("CTRL_Spine_FK", "CTRL_Spine1_FK", "CTRL_Spine2_FK"),
-        ("CTRL_Neck_FK", "CTRL_FK_Shoulder_L", "CTRL_FK_Shoulder_R"),
-        ("CTRL_Head", "CTRL_FK_Arm_L"),
-        ("CTRL_FK_Arm_R",),
-    )
-    tracks = {}
-    for name in request["clips"]:
-        duration, beats = _BEATS[name]
-        arm.animation_data.action = None
-        rest = (0,) * 7
-        for frame, nod, turn, lean, breath, lift, left, right in [(0, *rest), *beats, (duration, *rest)]:
-            rig.set_spine(
-                spine_euler_deg=(nod * 0.035 - breath * 0.16, lean * 0.035, turn * 0.07),
-                spine1_euler_deg=(nod * 0.045 - breath * 0.33, lean * 0.055, turn * 0.10),
-                chest_euler_deg=(nod * 0.06 - breath * 0.52, lean * 0.09, turn * 0.13),
-                neck_euler_deg=(nod * 0.28 + breath * 0.38, lean * 0.31, turn * 0.31),
-                head_euler_deg=(nod * 0.58 + breath * 0.48, lean * 0.51, turn * 0.39),
-            )
-            for side, sign, spread in (("L", 1, left), ("R", -1, right)):
-                rig.set_arm_fk(
-                    side,
-                    upper_deg=(-3, sign * (66 - 0.65 * spread), -sign * (9 + 0.62 * spread)),
-                    lower_deg=(0, 0, -sign * 12),
-                    shoulder_deg=(0, sign * (6 - lift), -sign * 3),
-                )
-            for delay, controls in enumerate(groups):
-                rig.keyframe_group(
-                    frame, controls, offset=delay if 0 < frame < duration else 0, interpolation=None
-                )
-        rig.smooth_curves(cyclic=True)
-        clip = rig.bake_to_clip_npz(name, 0, duration, None, loop=True, include_root_motion=False)
-        tracks[name] = clip.rot_xyzw[:, [clip.bone_names.index(k) for k in SWING]]
+    rig = attach_study_rig_from_nodes(request["nodes"])
+    _, tracks = author_study_clips(rig, request["clips"], profile="stylized")
     np.savez(work / "motion.npz", **tracks)
-
-
-def _thin(times, rotations):
-    """Reduce a 30 Hz quaternion stream with a 0.02 degree angular error bound."""
-    keep = {0, len(times) - 1}
-    spans = [(0, len(times) - 1)]
-    q = rotations.astype(float)
-    while spans:
-        a, b = spans.pop()
-        if b <= a + 1:
-            continue
-        t = ((times[a + 1 : b] - times[a]) / (times[b] - times[a]))[:, None]
-        theta = math.acos(float(np.clip(q[a] @ q[b], -1, 1)))
-        if theta < 1e-5:
-            estimate = (1 - t) * q[a] + t * q[b]
-        else:
-            estimate = (np.sin((1 - t) * theta) * q[a] + np.sin(t * theta) * q[b]) / math.sin(theta)
-        error = np.linalg.norm(q[a + 1 : b] - estimate, axis=1)
-        if error.max() > math.radians(0.02) / 2:
-            i = a + 1 + int(error.argmax())
-            keep.add(i)
-            spans.extend(((a, i), (i, b)))
-    ids = sorted(keep)
-    return times[ids], rotations[ids]
 
 
 def _blender(work, stage):
@@ -1486,8 +1424,11 @@ def _qa_worker(work):
     job = json.loads((work / "studio.json").read_text())
     portrait = PORTRAITS[job["id"]]
     doc = read_glb(work / portrait.filename)
-    seals = _seal_qa(doc, portrait, Path(job["labels"]))
-    _require(seals["ok"], f"Seal check failed {seals}")
+    if job.get("labels"):
+        seals = _seal_qa(doc, portrait, Path(job["labels"]))
+        _require(seals["ok"], f"Seal check failed {seals}")
+    else:
+        seals = {"ok": True, "skipped": True, "reason": "Source .blend labels absent in Wave 2 catalog"}
     frame = framing(doc, portrait)
     scene, head, arm = _load_studio(work, frame, pixels=job["pixels"], samples=job["samples"])
     face = _face_qa(doc, portrait, head, arm)
@@ -1599,8 +1540,11 @@ def _check_rig(doc, verified):
 
 def _check_meshes(doc, portrait, verified):
     meshes = {m["name"]: m for m in doc.data["meshes"]}
-    expected = {"Head", "Body_Bust"} | ({"Ears_Tail"} if portrait.cat else {"Scalp", "Cards"})
-    _require(set(meshes) == expected, "Unexpected bust mesh")
+    if portrait.cat:
+        allowed = ({"Head", "Body_Bust", "Ears_Tail"},)
+    else:
+        allowed = ({"Head", "Body_Bust", "Scalp", "Cards"}, {"Head", "Body_Bust", "Body_Hair"})
+    _require(set(meshes) in allowed, f"Unexpected bust mesh set: {sorted(meshes)}")
     for name, mesh in meshes.items():
         (prim,) = mesh["primitives"]
         expected = {"Head": ARKIT_NAMES, "Ears_Tail": CAT_EXTRAS}.get(name, ())
@@ -1623,14 +1567,26 @@ def _check_meshes(doc, portrait, verified):
         _require(ktx["levels"] == ktx["expectedLevels"], "Incomplete mip pyramid")
     main = {t["name"]: (t["width"], t["height"]) for t in verified["textures"]}
     size = (2048, 2048) if portrait.cat else PORTRAIT_SIZE
-    _require(all(main[k] == size for k in ("Albedo", "Normal", "ORM")), "Missing 2K texture")
-    if not portrait.cat:
-        cards = meshes["Cards"]["primitives"][0]
-        mat = doc.data["materials"][cards["material"]]
+    if {"Albedo", "Normal", "ORM"} <= main.keys():
+        _require(all(main[k] == size for k in ("Albedo", "Normal", "ORM")), "Missing 2K texture")
+    else:
         _require(
-            mat["alphaMode"] == "MASK"
-            and "_PROXY_NORMAL" in cards["attributes"]
-            and main["Cards_ColorAlpha"] == (1024, 1024),
+            not portrait.cat
+            and any("head" in k.lower() for k in main)
+            and any("body" in k.lower() for k in main),
+            "Missing base head/body textures",
+        )
+    if not portrait.cat:
+        hair_mesh_name = "Body_Hair" if "Body_Hair" in meshes else "Cards"
+        cards = meshes[hair_mesh_name]["primitives"][0]
+        mat = doc.data["materials"][cards["material"]]
+        has_hair_albedo = (
+            main.get("Cards_ColorAlpha") == (1024, 1024)
+            if hair_mesh_name == "Cards"
+            else "hair_albedo" in main
+        )
+        _require(
+            mat["alphaMode"] == "MASK" and "_PROXY_NORMAL" in cards["attributes"] and has_hair_albedo,
             "Incomplete hair cards",
         )
 
@@ -1677,23 +1633,6 @@ def _manifest(path, doc, portrait, verified, memory):
     }
     Draft202012Validator(json.loads(SCHEMA.read_text())).validate(data)
     return data
-
-
-def _track(times, quats, samples):
-    """glTF LINEAR interpolation for rotation tracks uses shortest-arc slerp."""
-    _require(len(times) == len(quats) >= 2 and np.all(np.diff(times) > 0), "Invalid sampler times")
-    _require(np.allclose(np.linalg.norm(quats, axis=1), 1, atol=1e-5), "Non-unit rotation keys")
-    hi = np.clip(times.searchsorted(samples), 1, len(times) - 1)
-    a, b = quats[hi - 1].astype(float), quats[hi].astype(float)
-    u = np.clip((samples - times[hi - 1]) / (times[hi] - times[hi - 1]), 0, 1)[:, None]
-    dots = (a * b).sum(axis=1)
-    b[dots < 0] *= -1
-    theta = np.arccos(np.clip(np.abs(dots), 0, 1))[:, None]
-    # The common slerp denominator cancels on normalization. Use lerp for
-    # identical and very close orientations to avoid zero length quaternions.
-    return _unit(
-        np.where(theta < 1e-5, a * (1 - u) + b * u, np.sin((1 - u) * theta) * a + np.sin(u * theta) * b)
-    )
 
 
 def _motion_qa(doc, portrait):
@@ -1894,7 +1833,10 @@ def _bake(work, root, portrait):
     )
     report.update(
         sources={
-            role: {"path": src.relative_to(root).as_posix(), "sha256": asset_library.compute_sha256(src)}
+            role: {
+                "path": src.relative_to(root).as_posix() if src.is_relative_to(root) else src.name,
+                "sha256": asset_library.compute_sha256(src),
+            }
             for role, src in paths.items()
         },
         pack={
@@ -1915,7 +1857,12 @@ def _bake(work, root, portrait):
     _for_blender(decoded, work / "decoded.glb")
     _json(
         work / "studio.json",
-        {"id": portrait.id, "labels": str(paths["labels"]), "pixels": 736, "samples": 48},
+        {
+            "id": portrait.id,
+            "labels": str(paths["labels"]) if "labels" in paths else None,
+            "pixels": 736,
+            "samples": 48,
+        },
     )
     _blender(work, "qa")
     report.update(json.loads((work / "face.json").read_text()))

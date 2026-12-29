@@ -494,6 +494,59 @@ def test_sync_rejects_unreviewed_delivery_manifest(tmp_path):
         sync_shared_assets._release_files(tmp_path)
 
 
+def test_catalog_and_sync_enforce_wave2_entries_and_reject_legacy_ids_and_goggles_fits(cache):
+    # Catalog validator rejects legacy -v1 asset IDs.
+    catalog = load_catalog(cache)
+    legacy_id = "protagonist-human-v1"
+    entry = dict(catalog["assets"][ASSET])
+    entry["id"] = legacy_id
+    catalog["assets"][legacy_id] = entry
+    _save(cache, catalog)
+    with pytest.raises(ValueError, match="-v1"):
+        load_catalog(cache)
+
+    # Sync promotion entries cover Wave 2 explorer-helmet, 4-style protagonist-hair,
+    # single-GLB forehead-goggles, and strict schemaVersion 1.0.0.
+    plan = sync_shared_assets._Promotion()
+    assert {
+        "protagonist-human",
+        "neko-scholar",
+        "explorer-tech-jacket",
+        "forehead-goggles",
+        "explorer-helmet",
+        "protagonist-hair",
+    } == set(plan.entries)
+    assert plan.entries["explorer-helmet"]["metadata"]["hairModes"] == ["tuck", "hide"]
+    assert plan.entries["explorer-helmet"]["metadata"]["visor"]["defaultOpacity"] == 0.25
+    assert plan.entries["forehead-goggles"]["metadata"]["positioning"] == "socket_plus_hair_clearance"
+    assert plan.entries["protagonist-hair"]["metadata"]["geometryStyle"] == "cards"
+    assert plan.entries["protagonist-hair"]["metadata"]["styles"] == [
+        "hair_swept_part",
+        "hair_textured_crop",
+        "hair_feathered_layers",
+        "hair_bound_knot",
+    ]
+    assert all(e["version"] == "1.0.0" for e in plan.entries.values())
+
+    with pytest.raises(ValueError, match="fits/"):
+        plan.add("forehead-goggles", "goggles_glb", b"glb", "desktop", name="fits/hero/goggles.glb")
+    with pytest.raises(ValueError, match="-v1"):
+        plan.add("explorer-helmet-v1", "helmet_glb", b"glb", "desktop", name="helmet.glb")
+
+    # Verify live Wave 2 GLB validators when local Wave 2 assets are present on disk.
+    helmet = LIBRARY / "wearables/explorer-helmet/explorer_helmet_desktop.glb"
+    goggles = LIBRARY / "wearables/forehead-goggles/forehead_goggles_desktop.glb"
+    hair = LIBRARY / "wearables/protagonist-hair/hair_swept_part_desktop.glb"
+    if helmet.is_file():
+        sync_shared_assets._validate_rigid_wearable_glb(
+            helmet, required_meshes=("Helmet_Shell", "Helmet_Visor")
+        )
+    if goggles.is_file():
+        sync_shared_assets._validate_rigid_wearable_glb(goggles)
+    if hair.is_file():
+        sync_shared_assets._validate_wave2_hair_glb(hair)
+
+
 @pytest.fixture(scope="module")
 def synced():
     # Metadata-only checkouts still exercise the schema and synthetic cache.

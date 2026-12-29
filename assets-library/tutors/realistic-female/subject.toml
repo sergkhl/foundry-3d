@@ -1,0 +1,307 @@
+# Declarative GNM portrait subject manifest for realistic-female (Studio Tutor).
+# Contains non-biometric calibration parameters, UV/landmark indices, hair sampling
+# regions, and runtime appearance overrides. Reference images stay local_only and
+# are referenced strictly by relative filename (zero absolute paths or image bytes).
+schema_version = "1.0.0"
+
+[subject]
+id = "realistic-female"
+display_name = "Studio Tutor"
+style = "realistic"
+glb_filename = "realistic_female.glb"
+eye_anchor = [0.0, 1.585, 0.084]
+
+[reference]
+privacy_zone = "local_only"
+front_side_filename = "reference_front_side.jpg"
+hair_style_filename = "reference_hair_style.jpg"
+image_size = [1536, 1024]
+crop_width = 768
+crop_offsets_x = [0, 768]
+
+[photo_rois]
+front_box = [78, 201, 609, 652]
+side_box = [177, 198, 540, 661]
+focal_scale = 7.5
+gmr_rng_seed = 431
+front_outline_rows = [392, 755, 2]
+side_outline_row_spans = [
+  [220, 404, 2],
+  [432, 842, 2],
+]
+side_chin_cols = [450, 618, 2]
+
+[registration]
+front_bind_xy = [380.62415183, 431.253240626]
+front_bind_scale = 3789.4243342873
+profile_bind_x = 497.6032114044
+profile_pupil_x = 558.5
+profile_apex_x = 567.5
+
+[landmarks]
+eye_socket_start_vertex = 552
+lip_start_vertex = 4608
+lip_end_vertex = 10736
+palate_seam_start_vertex = 5726
+lip_extra_upper_indices = [6, 24]
+lip_pressed_row = 3
+
+[oral_uv]
+lining_rect = [0.866, 0.0, 1.0, 0.063]
+center = [0.927, 0.034]
+wet_radii = [0.036, 0.012]
+corner_radius_m = 0.014
+
+[lip_seal]
+gape_mm = 22.90
+seal_slope = 0.125
+
+[eye_calibration]
+iris_uv_center = [0.5, 0.5]
+iris_uv_radius = 0.355
+iris_mm = 5.55
+globe_mm = 11.85
+cornea_mm = 8.05
+dome_mm = 1.08
+pigment_inset_mm = 0.40
+iris_apex_offset_mm = 0.47
+left_seed = 9007
+right_seed = 9137
+stroma_slate_rgb = [121.0, 137.0, 146.0]
+stroma_gold_rgb = [152.0, 134.0, 101.0]
+limbus_border_rgb = [82.0, 96.0, 106.0]
+pupil_rgb = [9.0, 13.0, 18.0]
+sclera_ivory_rgb = [216.0, 209.0, 201.0]
+apertures_left = [
+  [447.0, 455.0, 455.0],
+  [454.0, 447.0, 455.0],
+  [465.0, 438.0, 454.5],
+  [478.0, 429.0, 456.0],
+  [492.0, 424.0, 458.0],
+  [507.0, 422.0, 458.5],
+  [521.0, 422.5, 458.0],
+  [536.0, 426.0, 455.0],
+  [549.0, 432.0, 449.0],
+  [556.0, 436.0, 444.0],
+  [559.3, 438.8, 438.8],
+]
+apertures_right = [
+  [313.5, 455.5, 455.5],
+  [306.0, 448.0, 455.5],
+  [295.0, 438.0, 454.9],
+  [282.0, 429.0, 456.0],
+  [268.0, 424.0, 457.7],
+  [254.0, 422.0, 458.4],
+  [239.0, 423.0, 457.8],
+  [225.0, 426.0, 455.0],
+  [212.0, 432.0, 449.0],
+  [205.0, 435.5, 443.5],
+  [201.7, 438.2, 438.2],
+]
+lid_stations_raw = [
+  0.0, 2.6, 6.2, 11.5, 17.8, 23.7, 30.0, 37.5, 45.25, 54.70, 64.75,
+  74.56, 83.33, 91.33, 98.10, 102.39, 105.42, 107.66, 109.48, 111.30, 113.0,
+]
+lid_stations_divisor = 113.0
+
+[hair_sampling]
+front_polygon = [
+  [158, 157],
+  [226, 76],
+  [289, 43],
+  [365, 25],
+  [463, 36],
+  [539, 73],
+  [605, 163],
+  [538, 138],
+  [474, 110],
+  [302, 109],
+  [219, 141],
+]
+right_polygon = [
+  [36, 327],
+  [87, 213],
+  [168, 133],
+  [286, 74],
+  [390, 34],
+  [478, 50],
+  [550, 103],
+  [519, 130],
+  [416, 157],
+  [347, 236],
+  [297, 347],
+  [175, 369],
+  [46, 425],
+]
+style_boxes = [
+  [463, 124, 669, 214],
+  [140, 660, 256, 945],
+  [903, 555, 956, 928],
+  [148, 1105, 310, 1390],
+  [853, 1046, 978, 1147],
+]
+quantiles = [0.15, 0.50, 0.85]
+root_style_blend = 0.72
+ramp_lift = [
+  [1.12, 1.12, 1.10],
+  [1.28, 1.29, 1.29],
+  [1.33, 1.36, 1.42],
+]
+
+[hair_groom]
+skull_center_m = [0.0, 0.009, -0.062]
+guide_seed = 67712
+micro_strand_seed = 5017
+hairline_az_el = [
+  [0.0, 36.7],
+  [11.0, 36.6],
+  [20.0, 37.2],
+  [27.0, 37.4],
+  [35.0, 36.4],
+  [41.0, 34.8],
+  [47.0, 32.8],
+  [51.0, 30.7],
+  [54.0, 28.1],
+  [58.0, 24.2],
+  [62.0, 20.0],
+  [66.0, 14.5],
+  [69.0, 9.3],
+  [72.0, 1.5],
+  [75.0, -8.3],
+  [78.0, -11.1],
+  [83.0, -9.6],
+  [93.0, -4.9],
+  [101.0, -0.9],
+  [108.0, 0.1],
+  [115.0, -11.5],
+  [120.0, -22.0],
+  [124.0, -30.0],
+  [137.0, -43.0],
+  [155.0, -49.0],
+  [174.0, -51.3],
+  [180.0, -51.6],
+]
+
+[hair_groom.drape_paths_mm]
+frontL = [[90.0, -27.0, -98.0], [100.0, -123.0, -33.0], [102.0, -221.0, 10.0]]
+frontR = [[-75.0, -22.0, 5.0], [-78.0, -139.0, 19.0], [-80.0, -293.0, 48.0]]
+shoulderL = [[97.0, -30.0, -91.0], [97.0, -142.0, -164.0], [94.0, -258.0, -184.0]]
+shoulderR = [[-98.0, -30.0, -99.0], [-97.0, -142.0, -164.0], [-91.0, -270.0, -184.0]]
+rearL = [[62.0, -44.0, -153.0], [63.0, -158.0, -182.0], [57.0, -311.0, -199.0]]
+rearCenter = [[0.0, -42.0, -175.0], [0.0, -161.0, -192.0], [0.0, -342.0, -205.0]]
+rearR = [[-62.0, -44.0, -153.0], [-63.0, -158.0, -182.0], [-57.0, -311.0, -199.0]]
+
+[skin_projection]
+front_eye_ellipses = [
+  [252, 438, 69, 38, 3],
+  [508, 438, 69, 38, -3],
+]
+side_eye_ellipse = [540, 439, 77, 37, -5]
+front_hairline_x = [0, 108, 138, 156, 180, 204, 246, 280, 330, 380, 427, 464, 520, 553, 580, 601, 624, 650, 768]
+front_hairline_y = [402, 393, 346, 300, 218, 191, 156, 140, 130, 126, 122, 136, 165, 191, 216, 270, 354, 390, 398]
+side_hairline_y = [100, 150, 175, 210, 240, 310, 357, 399, 443, 505, 585, 660, 720, 800, 880, 950, 1000, 1024]
+side_hairline_x = [642, 488, 427, 388, 360, 353, 331, 305, 295, 215, 183, 166, 144, 115, 104, 87, 194, 228]
+side_ear_ellipse = [215.0, 502.0, 102.0, 122.0]
+nape_base_srgb = [183.0, 151.0, 132.0]
+clean_fill_base_srgb = [209.0, 173.0, 151.0]
+pad_albedo_srgb = [210.0, 175.0, 155.0]
+pore_seed = 9474
+
+[face_geometry]
+skin_vertices = 3824
+brow_left_knots_px = [
+  [434.0, 396.0],
+  [454.0, 389.0],
+  [478.0, 377.0],
+  [506.0, 368.0],
+  [531.0, 363.0],
+  [551.0, 364.0],
+  [570.0, 370.0],
+  [588.0, 381.0],
+]
+brow_right_mirror_x = 760.0
+brow_right_dy_px = [1.0, -1.0, -2.0, 0.0, 1.0, 1.0, 0.0, 1.0]
+conjunctiva_color = [0.647, 0.545, 0.511, 1.0]
+conjunctiva_roughness = 0.45
+crepe_roughness = 0.52
+crepe_normal_scale = 0.57
+crepe_base_srgb = [202.0, 194.0, 184.0]
+
+[face_geometry.fiber_srgb]
+Eyelash_Upper = [20, 14, 12]
+Eyelash_Lower = [36, 26, 23]
+Eyebrow = [102, 86, 72]
+
+[face_geometry.fiber_roughness]
+Eyelash_Upper = 0.79
+Eyelash_Lower = 0.76
+Eyebrow = 0.71
+
+[framing]
+bust_center_y = 1.494
+default_camera_dist_m = 1.212
+camera_fov_deg = 22.5
+supports_cat_extras = false
+
+[materials]
+skin_shader = "realistic-skin"
+eye_shader = "realistic-eye"
+hair_shader = "avatar-hair"
+default_hair_alpha_mode = "mask"
+
+[appearance]
+subjectConfigPath = "subject.toml"
+lipWetStrength = 0.14
+lipWetRoughness = 0.36
+
+[appearance.microStrandColors]
+upperLashHex = "#140e0c"
+lowerLashHex = "#221915"
+browHex = "#68594b"
+hairlineHex = "#bc9466"
+flyawayHex = "#d7b788"
+transmittedTint = [1.25, 0.83, 0.53]
+
+[appearance.eyePalette]
+irisTintHex = "#ffffff"
+scleraTintHex = "#ebe0d6"
+limbalDarken = 0.38
+irisSssStrength = 0.48
+irisCausticTint = [1.16, 1.01, 0.84]
+pupilScale = 1.08
+scleraRoughness = 0.16
+irisRoughness = 0.44
+upperLidShadow = 0.78
+lowerLidShadow = 0.24
+corneaRoughness = 0.018
+corneaSpecularIntensity = 1.0
+corneaIor = 1.376
+tearLineRoughness = 0.025
+tearLineSpecularIntensity = 1.15
+tearLineMeniscusStrength = 0.65
+caruncleHex = "#ba746f"
+conjunctivaIvoryHex = "#c3a89c"
+conjunctivaRecessHex = "#b8857d"
+
+[appearance.speechCalibration]
+profile = "realistic-female/lam-int8"
+archetype = "realistic"
+
+[appearance.speechCalibration.aperture]
+lowerRatio = 0.37
+upperRatio = 0.37
+funnelRatio = 0.45
+softKnee = 0.46
+maxAperture = 0.55
+maxJaw = 0.45
+maxFunnel = 0.38
+maxPucker = 0.50
+
+[appearance.speechCalibration.gains]
+jawOpen = 2.75
+lower = 0.34
+upper = 0.68
+mouthPucker = 4.10
+mouthFunnel = 3.60
+mouthClose = 1.20
+mouthShrugUpper = 0.50

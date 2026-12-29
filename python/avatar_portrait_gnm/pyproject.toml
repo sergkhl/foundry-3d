@@ -1,0 +1,21 @@
+[project]
+name = "foundry-avatar-portrait-gnm"
+version = "0.1.0"
+license = { text = "MIT" }
+description = "Offline GNM v4 photorealistic portrait bust baker, declarative subject configs, skin/face/hair projection and QA"
+requires-python = ">=3.12"
+dependencies = [
+    "foundry-avatar-rig-kit",
+    "numpy>=2.0",
+    "pillow>=11.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["avatar_portrait_gnm"]
+
+[tool.uv.sources]
+foundry-avatar-rig-kit = { workspace = true }

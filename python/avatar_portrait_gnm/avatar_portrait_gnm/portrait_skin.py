@@ -7,9 +7,7 @@ The CLI owns all source paths and output file I/O.
 from __future__ import annotations
 
 import numpy as np
-
 from avatar_rig_kit._face3d import ARKIT_NAMES as CHANNELS
-from avatar_rig_kit._gnm_lips import ORAL_CENTER, ORAL_LINING_RECT, WET_RADII
 from avatar_rig_kit._portrait import (
     OrthographicCamera,
     anchors,
@@ -30,7 +28,9 @@ from avatar_rig_kit._portrait import (
     unit,
 )
 from avatar_rig_kit._wearable_geometry import TriangleIndex, dot, triangles, vertices
-from avatar_rig_kit.portrait_face import (
+
+from avatar_portrait_gnm._gnm_lips import ORAL_CENTER, ORAL_LINING_RECT, WET_RADII
+from avatar_portrait_gnm.portrait_face import (
     concha_weight,
     face_normals,
     feature_loops,
@@ -38,6 +38,9 @@ from avatar_rig_kit.portrait_face import (
     lip_margin,
     nostril_pockets,
 )
+from avatar_portrait_gnm.subject_config import default_subject_config
+
+_SKIN_CFG = default_subject_config().skin_projection
 
 __all__ = [
     "exposure_gain",
@@ -187,10 +190,11 @@ def exposure_gain(reference, other, overlap):
     return np.exp2(stops.clip(-1, 1))
 
 
-def skin_sources(photos):
+def skin_sources(photos, *, subject=None):
     """Mask lashes and sclera first, so an animated eyelid carries skin."""
     import cv2
 
+    cfg = _SKIN_CFG if subject is None else subject.skin_projection
     sources = []
     for view, image in enumerate(photos):
         y, x = np.mgrid[:1024, :768]
@@ -198,47 +202,21 @@ def skin_sources(photos):
         alpha = smooth(1.0, 7.0, alpha)
         eye = np.zeros(alpha.shape, np.uint8)
         if not view:
-            for cx, angle in ((252, 3), (508, -3)):
-                cv2.ellipse(eye, (cx, 438), (69, 38), angle, 0, 360, 255, -1)
-                box = (abs(x - cx) < 80) & (abs(y - 435) < 41)
+            for cx, cy, rx, ry, angle in cfg.front_eye_ellipses:
+                cv2.ellipse(eye, (cx, cy), (rx, ry), angle, 0, 360, 255, -1)
+                box = (abs(x - cx) < 80) & (abs(y - (cy - 3)) < 41)
                 eye[box & ((image[..., 0] < 137) | (np.ptp(image, axis=2) < 23))] = 255
-            line = np.interp(
-                x,
-                [0, 108, 138, 156, 180, 204, 246, 280, 330, 380, 427, 464, 520, 553, 580, 601, 624, 650, 768],
-                [
-                    402,
-                    393,
-                    346,
-                    300,
-                    218,
-                    191,
-                    156,
-                    140,
-                    130,
-                    126,
-                    122,
-                    136,
-                    165,
-                    191,
-                    216,
-                    270,
-                    354,
-                    390,
-                    398,
-                ],
-            )
+            line = np.interp(x, cfg.front_hairline_x, cfg.front_hairline_y)
             alpha *= smooth(-3, 24, y - line)
         else:
-            cv2.ellipse(eye, (540, 439), (77, 37), -5, 0, 360, 255, -1)
+            scx, scy, srx, sry, sang = cfg.side_eye_ellipse
+            cv2.ellipse(eye, (scx, scy), (srx, sry), sang, 0, 360, 255, -1)
             eye[(x > 470) & (x < 620) & (abs(y - 433) < 43) & (image[..., 0] < 113)] = 255
             # The visible ear interrupts the hairline. Keep it available as
             # a separate island of photographic detail.
-            line = np.interp(
-                y,
-                [100, 150, 175, 210, 240, 310, 357, 399, 443, 505, 585, 660, 720, 800, 880, 950, 1000, 1024],
-                [642, 488, 427, 388, 360, 353, 331, 305, 295, 215, 183, 166, 144, 115, 104, 87, 194, 228],
-            )
-            ear = smooth(1.15, 0.83, ((x - 215) / 102) ** 2 + ((y - 502) / 122) ** 2)
+            line = np.interp(y, cfg.side_hairline_y, cfg.side_hairline_x)
+            ex, ey, erx, ery = cfg.side_ear_ellipse
+            ear = smooth(1.15, 0.83, ((x - ex) / erx) ** 2 + ((y - ey) / ery) ** 2)
             alpha *= np.maximum(smooth(-6, 19, x - line), ear)
         eye = cv2.dilate(eye, np.ones((4, 4), np.uint8))
         cleaned = cv2.inpaint(image, eye, 6, cv2.INPAINT_NS)
@@ -266,7 +244,7 @@ def skin_sources(photos):
             # color-matched low band and keep its photographic high band.
             nape = smooth(590, 700, y) * smooth(260, 150, x)
             local = blur(src, 9.0)
-            src += (srgb_to_linear([183, 151, 132]) - local) * (nape * 0.84)[..., None]
+            src += (srgb_to_linear(list(cfg.nape_base_srgb)) - local) * (nape * 0.84)[..., None]
         sources.append((src, alpha))
     return sources
 
@@ -296,13 +274,14 @@ def projected_samples(cam, xyz, n, depth, src):
     return pix, w
 
 
-def clean_fill(color, valid, skin):
+def clean_fill(color, valid, skin, *, subject=None):
     """Multiscale diffusion in UV space with fixed Dirichlet observations."""
     import cv2
 
+    cfg = _SKIN_CFG if subject is None else subject.skin_projection
     missing = (valid < 0.003) & skin
     blend = smooth(0.002, 0.035, valid)[..., None]
-    base = srgb_to_linear(np.array([209, 173, 151], np.float32))
+    base = srgb_to_linear(np.array(cfg.clean_fill_base_srgb, np.float32))
     obs = np.where(skin[..., None], blend, 0)
     levels, layer = [], np.dstack((color * obs, obs))
     for _ in range(8):
@@ -472,7 +451,7 @@ def pores(rng, size=256):
     return height / height.std()
 
 
-def micro_pore_tile(size=128, *, seed=9474):
+def micro_pore_tile(size=128, *, seed=_SKIN_CFG.pore_seed):
     """Linear RGBA8 detail. RG is tangent normal XY, B cavity, A slope variance."""
     if size not in (128, 256):
         raise ValueError("Expected a 128 or 256 pixel micro-pore tile")
@@ -702,11 +681,12 @@ def _delight_corners(rgb, source, corners, wet, lip):
     rgb[area] = mix(rgb[area], tint, (corners[area] * (1 - good))[..., None])
 
 
-def skin_maps(h, part, fields, *, neck=None, frame=None):
+def skin_maps(h, part, fields, *, neck=None, frame=None, subject=None):
     """Bake albedo, tangent normal and independent AO/roughness/thickness/oil masters."""
     import cv2
 
-    rng = np.random.default_rng(9474)
+    cfg = _SKIN_CFG if subject is None else subject.skin_projection
+    rng = np.random.default_rng(cfg.pore_seed)
     d = fields
     mask, rgb = d["coverage"], d["rgb"].copy()
     x, y, z, lips, ear, cavity, orbital, _face, inner, nose = np.moveaxis(d["zones"], -1, 0)
@@ -802,7 +782,7 @@ def skin_maps(h, part, fields, *, neck=None, frame=None):
     rgb -= fold[..., None] * np.array([-2, 4, 7], np.float32)
     rgb -= lower[..., None] * np.array([11, 12, 10], np.float32)
     blend_forehead(rgb, center)
-    pad_chart(rgb, mask, [210, 175, 155], 15)
+    pad_chart(rgb, mask, list(cfg.pad_albedo_srgb), 15)
     # A short pink return around the aperture transitions to the recessed
     # inner wall. Match the elliptical UV ring in line_mouth exactly.
     ly, lx = (a + 0.5 for a in np.mgrid[:edge_y, edge_x:width])

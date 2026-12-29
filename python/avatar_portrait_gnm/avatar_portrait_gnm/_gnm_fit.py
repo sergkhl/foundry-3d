@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 
 import numpy as np
-
 from avatar_rig_kit._face3d import ARKIT_NAMES as CHANNELS
-from avatar_rig_kit._gnm_eyes import APEX_MM, GLOBE_MM, IRIS_APEX_MM, globe_geometry
-from avatar_rig_kit._gnm_io import (
+from avatar_rig_kit._portrait import OrthographicCamera, depth_buffer, mix, silhouette_mask, smooth
+
+from avatar_portrait_gnm._gnm_eyes import APEX_MM, GLOBE_MM, IRIS_APEX_MM, globe_geometry
+from avatar_portrait_gnm._gnm_io import (
+    SUBJECT_CONFIG,
     WORK,
     Frame,
     Head,
@@ -20,9 +22,8 @@ from avatar_rig_kit._gnm_io import (
     landmark_ids,
     save,
 )
-from avatar_rig_kit._gnm_lips import fitted_seam
-from avatar_rig_kit._portrait import OrthographicCamera, depth_buffer, mix, silhouette_mask, smooth
-from avatar_rig_kit.portrait_face import feature_loops, lash_loops, seat_lids
+from avatar_portrait_gnm._gnm_lips import fitted_seam
+from avatar_portrait_gnm.portrait_face import feature_loops, lash_loops, seat_lids
 
 
 def openxr_to_arkit(head):
@@ -94,22 +95,25 @@ def openxr_to_arkit(head):
     return deltas
 
 
-def predict_landmarks(reference_image=None):
+def predict_landmarks(reference_image=None, *, subject=None):
     from gnm.prediction.predictors.backends.tflite import TFLiteOptions
     from gnm.prediction.predictors.core.rectangle import Rectangle
     from gnm.prediction.predictors.landmarks import LandmarkModel
 
+    cfg = SUBJECT_CONFIG if subject is None else subject
     path = checkpoint("tflite/glr_head_large/model.tflite")
     ids = landmark_ids()
     model = LandmarkModel.from_custom_dir(path.parent, backend_options=TFLiteOptions(num_threads=4))
     # The card is already tightly framed. A face detector tends to re-center
     # the side crop on the visible eye. Seed both boxes in crop coordinates.
-    boxes = ((78, 201, 609, 652), (177, 198, 540, 661))
+    boxes = cfg.photo_rois.boxes
     rois = [
         model.roi_from_box(Rectangle(top_left=np.array(box[:2], float), size=np.array(box[2:], float)))
         for box in boxes
     ]
-    prediction = model.predict_from_rois(crops(reference_image), rois, batch_size=1, refinement_steps=2)
+    prediction = model.predict_from_rois(
+        crops(reference_image, subject=cfg), rois, batch_size=1, refinement_steps=2
+    )
     points = prediction.image_coordinates
     sigma = np.sqrt(np.mean(prediction.image_sigmas**2, axis=-1))
     if points.shape != (2, 729, 2) or not np.isfinite(points).all() or not np.all(sigma > 0):
@@ -117,7 +121,7 @@ def predict_landmarks(reference_image=None):
     save("glr", points=points, sigma=sigma, ids=ids)
 
 
-def prediction_context(reference_image=None):
+def prediction_context(reference_image=None, *, subject=None):
     from gnm.prediction import gnm_loader
     from gnm.prediction.fitter.bounding_box import BoundingBox
     from gnm.prediction.fitter.correspondences import LandmarkCorrespondences
@@ -126,18 +130,19 @@ def prediction_context(reference_image=None):
     from gnm.prediction.fitter.scenarios import collection_builder, scenario
     from gnm.shape import gnm_numpy
 
+    cfg = SUBJECT_CONFIG if subject is None else subject
     model = gnm_numpy.GNM.from_custom_file(checkpoint("gnm_head.npz"))
     gnm_loader.register_fitter_vertex_groups(model)
     builder = collection_builder.CollectionBuilder.from_scenario(
         scenario.Scenario.SINGLE_PERSON_IMAGES,
         gnm_np=model,
-        image_processor=image_io.ImageProcessor.from_images(crops(reference_image)),
+        image_processor=image_io.ImageProcessor.from_images(crops(reference_image, subject=cfg)),
     )
     observed, params = builder.build()
     data = cache("glr")
     if not np.array_equal(data["ids"], landmark_ids()):
         raise ValueError("Mismatched GLR correspondence cache")
-    boxes = BoundingBox.create([[78, 201, 687, 853], [177, 198, 717, 859]])
+    boxes = BoundingBox.create(cfg.photo_rois.xyxy_boxes)
     observed = observed.replace(
         boxes=boxes,
         landmarks=Landmarks.from_same_person_images(
@@ -149,21 +154,24 @@ def prediction_context(reference_image=None):
     observed, params = landmark_weights.OutOfFrameWeightsProcessor().process(observed, params)
     # Approximate orthographic with long lenses for PnP, then estimate the
     # separate calibrated cameras on the expression-free shape.
-    observed, params = intrinsics.IntrinsicsFromImageSizeProcessor(focal_scale=7.5).process(observed, params)
+    observed, params = intrinsics.IntrinsicsFromImageSizeProcessor(
+        focal_scale=cfg.photo_rois.focal_scale
+    ).process(observed, params)
     return model, observed, params
 
 
-def regress(reference_image=None):
+def regress(reference_image=None, *, subject=None):
     import cv2
     from gnm.prediction.fitter.processors.gmr import GMRProcessor
     from gnm.prediction.fitter.processors.pnp_initializer import GNMPnPInitializer
     from gnm.prediction.predictors.backends.tflite import TFLiteOptions
     from gnm.prediction.predictors.gmr import GMRModel
 
-    cv2.setRNGSeed(431)
+    cfg = SUBJECT_CONFIG if subject is None else subject
+    cv2.setRNGSeed(cfg.photo_rois.gmr_rng_seed)
     checkpoint("tflite/gmr_head/metadata.json")
     path = checkpoint("tflite/gmr_head/model.tflite")
-    model, observed, params = prediction_context(reference_image)
+    model, observed, params = prediction_context(reference_image, subject=cfg)
     gmr = GMRModel.from_custom_dir(
         path.parent, signature="inference_with_camera_to_image", backend_options=TFLiteOptions(num_threads=4)
     )
@@ -241,17 +249,19 @@ def masks_for_fit(h, xyz, cams, glr):
     return np.array(masks)
 
 
-def outline_samples(view, mask):
+def outline_samples(view, mask, *, subject=None):
     """Compare exposed facial contours, excluding hair, lashes and the cut bust.
 
     Tuple entries are (measurement axis, min/max, fixed image coordinates).
     The under-chin profile uses columns to avoid a nearly horizontal tangent.
     """
+    rois = (SUBJECT_CONFIG if subject is None else subject).photo_rois
     if view == 0:
-        rows = np.arange(392, 755, 2)
+        rows = np.arange(*rois.front_outline_rows)
         specs = [(0, -1, rows), (0, 1, rows)]
     else:
-        specs = [(0, 1, np.r_[220:404:2, 432:842:2]), (1, 1, np.arange(450, 618, 2))]
+        side_rows = np.concatenate([np.arange(*span) for span in rois.side_outline_row_spans])
+        specs = [(0, 1, side_rows), (1, 1, np.arange(*rois.side_chin_cols))]
     for axis, sign, fixed in specs:
         scan = mask if axis == 0 else mask.T
         hits = np.argmax(scan[fixed, ::-sign], axis=1)
@@ -604,49 +614,26 @@ class ProfileField:
 # Registration of the approved head, independent of the new optical fit.
 # X and Y in front pixels, magnification in px/m and the profile abscissa
 # of the rig datum. Changing the datum would also move the jaw and groom.
-_FRONT_BIND_XY = (380.62415183, 431.253240626)
-_FRONT_BIND_SCALE = 3789.4243342873
-_PROFILE_BIND_X = 497.6032114044
+_REG = SUBJECT_CONFIG.registration
+_EYE_CFG = SUBJECT_CONFIG.eye_calibration
+_FRONT_BIND_XY = _REG.front_bind_xy
+_FRONT_BIND_SCALE = _REG.front_bind_scale
+_PROFILE_BIND_X = _REG.profile_bind_x
 
 # Photo measurements in the right-hand panel of the side-by-side reference image.
-_PROFILE_PUPIL_X = 558.5
-_PROFILE_APEX_X = 567.5
+_PROFILE_PUPIL_X = _REG.profile_pupil_x
+_PROFILE_APEX_X = _REG.profile_apex_x
 # Manually registered wet edges in the locked, 768 px wide front camera.
 # Each row is (x, upper y, lower y), from the duct to the temporal corner.
 # The sparse GLR observations lie on the lash ridge, outside this opening.
-# fmt: off
-_APERTURES = (
-    (
-        (447, 455, 455), (454, 447, 455), (465, 438, 454.5), (478, 429, 456),
-        (492, 424, 458), (507, 422, 458.5), (521, 422.5, 458), (536, 426, 455),
-        (549, 432, 449), (556, 436, 444), (559.3, 438.8, 438.8),
-    ),
-    (
-        (313.5, 455.5, 455.5), (306, 448, 455.5), (295, 438, 454.9), (282, 429, 456),
-        (268, 424, 457.7), (254, 422, 458.4), (239, 423, 457.8), (225, 426, 455),
-        (212, 432, 449), (205, 435.5, 443.5), (201.7, 438.2, 438.2),
-    ),
-)
-
+_APERTURES = _EYE_CFG.apertures
 
 # Quad column stations, resolving the puncta and both narrow returns.
-_LID_STATIONS = np.array([
-    0, 2.6, 6.2, 11.5, 17.8, 23.7, 30, 37.5, 45.25, 54.70, 64.75, 74.56, 83.33,
-    91.33, 98.10, 102.39, 105.42, 107.66, 109.48, 111.30, 113,
-]) / 113
+_LID_STATIONS = np.array(_EYE_CFG.lid_stations_raw, dtype=float) / _EYE_CFG.lid_stations_divisor
 
 # Upper/lower travel (mm), lateral travel (mm), follicle roll (radians).
 # Blink targets a shared contact curve. Solve pitch before compound gaze.
-_LID_ACTIONS = (
-    ("eyeBlink", None, 0, (0.945, 0.30)),
-    ("eyeLookUp", (2.60, 0.75), 0, (0.11, 0)),
-    ("eyeLookDown", (-4.10, -2.95), 0, (0.39, 0)),
-    ("eyeWide", (3.10, -0.25), 0, (0.095, 0)),
-    ("eyeSquint", (-0.72, 2.20), 0, None),
-    ("eyeLookIn", (0.53, 0), -0.82, None),
-    ("eyeLookOut", (0, 0), 0.82, None),
-)
-# fmt: on
+_LID_ACTIONS = _EYE_CFG.lid_actions
 
 
 def _bind_depth(frame, profile):

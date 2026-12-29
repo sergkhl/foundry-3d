@@ -24,6 +24,17 @@ export * from './rigidSocketBatch.ts';
 export * from './avatarLod.ts';
 export * from './proportionSolver.ts';
 export * from './tutorFaceDriver.ts';
+export {
+  DEFAULT_REALISTIC_SPEECH_THRESHOLDS,
+  DEFAULT_STYLIZED_SPEECH_THRESHOLDS,
+  parsePortraitSpeechCalibration,
+  resolveSpeechCalibration,
+  type PortraitSpeechCalibrationConfig,
+  type ResolvedSpeechCalibration,
+  type SpeechCalibrationInput,
+  type SpeechLamGainsConfig,
+  type SpeechThresholdsConfig,
+} from './speechCalibration.ts';
 export * from './realisticSkinMaterialTsl.ts';
 export * from './realisticEyeMaterialTsl.ts';
 export * from './portrait/index.ts';

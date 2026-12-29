@@ -7,6 +7,7 @@ members = [
     "foundry-3d-workspace",
     "foundry-avatar-mocap-py",
     "foundry-avatar-motion-rig",
+    "foundry-avatar-portrait-gnm",
     "foundry-avatar-rig-kit",
     "foundry-compute-fabric",
 ]
@@ -173,6 +174,23 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "numpy", specifier = ">=2.0" }]
+
+[[package]]
+name = "foundry-avatar-portrait-gnm"
+version = "0.1.0"
+source = { editable = "python/avatar_portrait_gnm" }
+dependencies = [
+    { name = "foundry-avatar-rig-kit" },
+    { name = "numpy" },
+    { name = "pillow" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "foundry-avatar-rig-kit", editable = "python/avatar_rig_kit" },
+    { name = "numpy", specifier = ">=2.0" },
+    { name = "pillow", specifier = ">=11.0" },
+]
 
 [[package]]
 name = "foundry-avatar-rig-kit"

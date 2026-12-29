@@ -18,6 +18,10 @@
       "types": "./dist/portrait/index.d.ts",
       "default": "./dist/portrait/index.js"
     },
+    "./cloth": {
+      "types": "./dist/cloth/index.d.ts",
+      "default": "./dist/cloth/index.js"
+    },
     "./driver": {
       "types": "./dist/tutorFaceDriver.d.ts",
       "default": "./dist/tutorFaceDriver.js"

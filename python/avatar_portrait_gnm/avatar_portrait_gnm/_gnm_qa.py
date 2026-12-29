@@ -9,9 +9,27 @@ import subprocess
 import sys
 
 import numpy as np
-
 from avatar_rig_kit._face3d import ARKIT_NAMES as CHANNELS
-from avatar_rig_kit._gnm_detail import (
+from avatar_rig_kit._portrait import (
+    OrthographicCamera,
+    Part,
+    anchors,
+    bary,
+    blender_coords,
+    boundaries,
+    mix,
+    normals,
+    pixels,
+    require,
+    sample,
+    transported_normals,
+    unit,
+)
+from avatar_rig_kit._tooling import ktx_validate
+from avatar_rig_kit._wearable_geometry import TriangleIndex
+from avatar_rig_kit.hair_card_gen.atlas_baker import ATLAS_LANES
+
+from avatar_portrait_gnm._gnm_detail import (
     check_extras,
     coverage_metrics,
     crown_silhouette,
@@ -22,16 +40,16 @@ from avatar_rig_kit._gnm_detail import (
     strand_metrics,
     wrinkle_metrics,
 )
-from avatar_rig_kit._gnm_export import (
+from avatar_portrait_gnm._gnm_export import (
     KTX_LINEAR,
     KTX_SRGB,
     load_glb,
     resident_bytes,
     unpacked_parts,
 )
-from avatar_rig_kit._gnm_eyes import IRIS_MM, IRIS_UV_CENTER, IRIS_UV_RADIUS
-from avatar_rig_kit._gnm_hair import HAIR_PARTS
-from avatar_rig_kit._gnm_io import (
+from avatar_portrait_gnm._gnm_eyes import IRIS_MM, IRIS_UV_CENTER, IRIS_UV_RADIUS
+from avatar_portrait_gnm._gnm_hair import HAIR_PARTS
+from avatar_portrait_gnm._gnm_io import (
     CHECKPOINTS,
     CLIPS,
     DECODED,
@@ -60,8 +78,8 @@ from avatar_rig_kit._gnm_io import (
     style_path,
     turntable,
 )
-from avatar_rig_kit._gnm_lips import LIP_CONTROLS as _LIP_CONTROLS
-from avatar_rig_kit._gnm_lips import (
+from avatar_portrait_gnm._gnm_lips import LIP_CONTROLS as _LIP_CONTROLS
+from avatar_portrait_gnm._gnm_lips import (
     ORAL_CENTER,
     ORAL_LINING_RECT,
     WET_RADII,
@@ -71,28 +89,10 @@ from avatar_rig_kit._gnm_lips import (
     contact_segments,
     lip_support,
 )
-from avatar_rig_kit._gnm_plates import EXPRESSIONS, SPEECH_CLOSEUP, VISEMES, checked_render
-from avatar_rig_kit._gnm_rig import MOTION_BONES
-from avatar_rig_kit._gnm_runtime import SWEEPS, groom_studies, three_playback
-from avatar_rig_kit._portrait import (
-    OrthographicCamera,
-    Part,
-    anchors,
-    bary,
-    blender_coords,
-    boundaries,
-    mix,
-    normals,
-    pixels,
-    require,
-    sample,
-    transported_normals,
-    unit,
-)
-from avatar_rig_kit._tooling import ktx_validate
-from avatar_rig_kit._wearable_geometry import TriangleIndex
-from avatar_rig_kit.hair_card_gen.atlas_baker import ATLAS_LANES
-from avatar_rig_kit.portrait_face import (
+from avatar_portrait_gnm._gnm_plates import EXPRESSIONS, SPEECH_CLOSEUP, VISEMES, checked_render
+from avatar_portrait_gnm._gnm_rig import MOTION_BONES
+from avatar_portrait_gnm._gnm_runtime import SWEEPS, groom_studies, three_playback
+from avatar_portrait_gnm.portrait_face import (
     CONJUNCTIVA_COLOR,
     aperture_mask,
     concha_weight,
@@ -106,7 +106,7 @@ from avatar_rig_kit.portrait_face import (
     surface_clearance,
     triangle_distance_squared,
 )
-from avatar_rig_kit.portrait_skin import _vermilion_masks
+from avatar_portrait_gnm.portrait_skin import _vermilion_masks
 
 
 def roundtrip_check():
@@ -307,7 +307,6 @@ def piercing_depth_mm(surface, tri, strips):
 def face_checks():
     """Exercise the Blender face3d_qa probes on the actual decoded skin."""
     import bpy
-
     from avatar_rig_kit import face3d_qa as qa
 
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -854,9 +853,8 @@ def anatomy():
 
 def pose_palette(doc, clip):
     """Evaluate the exported glTF animation itself, including inverse binds."""
-    from scipy.spatial.transform import Rotation
-
     from avatar_rig_kit._gltf import hierarchy
+    from scipy.spatial.transform import Rotation
 
     nodes = doc.data["nodes"]
     skin = doc.data["skins"][0]
@@ -909,7 +907,6 @@ def move_mesh(part, frame, indices, palette):
 
 def study_check():
     import trimesh
-
     from avatar_rig_kit._gltf import Document
 
     doc, frame = Document.read(ROUNDTRIP), Frame()

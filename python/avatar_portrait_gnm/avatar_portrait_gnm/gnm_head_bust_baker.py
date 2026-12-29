@@ -6,7 +6,7 @@ Run from the repository root with the isolated Python, never the shared env.
     uv pip install --python .local/gnm-venv/bin/python \
       'google-gnm[predict] @ git+https://github.com/google/GNM.git@69a73d4e70c0daacdb2af9e71cc8e52260868781' \
       pillow scipy trimesh rtree opencv-python jsonschema huggingface_hub
-    .local/gnm-venv/bin/python python/avatar_rig_kit/avatar_rig_kit/gnm_head_bust_baker.py all
+    .local/gnm-venv/bin/python python/avatar_portrait_gnm/avatar_portrait_gnm/gnm_head_bust_baker.py all
 
 Cache the public files from CHECKPOINTS at models/v4_0 under that prefix
 first. Use the same relative file names on google/gnm-v4, google/glr-v4 and
@@ -34,13 +34,37 @@ import numpy as np
 
 # The CLI also runs as a file in Blender's isolated Python.
 if not __package__:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    _repo = Path(__file__).resolve().parents[3]
+    for _pkg in ("avatar_portrait_gnm", "avatar_rig_kit", "avatar_motion_rig"):
+        _pkg_dir = str(_repo / "python" / _pkg)
+        if _pkg_dir not in sys.path:
+            sys.path.insert(0, _pkg_dir)
 
-from avatar_rig_kit import portrait_face, portrait_skin
 from avatar_rig_kit._face3d import ARKIT_NAMES as CHANNELS
-from avatar_rig_kit._gnm_export import build_raw, encode, load_glb, manifest_for, unpacked_parts
-from avatar_rig_kit._gnm_fit import fit, outlines, predict_landmarks, project_identity, regress
-from avatar_rig_kit._gnm_hair import (
+from avatar_rig_kit._portrait import (
+    Camera,
+    OrthographicCamera,
+    anchors,
+    boundaries,
+    pixels,
+    polar,
+    require,
+    unit,
+)
+from avatar_rig_kit._tooling import run_blender_script
+from avatar_rig_kit.hair_card_gen import atlas_baker, curves_groom
+
+from avatar_portrait_gnm import portrait_face, portrait_skin
+from avatar_portrait_gnm._gnm_export import (
+    build_raw,
+    encode,
+    load_glb,
+    manifest_for,
+    portrait_appearance,
+    unpacked_parts,
+)
+from avatar_portrait_gnm._gnm_fit import fit, outlines, predict_landmarks, project_identity, regress
+from avatar_portrait_gnm._gnm_hair import (
     Sweep,
     fitted_guides,
     hair_palette,
@@ -49,7 +73,7 @@ from avatar_rig_kit._gnm_hair import (
     micro_guides,
     skull_field,
 )
-from avatar_rig_kit._gnm_io import (
+from avatar_portrait_gnm._gnm_io import (
     CHECKPOINTS,
     ENV,
     EYE_ANCHOR,
@@ -60,6 +84,7 @@ from avatar_rig_kit._gnm_io import (
     RAW_GLB,
     ROOT,
     ROUNDTRIP,
+    SUBJECT_CONFIG,
     WORK,
     Frame,
     Head,
@@ -79,7 +104,7 @@ from avatar_rig_kit._gnm_io import (
     write_parts,
     write_texture,
 )
-from avatar_rig_kit._gnm_plates import (
+from avatar_portrait_gnm._gnm_plates import (
     expression_sheet,
     expressions,
     likeness,
@@ -88,7 +113,7 @@ from avatar_rig_kit._gnm_plates import (
     viseme_sheet,
     visemes,
 )
-from avatar_rig_kit._gnm_qa import (
+from avatar_portrait_gnm._gnm_qa import (
     ORAL,
     anatomy,
     contact_scan,
@@ -105,20 +130,8 @@ from avatar_rig_kit._gnm_qa import (
     roundtrip_check,
     study_check,
 )
-from avatar_rig_kit._gnm_rig import motion
-from avatar_rig_kit._portrait import (
-    Camera,
-    OrthographicCamera,
-    anchors,
-    boundaries,
-    pixels,
-    polar,
-    require,
-    unit,
-)
-from avatar_rig_kit._tooling import run_blender_script
-from avatar_rig_kit.hair_card_gen import atlas_baker, curves_groom
-from avatar_rig_kit.portrait_face import (
+from avatar_portrait_gnm._gnm_rig import motion
+from avatar_portrait_gnm.portrait_face import (
     deform,
     feature_loops,
     gaze_rotation,
@@ -126,6 +139,7 @@ from avatar_rig_kit.portrait_face import (
     surface_clearance,
     triangle_distance_squared,
 )
+from avatar_portrait_gnm.subject_config import load_subject_config
 
 __all__ = [
     "CHANNELS",
@@ -136,6 +150,7 @@ __all__ = [
     "OUTPUT",
     "PACKED",
     "ROUNDTRIP",
+    "SUBJECT_CONFIG",
     "WORK",
     "Camera",
     "Frame",
@@ -159,6 +174,7 @@ __all__ = [
     "lid_combinations",
     "lip_faces",
     "load_glb",
+    "load_subject_config",
     "main",
     "manifest_for",
     "mouth_sightlines",
@@ -166,6 +182,7 @@ __all__ = [
     "outlines",
     "pixels",
     "polar",
+    "portrait_appearance",
     "proof",
     "record",
     "reference_path",
@@ -206,7 +223,9 @@ def environment():
         TF_CPP_MIN_LOG_LEVEL="2",
     )
     sys.dont_write_bytecode = True
-    sys.path[:0] = [str(ROOT / "python" / p) for p in ("avatar_rig_kit", "avatar_motion_rig")]
+    sys.path[:0] = [
+        str(ROOT / "python" / p) for p in ("avatar_portrait_gnm", "avatar_rig_kit", "avatar_motion_rig")
+    ]
     sys.addaudithook(offline)
 
 
@@ -383,6 +402,15 @@ function restoreExtras(glb) {
   target.microStrands = {...src.microStrands};
   for (const key of ['attachmentsBufferView', 'pointsBufferView']) {
     target.microStrands[key] = restoreView(src.microStrands[key]);
+  }
+  if (raw.json.extras?.portraitAppearance) {
+    json.extras = {...(json.extras ?? {}), portraitAppearance: raw.json.extras.portraitAppearance};
+  }
+  if (raw.json.scenes[0]?.extras?.portraitAppearance) {
+    json.scenes[0].extras = {
+      ...(json.scenes[0].extras ?? {}),
+      portraitAppearance: raw.json.scenes[0].extras.portraitAppearance,
+    };
   }
   // glTF permits omitted identity rotations. The rig audit needs them explicit.
   for (const skin of json.skins) for (const id of skin.joints) {
@@ -581,28 +609,30 @@ BLENDER_TASKS = (strand_atlas, groom, motion, face_checks, portraits, expression
 
 def baker_sources():
     """Source files covered by the offline privacy checks and cached QA proofs."""
-    root = Path(__file__).resolve().parent
+    portrait_root = Path(__file__).resolve().parent
+    rig_root = ROOT / "python" / "avatar_rig_kit" / "avatar_rig_kit"
     return sorted(
         [
             Path(__file__).resolve(),
-            root / "_portrait.py",
-            root / "_tooling.py",
-            root / "asset_library.py",
-            root / "normalize_humanoid_rig.py",
-            root / "portrait_face.py",
-            root / "portrait_skin.py",
-            *root.glob("_gnm_*.py"),
-            *root.glob("hair_card_gen/*.py"),
+            portrait_root / "portrait_face.py",
+            portrait_root / "portrait_skin.py",
+            portrait_root / "subject_config.py",
+            *portrait_root.glob("_gnm_*.py"),
+            rig_root / "_portrait.py",
+            rig_root / "_tooling.py",
+            rig_root / "asset_library.py",
+            rig_root / "normalize_humanoid_rig.py",
+            rig_root / "study_motion.py",
+            *rig_root.glob("hair_card_gen/*.py"),
         ]
     )
 
 
 def baker_digest():
     """Invalidate cached QA when a stage changes, including the reusable builders."""
-    root = Path(__file__).resolve().parent
     digest = hashlib.sha256()
     for path in baker_sources():
-        digest.update(f"{path.relative_to(root)} {sha(path)}\n".encode("ascii"))
+        digest.update(f"{path.relative_to(ROOT)} {sha(path)}\n".encode("ascii"))
     return digest.hexdigest()
 
 
@@ -639,6 +669,11 @@ def main(argv=None):
         type=Path,
         help="Path to a local hairstyle reference image (or set GNM_STYLE_IMAGE).",
     )
+    parser.add_argument(
+        "--subject-config",
+        type=Path,
+        help="Path to a declarative subject.toml manifest (or set GNM_SUBJECT_CONFIG).",
+    )
     inside = "bpy" in sys.modules
     if argv is None and inside:
         argv = sys.argv[sys.argv.index("--") + 1 :]
@@ -647,6 +682,9 @@ def main(argv=None):
         os.environ["GNM_REFERENCE_IMAGE"] = str(args.reference_image.expanduser().resolve())
     if args.style_image is not None:
         os.environ["GNM_STYLE_IMAGE"] = str(args.style_image.expanduser().resolve())
+    if args.subject_config is not None:
+        os.environ["GNM_SUBJECT_CONFIG"] = str(args.subject_config.expanduser().resolve())
+        load_subject_config(args.subject_config)
     environment()
     initial_ref_sha = check_reference()
     if not inside and Path(sys.prefix).resolve() != ENV.resolve():

@@ -11,15 +11,17 @@ import {
 import { lights, materialEnvRotation } from 'three/tsl';
 import {
   ARKIT_COUNT, ARKIT_INDEX, ARKIT_NAMES, AvatarHairMaterial, AvatarMaterial,
-  DEFAULT_MAX_ORBIT_PITCH_RAD, DEFAULT_MAX_ORBIT_YAW_RAD, DEFAULT_PORTRAIT_HEADROOM_RATIO,
-  DEFAULT_PORTRAIT_STUDIO_FOV_DEG, PortraitBustBinding, PortraitBustController, PortraitGpuTimings,
+  DEFAULT_MAX_ORBIT_PITCH_RAD, DEFAULT_MAX_ORBIT_YAW_RAD, DEFAULT_MICRO_STRAND_COLORS,
+  DEFAULT_PORTRAIT_APPEARANCE, DEFAULT_PORTRAIT_EYE_PALETTE, DEFAULT_PORTRAIT_HEADROOM_RATIO,
+  DEFAULT_PORTRAIT_STUDIO_FOV_DEG, DEFAULT_REALISTIC_SPEECH_THRESHOLDS, DEFAULT_STYLIZED_SPEECH_THRESHOLDS,
+  PortraitBustBinding, PortraitBustController, PortraitGpuTimings,
   PortraitOrbit, PortraitStudioRig, PortraitStudyMotion, RealisticEyeMaterial, RealisticSkinMaterial,
   VrmCoreSolver, WARM_STUDIO_LIGHTING_PRESET, agxMediumHighContrastToneMapping, bindPortraitBust,
   calibrateSpeechFrame, computeStudioCameraFrame, configurePortraitRenderer,
   createEmptyAudioFaceFrame, createVisemeFrame,
   createPortraitHairMaterial, createPortraitStudioBackdrop, createPortraitUltraPass,
-  loadPortraitEmbeddedAssets, portraitFrame, readPortraitBindingHints,
-  resolvePortraitQualitySettings,
+  extractPortraitAppearance, loadPortraitEmbeddedAssets, parsePortraitSpeechCalibration,
+  portraitFrame, readPortraitBindingHints, resolvePortraitQualitySettings, resolveSpeechCalibration,
   type GpuTimerLike, type GpuTimerSample, type PortraitBindingHints, type PortraitFraming, type PortraitGltfSource,
 } from '../index.ts';
 import * as portraitEntry from '../portrait/index.ts';
@@ -278,6 +280,16 @@ describe('subpath and barrel exports', () => {
     expect(portraitEntry.createPortraitUltraPass).toBe(createPortraitUltraPass);
     expect(portraitEntry.resolvePortraitQualitySettings).toBe(resolvePortraitQualitySettings);
     expect(portraitEntry.DEFAULT_PORTRAIT_HEADROOM_RATIO).toBe(DEFAULT_PORTRAIT_HEADROOM_RATIO);
+    expect(portraitEntry.DEFAULT_MICRO_STRAND_COLORS).toBe(DEFAULT_MICRO_STRAND_COLORS);
+    expect(portraitEntry.DEFAULT_PORTRAIT_APPEARANCE).toBe(DEFAULT_PORTRAIT_APPEARANCE);
+    expect(portraitEntry.DEFAULT_PORTRAIT_EYE_PALETTE).toBe(DEFAULT_PORTRAIT_EYE_PALETTE);
+    expect(portraitEntry.extractPortraitAppearance).toBe(extractPortraitAppearance);
+    expect(portraitEntry.parsePortraitSpeechCalibration).toBe(parsePortraitSpeechCalibration);
+    expect(portraitEntry.resolveSpeechCalibration).toBe(resolveSpeechCalibration);
+    expect(speechEntry.DEFAULT_REALISTIC_SPEECH_THRESHOLDS).toBe(DEFAULT_REALISTIC_SPEECH_THRESHOLDS);
+    expect(speechEntry.DEFAULT_STYLIZED_SPEECH_THRESHOLDS).toBe(DEFAULT_STYLIZED_SPEECH_THRESHOLDS);
+    expect(speechEntry.parsePortraitSpeechCalibration).toBe(parsePortraitSpeechCalibration);
+    expect(speechEntry.resolveSpeechCalibration).toBe(resolveSpeechCalibration);
     expect(portraitEntry.bindPortraitBust).toBe(bindPortraitBust);
     expect(portraitEntry.loadPortraitEmbeddedAssets).toBe(loadPortraitEmbeddedAssets);
     expect(portraitEntry.portraitFrame).toBe(portraitFrame);

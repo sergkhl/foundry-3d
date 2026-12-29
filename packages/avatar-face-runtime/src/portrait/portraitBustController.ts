@@ -17,10 +17,18 @@ import {
 } from 'three/webgpu';
 import { createRimDepthTransmissionPass, type RimDepthTransmissionPass } from '@foundry-3d/webgpu-kit';
 import { ARKIT_INDEX, ARKIT_NAMES, SPEECH_MOUTH_CHANNELS } from '../arkitNames.ts';
-import type { AudioFaceFrame } from '../audioFaceDsp.ts';
-import type { SpeechCalibrationProfile } from '../speechCalibration.ts';
+import { copyAudioFaceFrame, createEmptyAudioFaceFrame, type AudioFaceFrame } from '../audioFaceDsp.ts';
+import {
+  SPEECH_CALIBRATION_PROFILES, calibrateSpeechFrame, constrainMouth, isRawLam,
+  parsePortraitSpeechCalibration, resolveSpeechCalibration,
+  type PortraitSpeechCalibrationConfig, type ResolvedSpeechCalibration, type SpeechCalibrationProfile,
+} from '../speechCalibration.ts';
 import { TutorFaceDriver, type TutorFacePoseOutput } from '../tutorFaceDriver.ts';
-import type { PortraitBustBinding, PortraitGltfSource, PortraitSkinnedMesh } from './portraitBustBinder.ts';
+import type { MicroStrandColorPalette } from './microStrandRibbons.ts';
+import {
+  extractPortraitAppearance,
+  type PortraitAppearanceConfig, type PortraitBustBinding, type PortraitGltfSource, type PortraitSkinnedMesh,
+} from './portraitBustBinder.ts';
 import type { PortraitQualitySettings } from './portraitPostPass.ts';
 import type { PortraitFraming, PortraitStudioRig, PortraitStyle } from './portraitStudioRig.ts';
 import { bindRimPositions } from './studioDepth.ts';
@@ -208,12 +216,17 @@ export interface PortraitBustManifestLike {
   readonly style: PortraitStyle;
   readonly framing: PortraitFraming;
   readonly geometry?: { readonly hasHairCards?: boolean };
+  readonly appearance?: PortraitAppearanceConfig;
+  readonly portraitAppearance?: PortraitAppearanceConfig;
+  readonly speechCalibration?: PortraitSpeechCalibrationConfig;
 }
 
 export interface PortraitBustControllerOptions {
   seed?: number;
   suppressWorldBeats?: boolean;
   speechProfile?: SpeechCalibrationProfile;
+  speechCalibration?: PortraitSpeechCalibrationConfig;
+  appearance?: Partial<PortraitAppearanceConfig>;
   activityClips?: Readonly<Record<string, string>>;
   gestureClips?: Readonly<Record<string, string>>;
 }
@@ -256,6 +269,12 @@ export class PortraitBustController<TManifest extends PortraitBustManifestLike =
     rightEyeYawRad: 0,
     pupilScale: 1,
   };
+  private readonly defaultDriverSpeechProfile: SpeechCalibrationProfile;
+  private readonly baselineSpeechCalibration?: PortraitSpeechCalibrationConfig;
+  private activeSpeechCalibrationOverride?: PortraitSpeechCalibrationConfig;
+  private _resolvedSpeechCalibration: ResolvedSpeechCalibration;
+  private _hasCustomSpeechCalibration = false;
+  private readonly customSpeechScratch = createEmptyAudioFaceFrame();
   private rimReady = false;
   private releaseRimPositions?: () => void;
   private depthRig?: PortraitStudioRig;
@@ -268,7 +287,7 @@ export class PortraitBustController<TManifest extends PortraitBustManifestLike =
   };
 
   constructor(
-    gltf: Pick<PortraitGltfSource, 'scene' | 'animations'>,
+    gltf: Pick<PortraitGltfSource, 'scene' | 'animations'> & Partial<Pick<PortraitGltfSource, 'parser'>>,
     manifest: TManifest,
     binding: PortraitBustBinding,
     options: PortraitBustControllerOptions = {},
@@ -277,15 +296,45 @@ export class PortraitBustController<TManifest extends PortraitBustManifestLike =
     this.binding = binding;
     this.root = binding.root;
     this.real = manifest.style === 'realistic';
-    this.speechProfile = options.speechProfile ?? (this.real ? 'realistic-female/lam-int8' : undefined);
+    binding.mergeBaselineAppearance(manifest as Partial<PortraitAppearanceConfig>);
+    if (manifest.appearance) binding.mergeBaselineAppearance(manifest.appearance);
+    if (manifest.portraitAppearance) binding.mergeBaselineAppearance(manifest.portraitAppearance);
+    if (manifest.speechCalibration) binding.mergeBaselineAppearance({ speechCalibration: manifest.speechCalibration });
+    if (options.speechCalibration) binding.mergeBaselineAppearance({ speechCalibration: options.speechCalibration });
+    const extractedAll = extractPortraitAppearance({
+      manifest,
+      gltfJson: gltf.parser?.json,
+      root: binding.root,
+    });
+    const baselineSpeech = options.speechCalibration ?? extractedAll.speechCalibration;
+    this.baselineSpeechCalibration = baselineSpeech;
+    if (!options.appearance && binding.appearance.speechCalibration && binding.appearance.speechCalibration !== baselineSpeech) {
+      this.activeSpeechCalibrationOverride = binding.appearance.speechCalibration;
+    }
+
     const { head, neck } = binding.solver.humanoidBones;
     if (!head || !neck) throw new Error('Missing tutor head/neck humanoid bones.');
     const cat = Boolean(manifest.framing.supportsCatExtras);
+    const initialSpeech = parsePortraitSpeechCalibration(options.appearance?.speechCalibration)
+      ?? this.activeSpeechCalibrationOverride
+      ?? baselineSpeech;
+    this.speechProfile = options.speechProfile
+      ?? initialSpeech?.profile
+      ?? (this.real ? 'realistic-female/lam-int8' : undefined);
+    this.defaultDriverSpeechProfile = this.speechProfile
+      ?? (initialSpeech?.archetype === 'realistic'
+        ? 'realistic-female/lam-int8'
+        : cat ? 'stylized-neko/lam-int8' : 'stylized-explorer/lam-int8');
+    this._resolvedSpeechCalibration = resolveSpeechCalibration(
+      initialSpeech ?? this.defaultDriverSpeechProfile,
+      this.defaultDriverSpeechProfile,
+    );
+    this.refreshSpeechCalibration();
     this.driver = new TutorFaceDriver({
       supportsCatExtras: cat,
       suppressWorldBeats: options.suppressWorldBeats ?? true,
       seed: options.seed ?? (cat ? 217 : 31),
-      speechProfile: this.speechProfile ?? (cat ? 'stylized-neko/lam-int8' : 'stylized-explorer/lam-int8'),
+      speechProfile: this.defaultDriverSpeechProfile,
     });
     this.calibrated = this.driver.calibrated;
     this.driver.captureRestPose(binding.targets);
@@ -296,6 +345,80 @@ export class PortraitBustController<TManifest extends PortraitBustManifestLike =
       activityClips: options.activityClips,
       gestureClips: options.gestureClips,
     });
+    if (options.appearance) {
+      this.applyAppearanceOverrides(options.appearance);
+    }
+  }
+
+  /** Effective resolved portrait appearance (including active speech calibration). */
+  get appearance(): Readonly<PortraitAppearanceConfig> {
+    const activeSpeech = this.mergedSpeechCalibration();
+    return {
+      ...this.binding.appearance,
+      ...(activeSpeech !== undefined ? { speechCalibration: activeSpeech } : {}),
+    };
+  }
+
+  /** Fully resolved runtime speech calibration currently driving this bust. */
+  get resolvedSpeechCalibration(): Readonly<ResolvedSpeechCalibration> {
+    return this._resolvedSpeechCalibration;
+  }
+
+  /** Update GPU micro-strand fiber colors (and lash/brow backing cards) live, or pass null to reset. */
+  setMicroStrandColors(palette: Partial<MicroStrandColorPalette> | null): void {
+    this.binding.setMicroStrandColors(palette);
+  }
+
+  /**
+   * Apply declarative runtime appearance overrides (micro-strand colors, hair tint/calibration,
+   * eye palette, speech calibration, lip wetness) cleanly, or pass `null` to reset to bust baseline.
+   */
+  applyAppearanceOverrides(overrides: Partial<PortraitAppearanceConfig> | null): void {
+    this.binding.applyAppearanceOverrides(overrides);
+    this.activeSpeechCalibrationOverride = overrides === null
+      ? undefined
+      : parsePortraitSpeechCalibration(overrides.speechCalibration);
+    this.refreshSpeechCalibration();
+  }
+
+  private mergedSpeechCalibration(): PortraitSpeechCalibrationConfig | undefined {
+    const base = this.baselineSpeechCalibration;
+    const next = this.activeSpeechCalibrationOverride;
+    if (!base) return next;
+    if (!next) return base;
+    return {
+      ...(base.profile !== undefined ? { profile: base.profile } : {}),
+      ...(next.profile !== undefined ? { profile: next.profile } : {}),
+      ...(base.archetype !== undefined ? { archetype: base.archetype } : {}),
+      ...(next.archetype !== undefined ? { archetype: next.archetype } : {}),
+      ...(next.gains === null
+        ? { gains: null }
+        : next.gains !== undefined
+          ? { gains: { ...(base.gains ?? {}), ...next.gains } }
+          : base.gains !== undefined
+            ? { gains: base.gains }
+            : {}),
+      ...(base.aperture || next.aperture ? { aperture: { ...base.aperture, ...next.aperture } } : {}),
+      ...(base.thresholds || next.thresholds ? { thresholds: { ...base.thresholds, ...next.thresholds } } : {}),
+    };
+  }
+
+  private refreshSpeechCalibration(): void {
+    const active = this.mergedSpeechCalibration();
+    this._resolvedSpeechCalibration = resolveSpeechCalibration(
+      active ?? this.defaultDriverSpeechProfile,
+      this.defaultDriverSpeechProfile,
+    );
+    const defaultArch = SPEECH_CALIBRATION_PROFILES[this.defaultDriverSpeechProfile].archetype;
+    this._hasCustomSpeechCalibration = Boolean(
+      active && (
+        active.gains !== undefined
+        || active.aperture !== undefined
+        || active.thresholds !== undefined
+        || (active.profile !== undefined && active.profile !== this.defaultDriverSpeechProfile)
+        || (active.archetype !== undefined && active.archetype !== defaultArch)
+      ),
+    );
   }
 
   update(input: PortraitBustUpdateInput): TutorFacePoseOutput {
@@ -313,10 +436,20 @@ export class PortraitBustController<TManifest extends PortraitBustManifestLike =
     const cat = this.driver.supportsCatExtras;
     const compact = rig.camera.aspect > 1;
     const glance = !reducedMotion && activity === 'listen' ? 1 : 0;
+    let effectiveSpeech = speech;
+    if (effectiveSpeech && this._hasCustomSpeechCalibration) {
+      if (isRawLam(effectiveSpeech)) {
+        effectiveSpeech = calibrateSpeechFrame(this.customSpeechScratch, effectiveSpeech, this._resolvedSpeechCalibration);
+      } else {
+        copyAudioFaceFrame(this.customSpeechScratch, effectiveSpeech);
+        constrainMouth(this.customSpeechScratch.weights, true, this._resolvedSpeechCalibration);
+        effectiveSpeech = this.customSpeechScratch;
+      }
+    }
     const pose = this.pose = this.driver.update({
       dt,
       timeSec: time,
-      speech,
+      speech: effectiveSpeech,
       activity,
       stress,
       reducedMotion,

@@ -105,8 +105,10 @@ def _validate_catalog(catalog: dict) -> None:
             {"id", "category", "version", "license", "description", "files"},
             {"source", "r2Prefix", "metadata"},
         )
-        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", key) or entry["id"] != key:
-            raise CatalogValidationError(f"{where}.id must be a valid asset ID matching its key")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", key) or entry["id"] != key or key.endswith("-v1"):
+            raise CatalogValidationError(
+                f"{where}.id must be a valid asset ID matching its key without a legacy -v1 suffix"
+            )
         if entry["category"] not in ("base", "wearable", "tutor"):
             raise CatalogValidationError(f"{where}.category must be base, wearable or tutor")
         if not isinstance(entry["version"], str) or not _VERSION.fullmatch(entry["version"]):

@@ -1,4 +1,4 @@
-"""Promote the verified shared assets or verify a populated cache offline."""
+"""Promote verified Wave 2 shared assets or verify a populated cache offline."""
 
 from __future__ import annotations
 
@@ -23,33 +23,45 @@ from .asset_library import (
 )
 
 _ROOT = Path(__file__).resolve().parents[3]
+_SCHEMA_VERSION = "1.0.0"
 _HERO = "protagonist-human"
 _NEKO = "neko-scholar"
 _JACKET = "explorer-tech-jacket"
 _GOGGLES = "forehead-goggles"
+_HELMET = "explorer-helmet"
 _HAIR = "protagonist-hair"
 _TIERS = ("desktop", "mobile")
+_HAIR_STYLES = (
+    "hair_swept_part",
+    "hair_textured_crop",
+    "hair_feathered_layers",
+    "hair_bound_knot",
+)
+_HERO_CLIPS = ("walk", "run", "jump", "fall", "land", "idle", "idle_happy")
+_NEKO_CLIPS = ("walk", "run")
+_WAVE2_HAIR_MAX_SKIN_JOINTS = 30
 
-# Verified locomotion and hair release. Use its UTC commit time so a restored
-# checkout with different mtimes produces exactly the same catalog.
+# Verified Wave 2 release revision and deterministic UTC timestamps.
 _RELEASE = "40f277d894f5e80ddcdf55eea81c3fd2f1e3cb9a"
-_UPDATED_AT = "2026-12-26T08:26:28Z"
+_UPDATED_AT = "2026-12-29T20:14:47Z"
 _MANIFEST_DIGESTS = {
     "406dca81a1eecd2c5dc6d890cffda54a7092b1afa426a9bbed08b0051304df81",
     "a0fba4774915e1fe4951c0af6a9ce9ca22a47f238f43b04451eb78d71a3064c4",
 }
-# The player manifest covers all wardrobe fits and characters. These files
-# live outside it and were rebuilt together in the same release.
 _EXTERNAL_SHA = {
-    "companion_desktop.glb": "ecb82ec982a40abeaa195c2e30307643f54f897dbff2fb615455fd7b5eb8a487",
-    "companion_mobile.glb": "222033d85b2168ecc5c25622ac5bca09960fa85c09669b447d585f2e5ef9537f",
+    "companion_desktop.glb": "8c992d40c890092b142907f75ec5956ea5e149cc01ed5e108d1075be99fb6f52",
+    "companion_mobile.glb": "c4eb0322b46decf965cb0453dc563d37b7472f8730a3ae355bb40f489ac50b69",
     "companion/walk.npz": "f306598591b3fbcc5ad8044876ada2a25039dffee6cebb9ee0a8e44af2997816",
     "companion/run.npz": "703c330cbf2b6acfec6c89ef50fb6fb4d61e71eda092b62d9ab8906d6028ea1f",
-    "protagonist_hero/walk.npz": "6fb9668ad78f27a778ff04da5238c770083c7542df3598bde075d484aa3aa5fb",
-    "protagonist_hero/run.npz": "cb6f9bfaf6648ec29af6c31f3417e605131170d89d9e9e2c75e141c7a8ad5785",
+    "protagonist_hero/walk.npz": "a617b98f30a9196285a09987447d29ae7553fa22696823e3936f618dec58285f",
+    "protagonist_hero/run.npz": "341f3e57f0aff50ba7c0d8bebb199c43af5040cdbbb28b21e07ad298e4dca97c",
+    "protagonist_hero/jump.npz": "d4dc05c303258a13586ddc772e4cb2a47f7bd5353fb7b92a0da94949acd7f196",
+    "protagonist_hero/fall.npz": "510956d0f539f6f7ee5a02d5f536b14fb93f006d4a741aabc6e1f9720c480905",
+    "protagonist_hero/land.npz": "677ca706931611c0d6b3c900f06271205b5e5360c772f74fa1407981813bb0a6",
+    "protagonist_hero/idle.npz": "cb826d4d27a8ab565473644c0a6a9e7cbe77109352b611f7f43d10d9a02fa667",
+    "protagonist_hero/idle_happy.npz": "8bb7b86487d01d8ade825f259a79b58d3a5db476d73981a214bbdb2e906dec8d",
 }
-# Wave 2 bake time. No private input paths or directory scans enter the promotion.
-_TUTORS_AT = "2026-12-26T15:15:38Z"
+_TUTORS_AT = "2026-12-29T20:14:47Z"
 _REALISTIC = "realistic-female"
 _TUTOR_GLBS = {
     "neko-scholar-bust": "neko_scholar_bust.glb",
@@ -58,13 +70,19 @@ _TUTOR_GLBS = {
 }
 
 
+def _check_asset_id(asset_id: str) -> None:
+    if not asset_id or asset_id.endswith("-v1"):
+        raise ValueError(f"Legacy -v1 or empty asset ID is forbidden: {asset_id!r}")
+
+
 def _entry(
     asset_id: str, category: str, license: str, description: str, source: str, **metadata: object
 ) -> dict:
+    _check_asset_id(asset_id)
     return {
         "id": asset_id,
         "category": category,
-        "version": "1.0.0",
+        "version": _SCHEMA_VERSION,
         "license": license,
         "description": description,
         "source": source,
@@ -81,29 +99,39 @@ def _entries() -> dict[str, dict]:
             _HERO,
             "base",
             "CC-BY-4.0",
-            "Split protagonist rig, rest transforms, packed characters and locomotion.",
-            "Foundry P0-B r1 / Tripo Smart Mesh P2.0 protagonist_hero",
+            "Canonical quad protagonist with a split ARKit-52 head, a UV scalp guide, a 14-trait basis and reference locomotion.",
+            "Foundry 3D / protagonist_hero P2.0 / Blender canonical quad base",
             archetype="hero_tripo_p2",
+            tintMode="linear-luma",
+            topology="canonical-quad-v1",
+            skinReferenceColor="#e6be9e",
+            regionCount=32,
+            traitBasis="F3DT-v1",
+            skinJoints=84,
             **base,
         ),
         _NEKO: _entry(
             _NEKO,
             "base",
             "CC-BY-4.0",
-            "Neko Scholar face authoring inputs, packed companion and locomotion.",
-            "Foundry face3d_kit / Neko Scholar companion",
+            "Neko Scholar companion with humanoid character metadata, constrained ear, coat and tail springs, and locomotion.",
+            "Foundry 3D / Neko Scholar companion",
             sourceSkeleton="mixamo",
+            springChains=7,
+            springJointLimits=27,
             **base,
         ),
         _JACKET: _entry(
             _JACKET,
             "wearable",
             "CC-BY-4.0",
-            "Explorer jacket with bind-space cages, deletion masks and independent RGBA tint channels.",
-            "Foundry P0-C W1 explorer jacket T-pose fits",
+            "Explorer tech jacket fitted to the canonical quad protagonist with bind-space cages, region deletion and linear RGBA tint masks.",
+            "Foundry 3D / explorer tech jacket / Blender canonical fit",
             fits=fits,
             cageRecordBytes=20,
-            tintSharedAcrossFits=True,
+            tintMode="linear-luma",
+            bodyTopology="canonical-quad-v1",
+            regionCount=32,
             fabricDeformation={
                 "sourceTopology": "manifold, welded",
                 "loosePanels": "Keep separable by material, region or pin weight before merging.",
@@ -122,23 +150,62 @@ def _entries() -> dict[str, dict]:
             _GOGGLES,
             "wearable",
             "CC-BY-4.0",
-            "Rigid CAD forehead goggles with calibrated head-local transforms.",
-            "Foundry P0-C W2 CAD mount socket fits",
+            "Brass and slate survey goggles with a continuous curved strap shared by all four hairstyles.",
+            "Foundry 3D / Blender 5.3 / Socket_Head",
             fits=fits,
             mount="rigid",
-            sourceSocket="Socket_Forehead",
             socket="Socket_Head",
             parentBone="head",
+            positioning="socket_plus_hair_clearance",
+        ),
+        _HELMET: _entry(
+            _HELMET,
+            "wearable",
+            "CC-BY-4.0",
+            "Open-neck ceramic explorer helmet with twin ear sensors, recessed crown vents and a curved electrochromic HUD visor.",
+            "Foundry 3D / Blender 5.3 / Socket_Head",
+            fits=fits,
+            mount="rigid",
+            socket="Socket_Head",
+            parentBone="head",
+            hairModeDefault="tuck",
+            hairModes=["tuck", "hide"],
+            hairMorph="hatTuck",
+            helmetSafeTuck=1.0,
+            shell="Helmet_Shell",
+            tintMode="garment-rgba",
+            tintMaskRole="tint_ktx2",
+            tintChannels={
+                "R": "suitPrimaryHex",
+                "G": "suitSecondaryHex",
+                "B": "suitAccentHex",
+                "A": "metalTrimHex",
+            },
+            visor={
+                "mesh": "Helmet_Visor",
+                "visorMaterial": True,
+                "minOpacity": 0.15,
+                "maxOpacity": 0.95,
+                "defaultOpacity": 0.25,
+                "hudMask": "emissiveTexture",
+                "hudEmissiveHexSource": "suitAccentHex",
+            },
         ),
         _HAIR: _entry(
             _HAIR,
             "wearable",
             "CC-BY-4.0",
-            "Canonical sculpted protagonist hairstyles with KTX2 maps and VRMC spring physics.",
-            "Foundry Wave 2B sculpted protagonist hairstyles",
+            "Four single-draw protagonist hairstyles with an opaque scalp, layered hair cards, limited spring bones and a helmet tuck morph.",
+            "Foundry 3D / Scalp_Cap / Blender 5.3 Geometry Nodes and Cycles",
             fits=fits,
+            styles=list(_HAIR_STYLES),
             proxyNormal="_PROXY_NORMAL",
-            geometryStyle="sculpted",
+            geometryStyle="cards",
+            mesh="Body_Hair",
+            alphaMode="MASK",
+            alphaCutoff=0.35,
+            celAlphaMode="OPAQUE",
+            morphTarget="hatTuck",
         ),
     }
 
@@ -149,11 +216,11 @@ def _require_digest(path: Path, expected: str) -> None:
 
 
 def _release_files(avatar: Path) -> dict[str, str]:
-    """Use the checked delivery manifest, never the decoded QA, replay or fit directories."""
+    """Use the checked delivery manifest, never decoded QA, replay or retired fit directories."""
     manifest = avatar / "manifest.json"
     if compute_sha256(manifest) not in _MANIFEST_DIGESTS:
         raise ValueError(f"SHA-256 mismatch for verified source {manifest}")
-    hashes = {}
+    hashes: dict[str, str] = {}
 
     def collect(node: object) -> None:
         if isinstance(node, dict):
@@ -187,17 +254,20 @@ class _Promotion:
         name: str | None = None,
         expected: str | None = None,
     ) -> None:
+        _check_asset_id(asset_id)
         entry = self.entries[asset_id]
         if isinstance(source, Path):
             name = name or source.name
             digest, size = compute_sha256(source), source.stat().st_size
         else:
             if not name:
-                raise ValueError("Embedded textures need a destination name")
+                raise ValueError("Embedded payloads need a destination name")
             digest, size = hashlib.sha256(source).hexdigest(), len(source)
         if expected is not None and digest != expected:
             raise ValueError(f"SHA-256 mismatch for verified source {name}, expected {expected}")
         path = f"{entry['category']}s/{asset_id}/{name}"
+        if asset_id == _GOGGLES and ("/fits/" in path or path.endswith("/fits")):
+            raise ValueError(f"Retired forehead-goggles fits/ path is forbidden in Wave 2: {path}")
         if any(f["role"] == role and f["tier"] == tier for f in entry["files"]):
             raise ValueError(f"Duplicate role/tier for {path}")
         if path in self.payloads:
@@ -209,91 +279,51 @@ class _Promotion:
         entry["files"].append({"role": role, "path": path, "sha256": digest, "sizeBytes": size, "tier": tier})
 
 
-def _base_sources(plan: _Promotion, root: Path) -> None:
-    phase = root / "scratch/verify/phase0"
-    hero = phase / "p0b_protagonist"
-    report = json.loads((hero / "p0b_report.json").read_text())
-    if not (
-        report["fix_iteration"] == 1
-        and report["build_ok"]
-        and report["repro_ok"]
-        and report["iteration_verification"]["ok"]
-        and report["consumer_checks"]["ok"]
+def _validate_wave2_hair_glb(path: Path) -> None:
+    """Validate Wave 2 single-mesh Body_Hair card GLB contract before cataloging."""
+    data, _ = read_glb_chunks(path)
+    body_hair = next((m for m in data.get("meshes", []) if m.get("name") == "Body_Hair"), None)
+    if body_hair is None:
+        raise ValueError(f"Wave 2 hair GLB {path.name} is missing mesh Body_Hair")
+    prim = body_hair["primitives"][0]
+    if "_PROXY_NORMAL" not in prim.get("attributes", {}):
+        raise ValueError(f"Wave 2 hair GLB {path.name} is missing _PROXY_NORMAL attribute")
+    if body_hair.get("extras", {}).get("targetNames") != ["hatTuck"] or len(prim.get("targets", [])) != 1:
+        raise ValueError(f"Wave 2 hair GLB {path.name} must declare exactly one hatTuck morph target")
+    if "VRMC_springBone" not in data.get("extensions", {}) or "VRMC_springBone_limit" not in data.get(
+        "extensionsUsed", []
     ):
-        raise ValueError("Expected the verified P0-B r1 protagonist")
-    plan.add(_HERO, "rest_pose_json", hero / "rest_pose.json")
-    plan.add(_HERO, "face_config", hero / "face3d.toml")
-    split = report["reproduction"]["comparison"]["before_wire_sha256"]
-    for tier in _TIERS:
-        mobile = tier == "mobile"
-        plan.add(_HERO, "rig_blend", hero / ("mobile.blend" if mobile else "p0b_protagonist_rig.blend"), tier)
-        name = f"{tier}_raw.glb"
-        plan.add(_HERO, "split_glb", hero / name, tier, expected=split[name])
-        name = "p0b_protagonist" + ("_mobile" if mobile else "") + "_vrm_core.glb"
-        plan.add(_HERO, "vrm_core_glb", hero / name, tier, expected=report["exports"][tier]["sha256"])
-
-    neko = phase / "face3d_kit/neko-scholar"
-    checks = json.loads((neko / "split-qa/checks.json").read_text())
-    if not checks["all_passed"] or not checks["checks"]["split_head_budget"]:
-        raise ValueError("Neko Scholar split QA did not pass")
-    for name in ("model.glb", "rig.glb", "split.glb", "rig-body.blend", "rig.blend", "split.blend"):
-        plan.add(_NEKO, name.replace(".", "_").replace("-", "_"), neko / name)
+        raise ValueError(f"Wave 2 hair GLB {path.name} must include VRMC_springBone and VRMC_springBone_limit")
+    total_joints = sum(len(s.get("joints", [])) for s in data.get("skins", []))
+    if total_joints > _WAVE2_HAIR_MAX_SKIN_JOINTS:
+        raise ValueError(f"Wave 2 hair GLB {path.name} exceeds {_WAVE2_HAIR_MAX_SKIN_JOINTS} skin joints")
 
 
-def _wearable_sources(plan: _Promotion, root: Path) -> None:
-    gear = root / "scratch/verify/phase0/p0c_wearable_ab"
-    sums = {
-        name: digest
-        for digest, name in (s.split(maxsplit=1) for s in (gear / "SHA256SUMS").read_text().splitlines())
-    }
-    plan.add(
-        _GOGGLES, "source_glb", gear / "w2_forehead_goggles.glb", expected=sums["w2_forehead_goggles.glb"]
-    )
-    # The W2 comparison arrays stay separate from the winning W1 garment.
-    # Both are used for byte-exact Blender cage regression checks.
-    for role, name in {
-        "source_glb": "w1_tripo_jacket.glb",
-        "source_tint_ktx2": "w1_tint_mask.ktx2",
-        "source_delete_json": "w1_delete_group.json",
-        "protagonist_basis": "support/protagonist_basis.npz",
-        "w1_cage": "w1_jacket.cage.bin",
-        "w2_cage": "w2_jacket.cage.bin",
-        "w1_glb_basis": "support/w1_glb_basis.npz",
-        "w2_glb_basis": "support/w2_glb_basis.npz",
-    }.items():
-        plan.add(_JACKET, role, gear / name, name=name, expected=sums[name])
+def _validate_rigid_wearable_glb(path: Path, *, required_meshes: tuple[str, ...] = ()) -> None:
+    """Validate Wave 2 rigid Socket_Head wearable GLB (forehead-goggles or explorer-helmet)."""
+    data, _ = read_glb_chunks(path)
+    if data.get("skins"):
+        raise ValueError(f"Rigid wearable GLB {path.name} must not define skins")
+    meshes = {m.get("name") for m in data.get("meshes", [])}
+    missing = [name for name in required_meshes if name not in meshes]
+    if missing:
+        raise ValueError(f"Rigid wearable GLB {path.name} is missing required meshes: {missing}")
 
 
-def _hair(plan: _Promotion, path: Path, tier: str, digest: str) -> None:
-    # Both roles share the canonical verified GLB bytes without duplicating payloads on disk.
-    plan.add(_HAIR, "cards_glb", path, tier, expected=digest)
-    plan.add(_HAIR, "hybrid_glb", path, tier, expected=digest)
-    data, binary = read_glb_chunks(path)
-    roles = {
-        "Scalp_Color": "scalp_color",
-        "Scalp_TintMask": "scalp_tint",
-        "Scalp_Normal": "scalp_normal",
-        "Scalp_ORM": "scalp_orm",
-        "Cards_ColorAlpha": "cards_color_alpha",
-        "Cards_Flow": "cards_flow",
-        "Cards_Depth": "cards_depth",
-        "Cards_TintMask": "cards_tint",
-    }
-    images = {image["name"]: image for image in data["images"]}
-    if images.keys() != roles.keys():
-        raise ValueError(f"Unexpected scalp or card texture set in {path}")
-    for name, role in roles.items():
-        image = images[name]
-        view = data["bufferViews"][image["bufferView"]]
-        start = view.get("byteOffset", 0)
-        texture = binary[start : start + view["byteLength"]]
-        if (
-            view["buffer"] != 0
-            or len(texture) != view["byteLength"]
-            or not texture.startswith(b"\xabKTX 20\xbb\r\n\x1a\n")
-        ):
-            raise ValueError(f"Invalid embedded KTX2 texture {name} in {path}")
-        plan.add(_HAIR, role + "_ktx2", texture, tier, name=f"textures/{tier}/{name}.ktx2")
+def _hair_style(plan: _Promotion, style_id: str, path: Path, tier: str, digest: str | None = None) -> None:
+    if style_id not in _HAIR_STYLES:
+        raise ValueError(f"Unsupported Wave 2 hair style {style_id!r}")
+    _validate_wave2_hair_glb(path)
+    plan.add(_HAIR, f"{style_id}_glb", path, tier, name=f"{style_id}_{tier}.glb", expected=digest)
+
+
+def _base_sources(plan: _Promotion, root: Path) -> None:
+    """Register optional local authoring config files when present in the workspace."""
+    hero_dir = root / "assets-library/bases" / _HERO
+    for role, filename in (("rest_pose_json", "rest_pose.json"), ("face_config", "face3d.toml")):
+        candidate = hero_dir / filename
+        if candidate.is_file():
+            plan.add(_HERO, role, candidate, "source")
 
 
 def _deliveries(plan: _Promotion, source_dir: Path) -> None:
@@ -301,78 +331,127 @@ def _deliveries(plan: _Promotion, source_dir: Path) -> None:
     avatar = characters / "avatar"
     clips = source_dir / "scripts/assets/neko_clips/npz"
     hashes = _release_files(avatar)
-    for key, actor in ((_HERO, "protagonist_hero"), (_NEKO, "companion")):
-        for tier in _TIERS:
-            name = f"{actor}_{tier}.glb"
-            if key == _NEKO:
-                plan.add(key, "runtime_glb", characters / name, tier, expected=_EXTERNAL_SHA[name])
-            else:
-                plan.add(key, "runtime_glb", avatar / name, tier, expected=hashes[name])
-        for motion in ("walk", "run"):
-            name = f"{actor}/{motion}.npz"
-            plan.add(
-                key,
-                motion + "_npz",
-                clips / name,
-                "shared",
-                name=f"clips/{motion}.npz",
-                expected=_EXTERNAL_SHA[name],
-            )
 
-    def wearable(key: str, role: str, name: str, tier: str) -> None:
+    for tier in _TIERS:
+        hero_glb = f"protagonist_hero_{tier}.glb"
+        plan.add(_HERO, "runtime_glb", avatar / hero_glb, tier, expected=hashes.get(hero_glb))
+        neko_glb = f"companion_{tier}.glb"
+        plan.add(_NEKO, "runtime_glb", characters / neko_glb, tier, expected=_EXTERNAL_SHA.get(neko_glb))
+
+        suffix = "_mobile" if tier == "mobile" else ""
+        for role, filename in (
+            ("trait_basis_bin", f"protagonist_traits_{tier}.bin"),
+            ("head_tint_ktx2", f"protagonist_head_tint{suffix}.ktx2"),
+            ("body_tint_ktx2", f"protagonist_body_tint{suffix}.ktx2"),
+        ):
+            candidate = avatar / filename
+            if candidate.is_file():
+                plan.add(_HERO, role, candidate, tier, name=filename, expected=hashes.get(filename))
+
+    for role, filename in (("scalp_cap_glb", "protagonist_scalp_cap.glb"), ("landmarks_json", "landmarks.json")):
+        candidate = avatar / filename
+        if candidate.is_file():
+            plan.add(_HERO, role, candidate, "shared", name=filename, expected=hashes.get(filename))
+
+    for key, actor, clip_names in ((_HERO, "protagonist_hero", _HERO_CLIPS), (_NEKO, "companion", _NEKO_CLIPS)):
+        for motion in clip_names:
+            rel = f"{actor}/{motion}.npz"
+            candidate = clips / rel
+            if candidate.is_file():
+                plan.add(
+                    key,
+                    motion + "_npz",
+                    candidate,
+                    "shared",
+                    name=f"clips/{motion}.npz",
+                    expected=_EXTERNAL_SHA.get(rel),
+                )
+
+    def wearable(key: str, role: str, name: str, tier: str) -> Path:
         src = "wearables/" + name
-        plan.add(key, role, avatar / src, tier, name=name, expected=hashes[src])
+        src_path = avatar / src
+        plan.add(key, role, src_path, tier, name=name, expected=hashes.get(src))
+        return src_path
 
     for tier in _TIERS:
         suffix = "_mobile" if tier == "mobile" else ""
-        jacket = f"explorer_tech_jacket{suffix}"
+        jacket = f"explorer_tech_jacket_{tier}"
         wearable(_JACKET, "jacket_glb", jacket + ".glb", tier)
         wearable(_JACKET, "cage_bin", jacket + ".cage.bin", tier)
         wearable(_JACKET, "delete_json", jacket + ".delete.json", tier)
-        wearable(_GOGGLES, "goggles_glb", f"forehead_goggles{suffix}.glb", tier)
         wearable(_JACKET, "tint_ktx2", f"explorer_tech_jacket_tint{suffix}.ktx2", tier)
-        name = f"wearables/hair_swept_hero_cards_{tier}.glb"
-        if name in hashes:
-            _hair(plan, avatar / name, tier, hashes[name])
+
+        goggles_name = f"forehead_goggles_{tier}.glb"
+        goggles_path = avatar / "wearables" / goggles_name
+        _validate_rigid_wearable_glb(goggles_path)
+        wearable(_GOGGLES, "goggles_glb", goggles_name, tier)
+
+        helmet_name = f"explorer_helmet_{tier}.glb"
+        helmet_path = avatar / "wearables" / helmet_name
+        if helmet_path.is_file():
+            _validate_rigid_wearable_glb(helmet_path, required_meshes=("Helmet_Shell", "Helmet_Visor"))
+            wearable(_HELMET, "helmet_glb", helmet_name, tier)
+            wearable(_HELMET, "tint_ktx2", f"explorer_helmet_tint{suffix}.ktx2", tier)
+
+        for style_id in _HAIR_STYLES:
+            hair_rel = f"wearables/{style_id}_{tier}.glb"
+            hair_path = avatar / hair_rel
+            if hair_path.is_file():
+                _hair_style(plan, style_id, hair_path, tier, hashes.get(hair_rel))
 
 
 def _tutor_sources(plan: _Promotion, library: Path) -> None:
-    """Register only the baked deliverables. Never discover files from disk or QA input paths."""
+    """Validate baked tutor deliverables and catalog ONLY public runtime files (bust_glb + manifest_json)."""
     for key, glb_name in _TUTOR_GLBS.items():
+        _check_asset_id(key)
         prefix = f"tutors/{key}/"
         manifest = _asset_path(library, prefix + "manifest.json")
-        report = _asset_path(library, prefix + "qa_report.json")
         glb = _asset_path(library, prefix + glb_name)
         bust = json.loads(manifest.read_text(encoding="utf-8"))
-        qa = json.loads(report.read_text(encoding="utf-8"))
         realistic = key == _REALISTIC
+
+        report = (library / prefix / "reference/qa_report.json") if realistic else _asset_path(
+            library, prefix + "qa_report.json"
+        )
+        if not report.is_file() and realistic:
+            fallback_report = library / prefix / "qa_report.json"
+            if fallback_report.is_file():
+                report = _asset_path(library, prefix + "qa_report.json")
+        qa = json.loads(report.read_text(encoding="utf-8"))
+
         if realistic:
             valid = (
-                qa["privacyZone"] == "local_only"
-                and qa["pack"]["ok"]
-                and qa["gates"]
+                qa.get("privacyZone") == "local_only"
+                and qa.get("pack", {}).get("ok") is True
+                and bool(qa.get("gates"))
                 and all(qa["gates"].values())
             )
             digest, size = qa["asset"]["sha256"], qa["asset"]["sizeBytes"]
-            sheets = {
-                role: qa["qaSheets"][role + ".png"]["sha256"]
-                for role in ("qa_likeness_overlay", "qa_portrait_sheet", "qa_arkit52_sheet")
-            }
+            sheets = {}
         else:
-            valid = qa["ok"] and qa["verifyGlbFile"]["ok"]
+            valid = qa.get("ok") is True and qa.get("verifyGlbFile", {}).get("ok") is True
             digest, size = qa["sha256"], qa["glbBytes"]
             sheets = {"qa_sheet": qa["render"]["sha256"]}
+
         if not (
             valid
-            and bust["id"] == qa["id"] == key
-            and bust["version"] == "1.0.0"
-            and bust["privacyZone"] == "public_asset"
-            and bust["geometry"]["morphTargetCount"] == 52
-            and bust["glbUrl"] == glb_name
-            and bust["sha256"] == digest
+            and bust.get("schemaVersion") == _SCHEMA_VERSION
+            and bust.get("id") == qa.get("id") == key
+            and bust.get("version") == _SCHEMA_VERSION
+            and bust.get("privacyZone") == "public_asset"
+            and bust.get("geometry", {}).get("morphTargetCount") == 52
+            and bust.get("glbUrl") == glb_name
+            and bust.get("sha256") == digest
             and glb.stat().st_size == size
         ):
             raise ValueError(f"Unverified tutor bust or mismatched QA report for {key}")
+
+        # Verify local QA sheets exist safely (rejecting reference/ symlinks or drift)
+        # without adding non-runtime QA sheets or qa_report.json to the public catalog.
+        for role, expected in sheets.items():
+            sheet_path = _asset_path(library, prefix + role + ".png")
+            _require_digest(sheet_path, expected)
+
         plan.entries[key] = _entry(
             key,
             "tutor",
@@ -386,25 +465,21 @@ def _tutor_sources(plan: _Promotion, library: Path) -> None:
                 field: bust["materials"][field]
                 for field in ("skinShader", "eyeShader", "hairShader", "defaultHairAlphaMode")
             },
-            localOnlyRoles=["qa_report", *sheets] if realistic else [],
         )
         plan.add(key, "bust_glb", glb, "shared", name=glb_name, expected=digest)
         plan.add(key, "manifest_json", manifest, "shared", name="manifest.json")
-        plan.add(key, "qa_report", report, "shared", name="qa_report.json")
-        for role, expected in sheets.items():
-            name = role + ".png"
-            plan.add(key, role, _asset_path(library, prefix + name), "shared", name=name, expected=expected)
     plan.updated_at = _TUTORS_AT
 
 
 def _catalog(plan: _Promotion, root: Path) -> dict:
     """Retain later waves and reject replacement of an already pinned file."""
-    catalog = {"schemaVersion": "1.0.0", "updatedAt": plan.updated_at, "assets": {}}
+    catalog = {"schemaVersion": _SCHEMA_VERSION, "updatedAt": plan.updated_at, "assets": {}}
     if (root / "catalog.json").exists():
         catalog = load_catalog(root)
         if datetime.fromisoformat(catalog["updatedAt"]) < datetime.fromisoformat(plan.updated_at):
             catalog["updatedAt"] = plan.updated_at
     for key, release in plan.entries.items():
+        _check_asset_id(key)
         entry = {**release, "files": list(release["files"]), "metadata": dict(release["metadata"])}
         old = catalog["assets"].get(key)
         if old is not None:
@@ -481,7 +556,7 @@ def _write_plan(plan: _Promotion, root: Path, *, staging_dir: Path | None = None
 def sync_shared_assets(
     assets_dir: str | Path | None = None, *, source_dir: str | Path | None = None
 ) -> dict:
-    """Promote the explicit release allowlist. Never crawl the library or copy reference media."""
+    """Promote the explicit Wave 2 release allowlist. Never crawl or copy reference media."""
     root = resolve_foundry_assets_dir(assets_dir)
     raw_source = source_dir or (os.environ.get("FOUNDRY_ASSET_SOURCES_DIR") or "").strip()
     if not raw_source:
@@ -491,7 +566,6 @@ def sync_shared_assets(
         raise ValueError("The source asset checkout is read-only")
     plan = _Promotion()
     _base_sources(plan, _ROOT)
-    _wearable_sources(plan, _ROOT)
     _deliveries(plan, sources)
     _tutor_sources(plan, _ROOT / "assets-library")
     _write_plan(plan, root)

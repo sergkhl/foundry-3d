@@ -7,21 +7,23 @@ import os
 from pathlib import Path
 
 import numpy as np
-
 from avatar_rig_kit._portrait import Camera, OrthographicCamera, Part, polar, rgb8, unit
 from avatar_rig_kit._tooling import FOUNDRY_ROOT as ROOT
 from avatar_rig_kit._tooling import STUDY_CLIPS
 from avatar_rig_kit._tooling import write_json as dump
 from avatar_rig_kit.asset_library import compute_sha256 as sha
 
+from avatar_portrait_gnm.subject_config import default_subject_config
+
+SUBJECT_CONFIG = default_subject_config()
 CLIPS = STUDY_CLIPS
 ENV = ROOT / ".local/gnm-venv"
 WORK = Path(os.environ.get("GNM_BAKE_WORK", ENV / "work")).resolve()
 WEIGHTS = ENV / "models/v4_0"
-OUTPUT = ROOT / "assets-library/tutors/realistic-female"
-REFERENCE = OUTPUT / "reference/reference_front_side.jpg"
-STYLE = REFERENCE.with_name("reference_hair_style.jpg")
-GLB = OUTPUT / "realistic_female.glb"
+OUTPUT = ROOT / "assets-library/tutors" / SUBJECT_CONFIG.id
+REFERENCE = OUTPUT / "reference" / SUBJECT_CONFIG.reference.front_side_filename
+STYLE = OUTPUT / "reference" / SUBJECT_CONFIG.reference.hair_style_filename
+GLB = OUTPUT / SUBJECT_CONFIG.glb_filename
 SOURCES = ROOT / "assets-sources/tutors" / OUTPUT.name
 # An explicit list keeps a new photo comparison out of the synthetic set
 # until its inputs and destination have been reviewed.
@@ -90,15 +92,20 @@ def check_style(path=None, *, expected_sha256=None):
     return digest
 
 
-def crops(path=None):
+def crops(path=None, *, subject=None):
     from PIL import Image
 
+    cfg = default_subject_config() if subject is None else subject
+    ref = cfg.reference
     resolved = reference_path(path)
     check_reference(resolved)
     with Image.open(resolved) as image:
-        if image.size != (1536, 1024):
-            raise ValueError("Expected a 1536 x 1024 side-by-side front/profile reference image")
-        return [np.array(image.crop((x, 0, x + 768, 1024)).convert("RGB")) for x in (0, 768)]
+        if image.size != ref.image_size:
+            raise ValueError(
+                f"Expected a {ref.image_size[0]} x {ref.image_size[1]} side-by-side front/profile reference image"
+            )
+        width, height = ref.crop_width, ref.image_size[1]
+        return [np.array(image.crop((x, 0, x + width, height)).convert("RGB")) for x in ref.crop_offsets_x]
 
 
 def checkpoint(name):
@@ -158,7 +165,7 @@ def cameras():
 
 # A common bind frame for the groom, garment, humanoid, and inspection cameras.
 # Work in eye-relative meters, then shift once for the exported humanoid.
-EYE_ANCHOR = np.array([0.0, 1.585, 0.084])
+EYE_ANCHOR = np.array(SUBJECT_CONFIG.eye_anchor, dtype=float)
 
 
 class Frame:

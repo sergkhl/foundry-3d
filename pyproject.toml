@@ -24,6 +24,7 @@ dev = [
 [tool.uv.workspace]
 members = [
     "python/avatar_rig_kit",
+    "python/avatar_portrait_gnm",
     "python/avatar_motion_rig",
     "python/avatar_mocap_py",
     "python/compute_fabric",
@@ -33,6 +34,7 @@ members = [
 testpaths = ["python"]
 pythonpath = [
     "python/avatar_rig_kit",
+    "python/avatar_portrait_gnm",
     "python/avatar_motion_rig",
     "python/avatar_mocap_py",
     "python/compute_fabric",

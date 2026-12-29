@@ -124,7 +124,7 @@ def test_cycles_renders_matched_repeatable_strand_fields(tmp_path):
     script = f"""
 import bpy, sys
 sys.dont_write_bytecode = True
-sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r})
+sys.path.insert(0, {str(Path(__file__).resolve().parents[3] / "python" / "avatar_rig_kit")!r})
 from avatar_rig_kit.hair_card_gen.atlas_baker import bake_strand_atlas
 scene = bpy.context.scene
 collections = bpy.data.scenes, bpy.data.objects, bpy.data.hair_curves, bpy.data.cameras, bpy.data.materials
@@ -169,7 +169,7 @@ for directory in ("first", "second"):
 
 @pytest.mark.skipif(not shutil.which("toktx") or not shutil.which("ktx"), reason="KTX tools unavailable")
 def test_authored_mips_survive_etc1s_and_linear_uastc(monkeypatch, tmp_path):
-    from avatar_rig_kit import _gnm_export as export
+    from avatar_portrait_gnm import _gnm_export as export
 
     ktx = tmp_path / "ktx"
     decoded = tmp_path / "decoded"

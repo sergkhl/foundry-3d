@@ -7,6 +7,7 @@ import hashlib
 import itertools
 import json
 import math
+import os
 import struct
 import subprocess
 import sys
@@ -15,15 +16,16 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from avatar_rig_kit import _gnm_hair
-from avatar_rig_kit import gnm_head_bust_baker as baker
+from avatar_portrait_gnm import _gnm_hair
+from avatar_portrait_gnm import gnm_head_bust_baker as baker
+from avatar_portrait_gnm._gnm_qa import piercing_depth_mm
+from avatar_portrait_gnm._gnm_runtime import EXTRA_DEPENDENCIES, THREE_LOAD
+from avatar_portrait_gnm.portrait_face import IRIS_UV_CENTER, IRIS_UV_RADIUS, aperture_mask
+from avatar_rig_kit import _tooling as tooling
 from avatar_rig_kit._gltf import DTYPES, WIDTHS, Document, hierarchy, read_glb_chunks
-from avatar_rig_kit._gnm_qa import piercing_depth_mm
-from avatar_rig_kit._gnm_runtime import EXTRA_DEPENDENCIES, THREE_LOAD
 from avatar_rig_kit.cage_baker import verify_linear_uastc_tint_mask
 from avatar_rig_kit.hair_card_gen import Scalp, curves_groom
 from avatar_rig_kit.normalize_humanoid_rig import _audit_rig
-from avatar_rig_kit.portrait_face import IRIS_UV_CENTER, IRIS_UV_RADIUS, aperture_mask
 from jsonschema import Draft202012Validator
 from PIL import Image, ImageDraw
 
@@ -203,7 +205,7 @@ def test_bake_installs_network_guard_in_child_process():
     # Python audit hooks cannot be unregistered. Keep them out of the pytest process.
     code = """
 import sys
-from avatar_rig_kit.gnm_head_bust_baker import environment
+from avatar_portrait_gnm.gnm_head_bust_baker import environment
 environment()
 try:
     sys.audit('socket.connect', None, ('sentinel', 0))
@@ -211,9 +213,16 @@ except PermissionError:
     sys.exit(0)
 raise RuntimeError('Missing socket audit guard')
 """
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(
+            [str(ROOT / "python/avatar_portrait_gnm"), str(ROOT / "python/avatar_rig_kit")]
+        ),
+    }
     proc = subprocess.run(
         [sys.executable, "-B", "-c", code],
-        cwd=ROOT / "python/avatar_rig_kit",
+        cwd=ROOT / "python/avatar_portrait_gnm",
+        env=env,
         capture_output=True,
         check=False,
         text=True,
@@ -248,7 +257,7 @@ def test_baker_sources_have_no_network_clients():
             "smtplib",
         }
     )
-    tooling_source = path.with_name("_tooling.py").read_text(encoding="ascii")
+    tooling_source = Path(tooling.__file__).read_text(encoding="ascii")
     assert "offline=True" in source and "--offline-mode" in tooling_source
     assert "--permission" in source and "--allow-net" not in source
     assert "HF_HUB_OFFLINE" in source and "process.permission.has('net')" in source
@@ -276,7 +285,7 @@ def test_no_upload_clients_or_photo_in_runtime(packed, manifest, qa):
 
 @pytest.mark.parametrize("allowed", [False, True])
 def test_optional_crown_follows_framing_contract(monkeypatch, tmp_path, allowed):
-    from avatar_rig_kit import _gnm_export as export
+    from avatar_portrait_gnm import _gnm_export as export
 
     contract = tmp_path / "contracts/tutor-bust.schema.json"
     contract.parent.mkdir()
@@ -293,7 +302,7 @@ def test_optional_crown_follows_framing_contract(monkeypatch, tmp_path, allowed)
 
 
 def test_framing_uses_world_gaze_height_independently_of_crown(monkeypatch, tmp_path):
-    from avatar_rig_kit import _gnm_export as export
+    from avatar_portrait_gnm import _gnm_export as export
 
     contract = tmp_path / "contracts/tutor-bust.schema.json"
     contract.parent.mkdir()
@@ -1044,7 +1053,7 @@ def test_strand_handedness_proxy_normals_and_spring_influence(packed, decoded):
 
 
 def test_plates_activate_studio_crease_masks_on_the_posed_side():
-    from avatar_rig_kit._gnm_plates import crease_weights
+    from avatar_portrait_gnm._gnm_plates import crease_weights
 
     pose = {"mouthSmileLeft": 0.8, "eyeSquintLeft": 0.6, "browInnerUp": 0.3, "browDownRight": 0.7}
     assert crease_weights(pose, "Left") == (0.8, 0, 0.3, 0.6)
@@ -1055,7 +1064,7 @@ def test_plates_activate_studio_crease_masks_on_the_posed_side():
 def test_crown_probe_rejects_an_invisible_bridge(monkeypatch, tmp_path):
     from types import SimpleNamespace
 
-    from avatar_rig_kit import _gnm_detail
+    from avatar_portrait_gnm import _gnm_detail
 
     monkeypatch.setattr(_gnm_detail, "DECODED", tmp_path)
     monkeypatch.setattr(_gnm_detail, "Frame", lambda: SimpleNamespace(local=lambda p: p))
@@ -1237,7 +1246,7 @@ def test_paired_triangle_distance_handles_skew_parallel_and_piercing_edges():
 
 
 def test_seam_contact_excludes_only_the_joined_triangles():
-    from avatar_rig_kit.portrait_face import surface_clearance
+    from avatar_portrait_gnm.portrait_face import surface_clearance
 
     a = np.array([[[0, 0, 0], [1, 0, 0], [0, 1, 0]]])
     b = np.array([[[0, 0, 0], [0, 0, 1], [-1, 0, 0]], [[0.2, 0.2, 1], [0.2, 0.2, -1], [1, 0, 1]]])
@@ -1302,7 +1311,7 @@ def test_tongue_root_follows_the_floor_in_every_target_and_bone(decoded):
 
 
 def test_lip_piercing_probe_distinguishes_contact_from_crossings():
-    from avatar_rig_kit._gnm_qa import _self_crossings
+    from avatar_portrait_gnm._gnm_qa import _self_crossings
 
     faces = np.array([[0, 1, 2], [3, 4, 5]])
     xyz = np.array([[0, 0, 0], [2, 0, 0], [0, 2, 0], [0, 0, 0], [2, 0, 0], [0.5, 0.5, 1.0]])
@@ -1313,7 +1322,7 @@ def test_lip_piercing_probe_distinguishes_contact_from_crossings():
 
 
 def test_reduced_cheek_diagonal_preserves_loop_and_uv_boundaries():
-    from avatar_rig_kit._gnm_lips import condition_cheeks
+    from avatar_portrait_gnm._gnm_lips import condition_cheeks
 
     # A nearly straight turn at vertex 2 makes the broad cheek triangle
     # collapse under pressure if the decimator's 0-1 edge survives.
@@ -1336,7 +1345,7 @@ def test_reduced_cheek_diagonal_preserves_loop_and_uv_boundaries():
 
 
 def test_lip_support_spreads_combined_load_without_moving_contact_knots():
-    from avatar_rig_kit._gnm_lips import _fit_support
+    from avatar_portrait_gnm._gnm_lips import _fit_support
 
     # Two individually safe pulls invert a cheek triangle together.
     # The first edge belongs to the fitted margin and stays constrained.
@@ -1434,7 +1443,7 @@ def _lip_pairs(skin, delta):
 
 def test_lower_lip_roll_from_decoded_skin(decoded):
     """Check the visible folds and recover the pressed roll without GNM vertex IDs."""
-    from avatar_rig_kit._gnm_plates import EXPRESSIONS, VISEMES
+    from avatar_portrait_gnm._gnm_plates import EXPRESSIONS, VISEMES
     from avatar_rig_kit._portrait import normals, transported_normals
 
     prim = draws(decoded, "Head")["Head"]
@@ -2247,8 +2256,8 @@ def test_project_decoded_mesh_on_original_orthographic_contours(decoded, qa):
 
 
 def test_contact_sweep_includes_the_rendered_visemes_and_opposing_actions():
-    from avatar_rig_kit._gnm_plates import VISEMES
-    from avatar_rig_kit._gnm_qa import _contact_poses
+    from avatar_portrait_gnm._gnm_plates import VISEMES
+    from avatar_portrait_gnm._gnm_qa import _contact_poses
 
     poses = _contact_poses()
     assert list(VISEMES) == ["AA", "IY", "UW", "EH", "OW", "PBM", "FV", "SZ", "TH"]
@@ -2274,7 +2283,7 @@ def test_contact_sweep_includes_the_rendered_visemes_and_opposing_actions():
 
 
 def test_signed_area_certificate_rejects_an_interior_fold_with_upright_endpoints():
-    from avatar_rig_kit._gnm_qa import _box_area_bound, _signed_area_bound
+    from avatar_portrait_gnm._gnm_qa import _box_area_bound, _signed_area_bound
 
     # All three sampled values are positive. The interpolated triangle
     # still reverses between 0.2 and 0.3, even with independent closure.
@@ -2779,9 +2788,7 @@ function checkStrandRoots() {
 }
 // Pass the same supplier-owned neural packet through each path. Only
 // the unscaled portrait profile can apply gain. Contact survives smoothing.
-const realisticProfile = Object.hasOwn(SPEECH_CALIBRATION_PROFILES, 'realistic-female/lam-int8')
-  ? 'realistic-female/lam-int8'
-  : 'realistic-female-v1/lam-int8';
+const realisticProfile = 'realistic-female/lam-int8';
 const portraitOptions = { ...options, speechProfile: realisticProfile };
 const speech = {source:'neural', speaking:true, energy:0.7, prosody:0.9, weights:new Float32Array(52)};
 for (const [name, value] of Object.entries({jawOpen:0.18, mouthLowerDownLeft:0.23, mouthUpperUpRight:0.20})) {

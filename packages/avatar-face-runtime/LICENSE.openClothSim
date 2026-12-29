@@ -1,0 +1,11 @@
+Open Cloth Sim attribution
+
+The opt-in cloth module was inspired by Open Cloth Sim, developed at Zetta 3D
+by ig-shadow-walker and contributors.
+
+Upstream project: https://github.com/ig-shadow-walker/openClothSim
+Upstream license: Apache License, Version 2.0 (SPDX: Apache-2.0)
+License text: https://www.apache.org/licenses/LICENSE-2.0
+
+This package implements its own TypeScript solver and bone collision hulls.
+It contains no copied upstream source code, models, or media.

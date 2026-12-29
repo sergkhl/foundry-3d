@@ -1,10 +1,10 @@
 import {
-  DoubleSide, Float32BufferAttribute, InstancedBufferAttribute, InstancedBufferGeometry, InstancedInterleavedBuffer,
+  Color, DoubleSide, Float32BufferAttribute, InstancedBufferAttribute, InstancedBufferGeometry, InstancedInterleavedBuffer,
   InterleavedBufferAttribute, Matrix4, Mesh, Quaternion, SkinnedMesh, Sphere, StorageBufferAttribute, Vector3,
-  type LightingModelDirectInput, type MeshStandardNodeMaterial, type Node, type NodeBuilder,
+  type LightingModelDirectInput, type MeshStandardNodeMaterial, type Node, type NodeBuilder, type UniformNode,
 } from 'three/webgpu';
 import {
-  OnBeforeObjectUpdate, attribute, cameraProjectionMatrix, cameraWorldMatrix, color, cross, diffuseContribution, dot, float,
+  OnBeforeObjectUpdate, attribute, cameraProjectionMatrix, cameraWorldMatrix, cross, diffuseContribution, dot, float,
   instanceIndex, modelViewMatrix, modelWorldMatrixInverse, normalLocal, normalView, positionLocal,
   positionPrevious, positionViewDirection, smoothstep, storage, uint, uniform, varyingProperty, vec3, vec4,
   vertexIndex, viewportSize,
@@ -14,6 +14,50 @@ import { StudioLightingModel, StudioStandardNodeMaterial } from '../avatarMateri
 
 export type MicroStrandTier = 'standard' | 'ultra';
 const limits = { standard: 256, ultra: 1024 };
+
+/** Live GPU color palette for portrait micro-strand ribbons (lashes, brows, hairline, flyaways). */
+export interface MicroStrandColorPalette {
+  upperLashHex: string;
+  lowerLashHex: string;
+  browHex: string;
+  hairlineHex: string;
+  flyawayHex: string;
+  /** Linear RGB forward-scattering transmission multiplier (TT lobe). */
+  transmittedTint?: readonly [number, number, number];
+}
+
+/** Live GPU uniforms backing a `MicroStrandRibbons` material. */
+export interface MicroStrandColorUniforms {
+  readonly uUpperLashColor: UniformNode<'color', Color>;
+  readonly uLowerLashColor: UniformNode<'color', Color>;
+  readonly uBrowColor: UniformNode<'color', Color>;
+  readonly uHairlineColor: UniformNode<'color', Color>;
+  readonly uFlyawayColor: UniformNode<'color', Color>;
+  readonly uTransmittedTint: UniformNode<'vec3', Vector3>;
+}
+
+/** Default blonde/neutral studio micro-strand palette preserving shipping bust parity. */
+export const DEFAULT_MICRO_STRAND_COLORS: Readonly<Required<MicroStrandColorPalette>> = Object.freeze({
+  upperLashHex: '#140E0C',
+  lowerLashHex: '#221915',
+  browHex: '#68594B',
+  hairlineHex: '#bc9466',
+  flyawayHex: '#d7b788',
+  transmittedTint: Object.freeze([1.25, 0.83, 0.53] as const),
+});
+
+const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
+function parseHexColor(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return HEX_COLOR_RE.test(trimmed) ? trimmed : undefined;
+}
+
+function isValidTintTuple(value: unknown): value is readonly [number, number, number] {
+  return Array.isArray(value) && value.length === 3
+    && value.every(v => typeof v === 'number' && Number.isFinite(v) && v >= 0);
+}
 
 /** Decoded curves_groom.EncodedStrands. Arrays are borrowed and immutable
  * for the lifetime of the ribbons. The ordering defines the tier prefixes. */
@@ -249,9 +293,14 @@ class MicroFiberLighting extends StudioLightingModel {
   private readonly fair = fiber.z.greaterThan(2.5);
   private readonly glintScale = fiber.y.mul(0.4).add(0.6);
   private readonly secondaryScale = this.fair.select(0.46, this.lash.select(0.05, 0.24));
-  private readonly transmittedColor = diffuseContribution.mul(vec3(1.25, 0.83, 0.53))
-    .mul(fiber.z.greaterThan(3.5).select(0.85, this.fair.select(0.52, this.lash.select(0, 0.19))))
-    .mul(fiber.y.mul(0.7).add(0.3));
+  private readonly transmittedColor: Node<'vec3'>;
+
+  constructor(uTransmittedTint: Node<'vec3'>) {
+    super();
+    this.transmittedColor = diffuseContribution.mul(uTransmittedTint)
+      .mul(fiber.z.greaterThan(3.5).select(0.85, this.fair.select(0.52, this.lash.select(0, 0.19))))
+      .mul(fiber.y.mul(0.7).add(0.3));
+  }
 
   override start(builder: NodeBuilder): void {
     const axis = unit(fiberAxis, vec3(0, 1, 0)).toConst('microAxis');
@@ -292,10 +341,23 @@ class MicroFiberLighting extends StudioLightingModel {
 }
 
 class MicroRibbonMaterial extends StudioStandardNodeMaterial {
+  readonly uUpperLashColor = uniform(new Color(DEFAULT_MICRO_STRAND_COLORS.upperLashHex)).setName('uUpperLashColor');
+  readonly uLowerLashColor = uniform(new Color(DEFAULT_MICRO_STRAND_COLORS.lowerLashHex)).setName('uLowerLashColor');
+  readonly uBrowColor = uniform(new Color(DEFAULT_MICRO_STRAND_COLORS.browHex)).setName('uBrowColor');
+  readonly uHairlineColor = uniform(new Color(DEFAULT_MICRO_STRAND_COLORS.hairlineHex)).setName('uHairlineColor');
+  readonly uFlyawayColor = uniform(new Color(DEFAULT_MICRO_STRAND_COLORS.flyawayHex)).setName('uFlyawayColor');
+  readonly uTransmittedTint = uniform(
+    new Vector3(...DEFAULT_MICRO_STRAND_COLORS.transmittedTint),
+  ).setName('uTransmittedTint');
   private readonly controls;
   private readonly prepareMotion: (frame: number) => number;
 
-  constructor(points: StorageBufferAttribute, missing: Node<'float'>, prepareMotion: (frame: number) => number) {
+  constructor(
+    points: StorageBufferAttribute,
+    missing: Node<'float'>,
+    prepareMotion: (frame: number) => number,
+    colors?: Partial<MicroStrandColorPalette>,
+  ) {
     super({ side: DoubleSide, transparent: true, depthWrite: false, metalness: 0, roughness: 0.41 });
     this.name = 'MicroStrandFibers';
     this.metalnessNode = float(0);
@@ -303,9 +365,9 @@ class MicroRibbonMaterial extends StudioStandardNodeMaterial {
     this.controls = storage(points, 'vec4').toReadOnly();
     this.prepareMotion = prepareMotion;
     const kind = fiber.z;
-    const lashes = kind.lessThan(0.5).select(color('#140E0C').rgb, color('#221915').rgb);
-    const blonde = kind.lessThan(3.5).select(color('#bc9466').rgb, color('#d7b788').rgb);
-    const dye = kind.lessThan(1.5).select(lashes, kind.lessThan(2.5).select(color('#68594B').rgb, blonde));
+    const lashes = kind.lessThan(0.5).select(this.uUpperLashColor.rgb, this.uLowerLashColor.rgb);
+    const wisps = kind.lessThan(3.5).select(this.uHairlineColor.rgb, this.uFlyawayColor.rgb);
+    const dye = kind.lessThan(1.5).select(lashes, kind.lessThan(2.5).select(this.uBrowColor.rgb, wisps));
     const root = smoothstep(0, 0.52, fiber.y).mul(0.46).add(0.54);
     this.colorNode = dye.mul(root);
     this.roughnessNode = kind.lessThan(1.5).select(0.64, kind.lessThan(2.5).select(0.5, 0.4));
@@ -318,10 +380,31 @@ class MicroRibbonMaterial extends StudioStandardNodeMaterial {
     // The lash width floor already accounts for most of the missing area.
     const density = kind.lessThan(1.5).select(missing.mul(0.45).add(1), missing.mul(2).add(1).mul(0.88));
     this.opacityNode = coverage.mul(fiber.w).mul(density).clamp();
+    if (colors) this.applyColors(colors);
+  }
+
+  applyColors(palette: Partial<MicroStrandColorPalette>): void {
+    const upperLashHex = parseHexColor(palette.upperLashHex);
+    const lowerLashHex = parseHexColor(palette.lowerLashHex);
+    const browHex = parseHexColor(palette.browHex);
+    const hairlineHex = parseHexColor(palette.hairlineHex);
+    const flyawayHex = parseHexColor(palette.flyawayHex);
+    if (upperLashHex) this.uUpperLashColor.value.set(upperLashHex);
+    if (lowerLashHex) this.uLowerLashColor.value.set(lowerLashHex);
+    if (browHex) this.uBrowColor.value.set(browHex);
+    if (hairlineHex) this.uHairlineColor.value.set(hairlineHex);
+    if (flyawayHex) this.uFlyawayColor.value.set(flyawayHex);
+    if (isValidTintTuple(palette.transmittedTint)) {
+      this.uTransmittedTint.value.set(
+        palette.transmittedTint[0],
+        palette.transmittedTint[1],
+        palette.transmittedTint[2],
+      );
+    }
   }
 
   override setupLightingModel(): StudioLightingModel {
-    return new MicroFiberLighting();
+    return new MicroFiberLighting(this.uTransmittedTint);
   }
 
   override setupPosition(builder: NodeBuilder): Node {
@@ -399,6 +482,8 @@ export interface MicroStrandRibbonOptions {
   tier?: MicroStrandTier;
   /** Hard allocation limit. Also the initial count if tier is omitted. */
   maxStrands?: number;
+  /** Optional initial color palette overrides (defaults to `DEFAULT_MICRO_STRAND_COLORS`). */
+  colors?: Partial<MicroStrandColorPalette>;
 }
 
 /** One draw, parented directly to the source. Call updateFromSourceMesh()
@@ -409,6 +494,28 @@ export class MicroStrandRibbons {
   /** Two adjacent vec4s per point: Head-local xyz/radius and unit tangent/kind. */
   readonly controlBuffer: StorageBufferAttribute;
   readonly capacity: number;
+  /** Live GPU uniforms for upper/lower lash, brow, hairline, flyaway and transmitted tint. */
+  readonly colorUniforms: MicroStrandColorUniforms;
+  private readonly ribbonMaterial: MicroRibbonMaterial;
+  private readonly currentColors: {
+    upperLashHex: string;
+    lowerLashHex: string;
+    browHex: string;
+    hairlineHex: string;
+    flyawayHex: string;
+    transmittedTint: [number, number, number];
+  } = {
+    upperLashHex: DEFAULT_MICRO_STRAND_COLORS.upperLashHex,
+    lowerLashHex: DEFAULT_MICRO_STRAND_COLORS.lowerLashHex,
+    browHex: DEFAULT_MICRO_STRAND_COLORS.browHex,
+    hairlineHex: DEFAULT_MICRO_STRAND_COLORS.hairlineHex,
+    flyawayHex: DEFAULT_MICRO_STRAND_COLORS.flyawayHex,
+    transmittedTint: [
+      DEFAULT_MICRO_STRAND_COLORS.transmittedTint[0],
+      DEFAULT_MICRO_STRAND_COLORS.transmittedTint[1],
+      DEFAULT_MICRO_STRAND_COLORS.transmittedTint[2],
+    ],
+  };
   private readonly source: Mesh;
   private readonly data: MicroStrandData;
   private readonly indices: number[] = [];
@@ -437,7 +544,7 @@ export class MicroStrandRibbons {
   private moving = 0;
   private disposed = false;
 
-  constructor({ source, data, tier, maxStrands }: MicroStrandRibbonOptions) {
+  constructor({ source, data, tier, maxStrands, colors }: MicroStrandRibbonOptions) {
     validate(data);
     if (maxStrands !== undefined && (!Number.isSafeInteger(maxStrands) || maxStrands < 1)) {
       throw new RangeError('Expected a positive maxStrands');
@@ -471,6 +578,16 @@ export class MicroStrandRibbons {
     geometry.setAttribute('strandRotation', new InstancedBufferAttribute(new Int16Array(4 * capacity), 4, true));
     this.missing.value = 1 - geometry.instanceCount / capacity;
     const material = new MicroRibbonMaterial(this.controlBuffer, this.missing, frame => this.prepareMotion(frame));
+    this.ribbonMaterial = material;
+    this.colorUniforms = {
+      uUpperLashColor: material.uUpperLashColor,
+      uLowerLashColor: material.uLowerLashColor,
+      uBrowColor: material.uBrowColor,
+      uHairlineColor: material.uHairlineColor,
+      uFlyawayColor: material.uFlyawayColor,
+      uTransmittedTint: material.uTransmittedTint,
+    };
+    if (colors) this.setColors(colors);
     if (source instanceof SkinnedMesh) {
       attachSkin(geometry, source, data, capacity);
       const mesh = new SkinnedMesh(geometry, material);
@@ -495,6 +612,50 @@ export class MicroStrandRibbons {
   }
 
   get activeStrands(): number { return this.mesh.geometry.instanceCount; }
+
+  /** Snapshot of the currently active micro-strand color palette. */
+  get colors(): Readonly<Required<MicroStrandColorPalette>> {
+    return {
+      upperLashHex: this.currentColors.upperLashHex,
+      lowerLashHex: this.currentColors.lowerLashHex,
+      browHex: this.currentColors.browHex,
+      hairlineHex: this.currentColors.hairlineHex,
+      flyawayHex: this.currentColors.flyawayHex,
+      transmittedTint: [
+        this.currentColors.transmittedTint[0],
+        this.currentColors.transmittedTint[1],
+        this.currentColors.transmittedTint[2],
+      ] as const,
+    };
+  }
+
+  /** Update micro-strand fiber colors live on the GPU with zero shader recompile or texture cloning. */
+  setColors(palette: Partial<MicroStrandColorPalette>): void {
+    if (this.disposed) return;
+    const upperLashHex = parseHexColor(palette.upperLashHex);
+    const lowerLashHex = parseHexColor(palette.lowerLashHex);
+    const browHex = parseHexColor(palette.browHex);
+    const hairlineHex = parseHexColor(palette.hairlineHex);
+    const flyawayHex = parseHexColor(palette.flyawayHex);
+    if (upperLashHex) this.currentColors.upperLashHex = upperLashHex;
+    if (lowerLashHex) this.currentColors.lowerLashHex = lowerLashHex;
+    if (browHex) this.currentColors.browHex = browHex;
+    if (hairlineHex) this.currentColors.hairlineHex = hairlineHex;
+    if (flyawayHex) this.currentColors.flyawayHex = flyawayHex;
+    if (isValidTintTuple(palette.transmittedTint)) {
+      this.currentColors.transmittedTint = [
+        palette.transmittedTint[0],
+        palette.transmittedTint[1],
+        palette.transmittedTint[2],
+      ];
+    }
+    this.ribbonMaterial.applyColors(palette);
+  }
+
+  /** Reset all micro-strand fiber uniforms back to `DEFAULT_MICRO_STRAND_COLORS`. */
+  resetColors(): void {
+    this.setColors(DEFAULT_MICRO_STRAND_COLORS);
+  }
 
   setTier(tier: MicroStrandTier): void {
     if (this.disposed) return;

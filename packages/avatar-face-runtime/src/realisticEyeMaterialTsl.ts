@@ -1,5 +1,5 @@
 import {
-  AdditiveBlending, Color, EquirectangularReflectionMapping, MeshStandardMaterial, Node, Vector2,
+  AdditiveBlending, Color, EquirectangularReflectionMapping, MeshStandardMaterial, Node, Vector2, Vector3,
   type ColorRepresentation, type LightingModelDirectInput, type Material, type MeshPhysicalNodeMaterial,
   type MeshStandardNodeMaterial, type NodeBuilder, type Texture, type UniformNode,
 } from 'three/webgpu';
@@ -14,6 +14,91 @@ import {
   StudioLightingModel, StudioPhysicalNodeMaterial, StudioStandardNodeMaterial, assertTextureFormat,
 } from './avatarMaterialNodes.ts';
 
+/** Declarative ocular appearance palette for realistic portrait eyes (iris, sclera, cornea, tear line, caruncle, conjunctiva). */
+export interface PortraitEyePalette {
+  /** Multiplicative iris albedo tint hex (default '#ffffff' preserves authored iris map). */
+  irisTintHex?: string;
+  /** Sclera tint hex (default '#ebe0d6'). */
+  scleraTintHex?: string;
+  /** Outer limbal ring darkening [0, 1] (default 0.38). */
+  limbalDarken?: number;
+  /** Opposite-side refracted iris caustic / translucent SSS strength [0, 1] (default 0.48). */
+  irisSssStrength?: number;
+  /** Linear RGB iris caustic tint multiplier (default [1.16, 1.01, 0.84]). */
+  irisCausticTint?: readonly [number, number, number];
+  /** Baseline pupil dilation scale [0.65, 1.45] (default 1.08). */
+  pupilScale?: number;
+  /** Moist sclera roughness (default 0.16, or authored GLB eye roughness when bound). */
+  scleraRoughness?: number;
+  /** Matte iris stroma roughness (default 0.44). */
+  irisRoughness?: number;
+  /** Upper orbital eyelid shadow strength [0, 1] (default 0.78). */
+  upperLidShadow?: number;
+  /** Lower orbital eyelid shadow strength [0, 1] (default 0.24). */
+  lowerLidShadow?: number;
+  /** Cornea dome roughness (default 0.018). */
+  corneaRoughness?: number;
+  /** Cornea specular intensity multiplier (default 1.0). */
+  corneaSpecularIntensity?: number;
+  /** Cornea refractive index (default 1.376). */
+  corneaIor?: number;
+  /** Tear-line meniscus roughness (default 0.025). */
+  tearLineRoughness?: number;
+  /** Tear-line meniscus specular intensity (default 1.15). */
+  tearLineSpecularIntensity?: number;
+  /** Tear-line meniscus concave normal strength [0, 1] (default 0.65). */
+  tearLineMeniscusStrength?: number;
+  /** Medial canthus caruncle tint hex (default '#ba746f' or authored GLB color). */
+  caruncleHex?: string;
+  /** Conjunctiva sclera-edge ivory hex (default derived from GLB color * scleraTint or '#c3a89c'). */
+  conjunctivaIvoryHex?: string;
+  /** Conjunctiva orbital recess pink hex (default '#b8857d'). */
+  conjunctivaRecessHex?: string;
+}
+
+/** Default studio realistic eye palette matching the shipping portrait calibration. */
+export const DEFAULT_PORTRAIT_EYE_PALETTE: Readonly<{
+  irisTintHex: string;
+  scleraTintHex: string;
+  limbalDarken: number;
+  irisSssStrength: number;
+  irisCausticTint: readonly [number, number, number];
+  pupilScale: number;
+  scleraRoughness: number;
+  irisRoughness: number;
+  upperLidShadow: number;
+  lowerLidShadow: number;
+  corneaRoughness: number;
+  corneaSpecularIntensity: number;
+  corneaIor: number;
+  tearLineRoughness: number;
+  tearLineSpecularIntensity: number;
+  tearLineMeniscusStrength: number;
+  caruncleHex: string;
+  conjunctivaIvoryHex: string;
+  conjunctivaRecessHex: string;
+}> = Object.freeze({
+  irisTintHex: '#ffffff',
+  scleraTintHex: '#ebe0d6',
+  limbalDarken: 0.38,
+  irisSssStrength: 0.48,
+  irisCausticTint: Object.freeze([1.16, 1.01, 0.84] as const),
+  pupilScale: 1.08,
+  scleraRoughness: 0.16,
+  irisRoughness: 0.44,
+  upperLidShadow: 0.78,
+  lowerLidShadow: 0.24,
+  corneaRoughness: 0.018,
+  corneaSpecularIntensity: 1.0,
+  corneaIor: 1.376,
+  tearLineRoughness: 0.025,
+  tearLineSpecularIntensity: 1.15,
+  tearLineMeniscusStrength: 0.65,
+  caruncleHex: '#ba746f',
+  conjunctivaIvoryHex: '#c3a89c',
+  conjunctivaRecessHex: '#b8857d',
+});
+
 export interface RealisticEyeMaterialOptions {
   /** One projected sRGB iris/sclera tile, using glTF UVs with V = 0 at the top. */
   map?: Texture | null;
@@ -24,9 +109,13 @@ export interface RealisticEyeMaterialOptions {
   irisUvLinear?: boolean;
   pupilScale?: number;
   limbalDarken?: number;
+  /** Multiplicative tint applied strictly to the iris region (default '#ffffff'). */
+  irisTint?: ColorRepresentation;
   scleraTint?: ColorRepresentation;
   /** Opposite-side concave refracted iris caustic / translucent SSS strength. */
   irisSssStrength?: number;
+  /** Linear RGB iris caustic tint multiplier (default [1.16, 1.01, 0.84]). */
+  irisCausticTint?: readonly [number, number, number] | Vector3;
   upperLidShadow?: number;
   lowerLidShadow?: number;
   upperLidClearance?: number;
@@ -36,6 +125,8 @@ export interface RealisticEyeMaterialOptions {
   blinkAmount?: number;
   /** Moist sclera roughness. Iris stroma stays matte behind the cornea. */
   eyeRoughness?: number;
+  /** Matte iris stroma roughness behind the cornea (default 0.44). */
+  irisRoughness?: number;
 }
 
 export interface RealisticLidState {
@@ -52,6 +143,7 @@ const CORNEA_IOR = 1.376;
 const PUPIL_BASE_RADIUS = 0.30;
 const LEGACY_UV_EXPONENT = 0.58;
 const ORBITAL_YAW_SCALE = 2.1;
+const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
 function lidClearances(wide = 0, squint = 0) {
   const w = clamp01(wide), s = clamp01(squint);
@@ -173,7 +265,7 @@ export class RealisticEyeLightingModel extends StudioLightingModel {
     const bView = bitangentView as unknown as Node<'vec3'>;
     this.radial = tView.mul(point.x).add(bView.mul(point.y));
     this.concaveNormal = normalViewGeometry.sub(this.radial.mul(0.42)).normalize();
-    this.stromaColor = diffuseContribution.mul(vec3(1.16, 1.01, 0.84))
+    this.stromaColor = diffuseContribution.mul(eye.uIrisCausticTint)
       .mul(stromaRing).mul(eye.uIrisSssStrength.clamp()).mul(1 / Math.PI);
     this.specScale = mix(float(0.65), float(0.14), irisMask).mul(lidShadow).mul(socketShade);
   }
@@ -225,19 +317,24 @@ export class RealisticEyeMaterial extends StudioStandardNodeMaterial {
   readonly uIrisParallaxDepth = uniform(0.036).setName('uIrisParallaxDepth');
   readonly uIrisUvCenter = uniform(new Vector2(0.5, 0.5)).setName('uIrisUvCenter');
   readonly uIrisUvRadius = uniform(0.24).setName('uIrisUvRadius');
-  readonly uPupilScale = uniform(1.08).setName('uPupilScale');
-  readonly uLimbalDarken = uniform(0.38).setName('uLimbalDarken');
-  readonly uScleraTint = uniform(new Color('#ebe0d6')).setName('uScleraTint');
-  readonly uIrisSssStrength = uniform(0.48).setName('uIrisSssStrength');
-  readonly uUpperLidShadow = uniform(0.78).setName('uUpperLidShadow');
-  readonly uLowerLidShadow = uniform(0.24).setName('uLowerLidShadow');
+  readonly uPupilScale = uniform(DEFAULT_PORTRAIT_EYE_PALETTE.pupilScale).setName('uPupilScale');
+  readonly uLimbalDarken = uniform(DEFAULT_PORTRAIT_EYE_PALETTE.limbalDarken).setName('uLimbalDarken');
+  readonly uIrisTint = uniform(new Color(DEFAULT_PORTRAIT_EYE_PALETTE.irisTintHex)).setName('uIrisTint');
+  readonly uScleraTint = uniform(new Color(DEFAULT_PORTRAIT_EYE_PALETTE.scleraTintHex)).setName('uScleraTint');
+  readonly uIrisSssStrength = uniform(DEFAULT_PORTRAIT_EYE_PALETTE.irisSssStrength).setName('uIrisSssStrength');
+  readonly uIrisCausticTint = uniform(
+    new Vector3(...DEFAULT_PORTRAIT_EYE_PALETTE.irisCausticTint),
+  ).setName('uIrisCausticTint');
+  readonly uUpperLidShadow = uniform(DEFAULT_PORTRAIT_EYE_PALETTE.upperLidShadow).setName('uUpperLidShadow');
+  readonly uLowerLidShadow = uniform(DEFAULT_PORTRAIT_EYE_PALETTE.lowerLidShadow).setName('uLowerLidShadow');
   readonly uUpperLidClearance = uniform(1).setName('uUpperLidClearance');
   readonly uLowerLidClearance = uniform(1).setName('uLowerLidClearance');
   readonly uGazePitch = uniform(0).setName('uGazePitch');
   readonly uGazeYaw = uniform(0).setName('uGazeYaw');
   readonly uBlinkAmount = uniform(0).setName('uBlinkAmount');
-  readonly uEyeRoughness = uniform(0.16).setName('uEyeRoughness');
+  readonly uEyeRoughness = uniform(DEFAULT_PORTRAIT_EYE_PALETTE.scleraRoughness).setName('uEyeRoughness');
   irisUvLinear: boolean;
+  irisRoughness: number;
   private lightingCtx!: EyeLightingContext;
 
   constructor(options: RealisticEyeMaterialOptions = {}) {
@@ -246,13 +343,22 @@ export class RealisticEyeMaterial extends StudioStandardNodeMaterial {
     this.map = options.map ?? null;
     assertTextureFormat(this.map, 'Eye albedo', { ldr: true });
     this.irisUvLinear = options.irisUvLinear ?? true;
+    this.irisRoughness = options.irisRoughness !== undefined && Number.isFinite(options.irisRoughness)
+      ? clamp01(options.irisRoughness)
+      : DEFAULT_PORTRAIT_EYE_PALETTE.irisRoughness;
     this.uIrisParallaxDepth.value = options.irisParallaxDepth ?? this.uIrisParallaxDepth.value;
     if (options.irisUvCenter) this.uIrisUvCenter.value.copy(options.irisUvCenter);
     this.uIrisUvRadius.value = options.irisUvRadius ?? this.uIrisUvRadius.value;
     this.setPupilScale(options.pupilScale ?? this.uPupilScale.value);
     this.uLimbalDarken.value = options.limbalDarken ?? this.uLimbalDarken.value;
+    if (options.irisTint !== undefined) this.uIrisTint.value.set(options.irisTint);
     if (options.scleraTint !== undefined) this.uScleraTint.value.set(options.scleraTint);
     this.uIrisSssStrength.value = clamp01(options.irisSssStrength ?? this.uIrisSssStrength.value);
+    if (options.irisCausticTint instanceof Vector3) {
+      this.uIrisCausticTint.value.copy(options.irisCausticTint);
+    } else if (Array.isArray(options.irisCausticTint) && options.irisCausticTint.length === 3) {
+      this.uIrisCausticTint.value.set(options.irisCausticTint[0], options.irisCausticTint[1], options.irisCausticTint[2]);
+    }
     this.uUpperLidShadow.value = options.upperLidShadow ?? this.uUpperLidShadow.value;
     this.uLowerLidShadow.value = options.lowerLidShadow ?? this.uLowerLidShadow.value;
     this.uUpperLidClearance.value = options.upperLidClearance ?? 1;
@@ -262,6 +368,39 @@ export class RealisticEyeMaterial extends StudioStandardNodeMaterial {
     this.uBlinkAmount.value = clamp01(options.blinkAmount ?? 0);
     this.uEyeRoughness.value = options.eyeRoughness ?? this.uEyeRoughness.value;
     this.setupEyeNodes();
+  }
+
+  /** Update iris, sclera, limbal, caustic and lid-shadow uniforms live on the GPU without shader recompile. */
+  applyEyePalette(palette: Partial<PortraitEyePalette>): void {
+    if (typeof palette.irisTintHex === 'string' && HEX_COLOR_RE.test(palette.irisTintHex.trim())) {
+      this.uIrisTint.value.set(palette.irisTintHex.trim());
+    }
+    if (typeof palette.scleraTintHex === 'string' && HEX_COLOR_RE.test(palette.scleraTintHex.trim())) {
+      this.uScleraTint.value.set(palette.scleraTintHex.trim());
+    }
+    if (typeof palette.limbalDarken === 'number' && Number.isFinite(palette.limbalDarken)) {
+      this.uLimbalDarken.value = clamp01(palette.limbalDarken);
+    }
+    if (typeof palette.irisSssStrength === 'number' && Number.isFinite(palette.irisSssStrength)) {
+      this.uIrisSssStrength.value = clamp01(palette.irisSssStrength);
+    }
+    if (Array.isArray(palette.irisCausticTint) && palette.irisCausticTint.length === 3
+      && palette.irisCausticTint.every(v => typeof v === 'number' && Number.isFinite(v) && v >= 0)) {
+      this.uIrisCausticTint.value.set(palette.irisCausticTint[0], palette.irisCausticTint[1], palette.irisCausticTint[2]);
+    }
+    if (typeof palette.pupilScale === 'number' && Number.isFinite(palette.pupilScale)) {
+      this.setPupilScale(palette.pupilScale);
+    }
+    if (typeof palette.scleraRoughness === 'number' && Number.isFinite(palette.scleraRoughness)) {
+      this.uEyeRoughness.value = clamp01(palette.scleraRoughness);
+      this.roughness = this.uEyeRoughness.value;
+    }
+    if (typeof palette.upperLidShadow === 'number' && Number.isFinite(palette.upperLidShadow)) {
+      this.uUpperLidShadow.value = clamp01(palette.upperLidShadow);
+    }
+    if (typeof palette.lowerLidShadow === 'number' && Number.isFinite(palette.lowerLidShadow)) {
+      this.uLowerLidShadow.value = clamp01(palette.lowerLidShadow);
+    }
   }
 
   setPupilScale(scale: number): void {
@@ -283,13 +422,16 @@ export class RealisticEyeMaterial extends StudioStandardNodeMaterial {
     MeshStandardMaterial.prototype.copy.call(this, source);
     this.envNode = source.envNode;
     this.irisUvLinear = source.irisUvLinear;
+    this.irisRoughness = source.irisRoughness;
     for (const key of [
       'uIrisParallaxDepth', 'uIrisUvRadius', 'uPupilScale', 'uLimbalDarken', 'uIrisSssStrength',
       'uUpperLidShadow', 'uLowerLidShadow', 'uUpperLidClearance', 'uLowerLidClearance',
       'uGazePitch', 'uGazeYaw', 'uBlinkAmount', 'uEyeRoughness',
     ] as const) this[key].value = source[key].value;
     this.uIrisUvCenter.value.copy(source.uIrisUvCenter.value);
+    this.uIrisTint.value.copy(source.uIrisTint.value);
     this.uScleraTint.value.copy(source.uScleraTint.value);
+    this.uIrisCausticTint.value.copy(source.uIrisCausticTint.value);
     this.setupEyeNodes();
     this.needsUpdate = true;
     return this;
@@ -298,12 +440,13 @@ export class RealisticEyeMaterial extends StudioStandardNodeMaterial {
   private setupEyeNodes(): void {
     const { uvPoint, point, r, rSrc, iris, dilated, sampleUV } = irisCoordinates(this);
     const sclera = this.uScleraTint.rgb;
+    const irisTint = this.uIrisTint.rgb;
     const stroma = smoothstep(0.96, 1.04, r).oneMinus();
     const base: Node<'vec3'> = this.map
-      ? texture(this.map, sampleUV).rgb.mul(mix(sclera, vec3(1), iris))
-      : mix(sclera, proceduralIris(dilated), stroma);
+      ? texture(this.map, sampleUV).rgb.mul(mix(sclera, irisTint, iris))
+      : mix(sclera, proceduralIris(dilated).mul(irisTint), stroma);
 
-    // Subtle tonal depth inside the iris preserves rich blue-slate fiber contrast under AgX.
+    // Subtle tonal depth inside the iris preserves fiber contrast under AgX.
     const deepBase = mix(base, base.max(0).pow(vec3(1.24)), stroma);
     // Strictly darken the outer limbal band [0.76..1.00] fading cleanly to 1.0 in the sclera.
     const limbalBand = smoothstep(0.76, 0.98, r).mul(smoothstep(0.98, 1.08, r).oneMinus());
@@ -325,7 +468,7 @@ export class RealisticEyeMaterial extends StudioStandardNodeMaterial {
     this.normalNode = materialNormal;
     this.aoNode = corner.mul(0.42).oneMinus().mul(lidShadow);
     this.roughness = this.uEyeRoughness.value;
-    this.roughnessNode = mix(this.uEyeRoughness.clamp(0.06, 0.8), float(0.44), stroma);
+    this.roughnessNode = mix(this.uEyeRoughness.clamp(0.06, 0.8), float(this.irisRoughness), stroma);
     this.metalness = 0;
   }
 
@@ -393,6 +536,7 @@ export type RealisticCorneaMaterial = MeshPhysicalNodeMaterial & {
   readonly uGazePitch: UniformNode<'float', number>;
   readonly uGazeYaw: UniformNode<'float', number>;
   readonly uBlinkAmount: UniformNode<'float', number>;
+  readonly uSpecularIntensity: UniformNode<'float', number>;
   setLidState(state: RealisticLidState): void;
 };
 
@@ -430,6 +574,7 @@ export function createRealisticCorneaMaterial(options: RealisticCorneaMaterialOp
   const uGazePitch = uniform(gazePitch).setName('uGazePitch');
   const uGazeYaw = uniform(gazeYaw).setName('uGazeYaw');
   const uBlinkAmount = uniform(clamp01(blinkAmount)).setName('uBlinkAmount');
+  const uSpecularIntensity = uniform(Math.max(0, specularIntensity)).setName('uSpecularIntensity');
 
   // Use bind-space eyeball normal rather than cornea UV radius so lid occlusion
   // matches physical corneal elevation regardless of the cornea mesh UV chart.
@@ -451,10 +596,11 @@ export function createRealisticCorneaMaterial(options: RealisticCorneaMaterialOp
   // Apply lidMask once in linear space on specularIntensityNode so Standard and Desktop Ultra
   // attenuate upper-lid reflections identically without squaring lidMask.
   material.opacityNode = materialOpacity.clamp();
-  material.specularIntensityNode = float(specularIntensity).mul(lidMask).mul(frontDome);
+  material.specularIntensityNode = uSpecularIntensity.max(0).mul(lidMask).mul(frontDome);
 
   return Object.assign(material, {
     uIrisUvCenter, uIrisUvRadius, uUpperLidShadow, uUpperLidClearance, uGazePitch, uGazeYaw, uBlinkAmount,
+    uSpecularIntensity,
     setLidState({ blink = 0, wide = 0, squint = 0, gazePitch: gp = 0, gazeYaw: gy = 0 }: RealisticLidState) {
       uBlinkAmount.value = clamp01(blink);
       uUpperLidClearance.value = lidClearances(wide, squint).upper;
@@ -468,12 +614,16 @@ export interface RealisticTearLineMaterialOptions extends RealisticWetEyeMateria
   meniscusStrength?: number;
 }
 
+export type RealisticTearLineMaterial = MeshPhysicalNodeMaterial & {
+  readonly uMeniscusStrength: UniformNode<'float', number>;
+};
+
 /**
  * Premultiplied-alpha single-lobe lower-lid capillary meniscus.
  * Concave perturbation `-(2v - 1)` tilts lower-lid side (`v < 0.5`) up `+Y` and
  * globe side (`v > 0.5`) down `-Y` to reinforce the baked meniscus cleanly.
  */
-export function createRealisticTearLineMaterial(options: RealisticTearLineMaterialOptions = {}) {
+export function createRealisticTearLineMaterial(options: RealisticTearLineMaterialOptions = {}): RealisticTearLineMaterial {
   const {
     meniscusStrength = 0.65,
     color = 0x000000,
@@ -514,13 +664,14 @@ export interface RealisticCaruncleMaterialOptions {
 export type RealisticCaruncleMaterial = MeshPhysicalNodeMaterial & {
   readonly uBlinkAmount: UniformNode<'float', number>;
   readonly uBlinkAmountRight: UniformNode<'float', number>;
+  readonly uCaruncleColor: UniformNode<'color', Color>;
   setLidState(left: RealisticLidState, right?: RealisticLidState): void;
 };
 
 /** Moist pinkish fleshy medial canthus caruncle with subtle wet specular and blink darkening. */
 export function createRealisticCaruncleMaterial(options: RealisticCaruncleMaterialOptions = {}): RealisticCaruncleMaterial {
   const {
-    color = '#ba746f',
+    color = DEFAULT_PORTRAIT_EYE_PALETTE.caruncleHex,
     roughness = 0.24,
     clearcoat = 0.28,
     clearcoatRoughness = 0.14,
@@ -540,12 +691,12 @@ export function createRealisticCaruncleMaterial(options: RealisticCaruncleMateri
   // Caruncle UV.y runs from medial duct (0) toward the recessed conjunctival fold (1).
   const recess = smoothstep(0.05, 0.35, uv().y).mul(smoothstep(0.95, 0.60, uv().y));
   const lidShade = mix(float(0.84), float(0.32), blink);
-  const base = uniform(material.color).rgb;
-  material.colorNode = base.mul(mix(float(0.76), float(1), recess)).mul(lidShade);
+  const uCaruncleColor = uniform(material.color).setName('uCaruncleColor');
+  material.colorNode = uCaruncleColor.rgb.mul(mix(float(0.76), float(1), recess)).mul(lidShade);
   material.aoNode = mix(float(0.54), float(0.86), recess).mul(lidShade);
 
   return Object.assign(material, {
-    uBlinkAmount, uBlinkAmountRight,
+    uBlinkAmount, uBlinkAmountRight, uCaruncleColor,
     setLidState(left: RealisticLidState, right: RealisticLidState = left) {
       uBlinkAmount.value = clamp01(left.blink ?? 0);
       uBlinkAmountRight.value = clamp01(right.blink ?? 0);
@@ -575,6 +726,9 @@ export type RealisticConjunctivaMaterial = MeshStandardNodeMaterial & {
   readonly uLowerLidClearanceRight: UniformNode<'float', number>;
   readonly uUpperLidShadow: UniformNode<'float', number>;
   readonly uLowerLidShadow: UniformNode<'float', number>;
+  readonly uIvoryColor: UniformNode<'color', Color>;
+  readonly uRecessColor: UniformNode<'color', Color>;
+  readonly uConjunctivaRoughness: UniformNode<'float', number>;
   setLidState(left: RealisticLidState, right?: RealisticLidState): void;
 };
 
@@ -634,8 +788,8 @@ export function createRealisticConjunctivaMaterial(
   options: RealisticConjunctivaMaterialOptions = {},
 ): RealisticConjunctivaMaterial {
   const {
-    ivoryColor = '#c3a89c',
-    recessColor = '#b8857d',
+    ivoryColor = DEFAULT_PORTRAIT_EYE_PALETTE.conjunctivaIvoryHex,
+    recessColor = DEFAULT_PORTRAIT_EYE_PALETTE.conjunctivaRecessHex,
     roughness = 0.34,
     upperLidShadow = 0.78,
     lowerLidShadow = 0.28,
@@ -656,6 +810,9 @@ export function createRealisticConjunctivaMaterial(
   const uLowerLidClearanceRight = uniform(lowerLidClearance).setName('uLowerLidClearanceRight');
   const uUpperLidShadow = uniform(clamp01(upperLidShadow)).setName('uUpperLidShadow');
   const uLowerLidShadow = uniform(clamp01(lowerLidShadow)).setName('uLowerLidShadow');
+  const uIvoryColor = uniform(new Color(ivoryColor)).setName('uIvoryColor');
+  const uRecessColor = uniform(new Color(recessColor)).setName('uRecessColor');
+  const uConjunctivaRoughness = uniform(clamp01(roughness)).setName('uConjunctivaRoughness');
 
   const isLeft = positionGeometry.x.greaterThanEqual(0);
   const blink = isLeft.select(uBlinkAmount, uBlinkAmountRight);
@@ -678,13 +835,11 @@ export function createRealisticConjunctivaMaterial(
   const cornerShade = mix(float(0.93), float(0.76), canthusDepth);
   const socketAO = mix(float(0.90), float(0.74), canthusDepth).mul(lidVis);
 
-  const ivory = uniform(new Color(ivoryColor)).rgb;
-  const pink = uniform(new Color(recessColor)).rgb;
   // Pure surface reflectance: seamless peripheral sclera match at the globe edge
   // warming gently into moist pinkish-ivory toward the lateral canthus and medial plica.
-  material.colorNode = mix(ivory, pink, canthusDepth.mul(0.58));
+  material.colorNode = mix(uIvoryColor.rgb, uRecessColor.rgb, canthusDepth.mul(0.58));
   material.aoNode = socketAO;
-  material.roughnessNode = float(roughness);
+  material.roughnessNode = uConjunctivaRoughness.clamp(0.04, 1);
   const lightingCtx: ConjunctivaLightingContext = { lidVis, cornerShade };
   material.setupLightingModel = () => new RealisticConjunctivaLightingModel(lightingCtx);
 
@@ -692,6 +847,7 @@ export function createRealisticConjunctivaMaterial(
     uBlinkAmount, uUpperLidClearance, uLowerLidClearance,
     uBlinkAmountRight, uUpperLidClearanceRight, uLowerLidClearanceRight,
     uUpperLidShadow, uLowerLidShadow,
+    uIvoryColor, uRecessColor, uConjunctivaRoughness,
     setLidState(left: RealisticLidState, right: RealisticLidState = left) {
       const l = lidClearances(left.wide, left.squint);
       const rState = lidClearances(right.wide, right.squint);

@@ -9,8 +9,9 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from avatar_rig_kit import _gnm_export, _gnm_hair, portrait_face, portrait_skin
-from avatar_rig_kit import gnm_head_bust_baker as baker
+from avatar_portrait_gnm import _gnm_export, _gnm_hair, _gnm_io, portrait_face, portrait_skin
+from avatar_portrait_gnm import gnm_head_bust_baker as baker
+from avatar_rig_kit import _tooling as tooling
 from avatar_rig_kit.hair_card_gen import atlas_baker, curves_groom
 from avatar_rig_kit.normalize_humanoid_rig import _spring_extension
 
@@ -75,16 +76,24 @@ def test_portable_builders_and_legacy_baker_api():
     assert baker.triangle_distance_squared is portrait_face.triangle_distance_squared
     assert baker.surface_clearance is portrait_face.surface_clearance
     assert baker.Sweep is _gnm_hair.Sweep
+    assert _gnm_io.CLIPS is tooling.STUDY_CLIPS
 
 
 def test_cli_import_is_lazy_and_preserves_all_stage_names(tmp_path):
     # The native dependency graph, local checkpoints and private input photo
     # must never be required merely to inspect or import the public API.
     filename = Path(baker.__file__).resolve()
-    env = {**os.environ, "GNM_BAKE_WORK": str(tmp_path / "work")}
+    repo_root = filename.parents[3]
+    env = {
+        **os.environ,
+        "GNM_BAKE_WORK": str(tmp_path / "work"),
+        "PYTHONPATH": os.pathsep.join(
+            [str(repo_root / "python/avatar_portrait_gnm"), str(repo_root / "python/avatar_rig_kit")]
+        ),
+    }
     code = """
 import sys
-from avatar_rig_kit import gnm_head_bust_baker, portrait_face, portrait_skin
+from avatar_portrait_gnm import gnm_head_bust_baker, portrait_face, portrait_skin
 from avatar_rig_kit.hair_card_gen import atlas_baker, curves_groom
 assert not {'bpy', 'jax', 'gnm', 'cv2', 'scipy', 'trimesh'}.intersection(sys.modules)
 """

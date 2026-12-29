@@ -12,30 +12,7 @@ import math
 from dataclasses import dataclass
 
 import numpy as np
-
 from avatar_rig_kit._face3d import ARKIT_NAMES as CHANNELS
-from avatar_rig_kit._gnm_eyes import (
-    APEX_MM,
-    IRIS_UV_CENTER,
-    IRIS_UV_RADIUS,
-    globe_geometry,
-    iris_texture,
-    ocular_frame,
-)
-from avatar_rig_kit._gnm_lips import (
-    _SEAL_SLOPE,
-    ORAL_CENTER,
-    WET_RADII,
-    _fit_lip_returns,
-    _lip_rings,
-    _stations,
-    articulate_lips,
-    condition_cheeks,
-    lip_contact_rows,
-    lip_faces,
-    lip_loops,
-    triangulate_corners,
-)
 from avatar_rig_kit._portrait import (
     OrthographicCamera,
     Part,
@@ -53,6 +30,34 @@ from avatar_rig_kit._portrait import (
     unit,
     use_winding,
 )
+
+from avatar_portrait_gnm._gnm_eyes import (
+    APEX_MM,
+    IRIS_UV_CENTER,
+    IRIS_UV_RADIUS,
+    globe_geometry,
+    iris_texture,
+    ocular_frame,
+)
+from avatar_portrait_gnm._gnm_lips import (
+    _SEAL_SLOPE,
+    ORAL_CENTER,
+    WET_RADII,
+    _fit_lip_returns,
+    _lip_rings,
+    _stations,
+    articulate_lips,
+    condition_cheeks,
+    lip_contact_rows,
+    lip_faces,
+    lip_loops,
+    triangulate_corners,
+)
+from avatar_portrait_gnm.subject_config import default_subject_config
+
+_SUBJECT = default_subject_config()
+_FACE_CFG = _SUBJECT.face_geometry
+_LANDMARKS = _SUBJECT.landmarks
 
 __all__ = [
     "CONJUNCTIVA_COLOR",
@@ -196,7 +201,7 @@ def loop_pair(loop, start):
 def feature_loops(h):
     # Work at the wet/dry margin. The next ring out seats lash roots.
     eye = boundaries(h.faces[h.g["eye_sockets"][h.faces].all(1)])[0]
-    eye = loop_pair(eye, 552)
+    eye = loop_pair(eye, _LANDMARKS.eye_socket_start_vertex)
     if h.xyz[eye[0, 10], 1] < h.xyz[eye[1, 10], 1]:
         eye = eye[::-1]
     quads = h.model["quads"]
@@ -744,7 +749,7 @@ def bind_mouth_floor(h, skin, frame):
     # Follow the pinned GNM boundary past the two sides of the palate UV cut.
     require(
         len(ring) == 68
-        and skin.source[ring[0]] == 5726
+        and skin.source[ring[0]] == _LANDMARKS.palate_seam_start_vertex
         and np.array_equal(skin.source[ring[17:21]], skin.source[ring[25:21:-1]]),
         "Unexpected palate seam or orientation",
     )
@@ -1157,18 +1162,16 @@ def tear_line(h, skin, bindings):
     )
 
 
-def brow_positions(cam, side, count):
+def brow_positions(cam, side, count, *, subject=None):
     from scipy.interpolate import CubicSpline
 
+    cfg = _FACE_CFG if subject is None else subject.face_geometry
     # The faint undertone remains on the skin. Trace the natural rise, arch
     # and narrow tail from the lower edge of the reference brows in pixels.
-    knots = np.array(
-        [[434, 396], [454, 389], [478, 377], [506, 368], [531, 363], [551, 364], [570, 370], [588, 381]],
-        float,
-    )
+    knots = np.array(cfg.brow_left_knots_px, float)
     if side == "R":
-        knots[:, 0] = 760 - knots[:, 0]
-        knots[:, 1] += [1, -1, -2, 0, 1, 1, 0, 1]
+        knots[:, 0] = cfg.brow_right_mirror_x - knots[:, 0]
+        knots[:, 1] += cfg.brow_right_dy_px
     t = np.linspace(0, 1, count)
     u = np.linspace(0, 1, len(knots))
     return CubicSpline(u, knots, bc_type="natural")(t)
@@ -1416,8 +1419,8 @@ def curved_clusters(base, morph, norm, idx, weights, sign):
 
 
 # Match the mean linear color of the decoded sclera at its visible return.
-CONJUNCTIVA_COLOR = (0.647, 0.545, 0.511, 1.0)
-CONJUNCTIVA_ROUGHNESS = 0.45
+CONJUNCTIVA_COLOR = _FACE_CFG.conjunctiva_color
+CONJUNCTIVA_ROUGHNESS = _FACE_CFG.conjunctiva_roughness
 
 
 def _socket_hoops(sign):
@@ -1780,7 +1783,7 @@ def _close_lids(h, skin, frame):
         target[ids] = (closed - world[ids]).astype(float) @ frame.rotation
 
 
-def build_head(h, data, frame, cams, *, skin_vertices=3824):
+def build_head(h, data, frame, cams, *, skin_vertices=_FACE_CFG.skin_vertices):
     """Return the skinned head parts and the surface attachments used by QA."""
     from avatar_rig_kit._face3d_split import split_budget
 
@@ -1885,10 +1888,10 @@ def mouth_maps():
     return {"teeth_gums": teeth, "tongue": hue}
 
 
-FIBER_SRGB = {"Eyelash_Upper": (20, 14, 12), "Eyelash_Lower": (36, 26, 23), "Eyebrow": (102, 86, 72)}
-FIBER_ROUGHNESS = {"Eyelash_Upper": 0.79, "Eyelash_Lower": 0.76, "Eyebrow": 0.71}
-CREPE_ROUGHNESS = 0.52
-CREPE_NORMAL_SCALE = 0.57
+FIBER_SRGB = dict(_FACE_CFG.fiber_srgb)
+FIBER_ROUGHNESS = dict(_FACE_CFG.fiber_roughness)
+CREPE_ROUGHNESS = _FACE_CFG.crepe_roughness
+CREPE_NORMAL_SCALE = _FACE_CFG.crepe_normal_scale
 
 
 def fiber_masks():
@@ -1948,8 +1951,9 @@ def fiber_masks():
         yield name, rgba
 
 
-def crepe_maps():
+def crepe_maps(*, subject=None):
     """Periodic cross-woven silk crepe, with loosely twisted weft."""
+    cfg = _FACE_CFG if subject is None else subject.face_geometry
     rng = np.random.default_rng(902074)
     v, u = (np.mgrid[:256, :256].astype(np.float32) + 0.5) / 256
     warp = np.sin(2 * np.pi * (41 * u + 0.08 * np.sin(4 * np.pi * v)))
@@ -1962,7 +1966,7 @@ def crepe_maps():
     dy, dx = ((np.roll(h, -1, axis=k) - np.roll(h, 1, axis=k)) * 0.145 for k in (0, 1))
     n = unit(np.dstack((-dx, -dy, np.ones_like(h))))
     slub = 0.42 * np.sin(2 * np.pi * (u * 6 + 0.3 * np.sin(4 * np.pi * v)))
-    albedo = np.array([202.0, 194.0, 184.0]) + (3.65 * h + slub + 1.4 * fuzz)[..., None]
+    albedo = np.array(cfg.crepe_base_srgb, dtype=float) + (3.65 * h + slub + 1.4 * fuzz)[..., None]
     return {"studio_crepe": albedo, "studio_crepe_normal": 127.5 + 127.5 * n}
 
 

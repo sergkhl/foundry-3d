@@ -3,21 +3,22 @@
 from __future__ import annotations
 
 import numpy as np
-
-from avatar_rig_kit._gnm_export import (
-    DETAIL_TEXTURES,
-    STRAND_BYTES,
-    STRAND_COUNTS,
-    embedded_strands,
-    studio_hints,
-    texture_mips,
-)
-from avatar_rig_kit._gnm_io import DECODED, KTX_DIR, WORK, Frame, cache
 from avatar_rig_kit._portrait import bary, pixels, require, sample
 from avatar_rig_kit._tooling import ktx_extract_raw_level
 from avatar_rig_kit.cage_baker import verify_linear_uastc_tint_mask
 from avatar_rig_kit.hair_card_gen.atlas_baker import ATLAS_LANES, HAIR_CUTOFF, _lanes
-from avatar_rig_kit.portrait_face import jaw_silhouette_constraints
+
+from avatar_portrait_gnm._gnm_export import (
+    DETAIL_TEXTURES,
+    STRAND_BYTES,
+    STRAND_COUNTS,
+    embedded_strands,
+    portrait_appearance,
+    studio_hints,
+    texture_mips,
+)
+from avatar_portrait_gnm._gnm_io import DECODED, KTX_DIR, WORK, Frame, cache
+from avatar_portrait_gnm.portrait_face import jaw_silhouette_constraints
 
 
 def check_extras(path, doc):
@@ -41,6 +42,13 @@ def check_extras(path, doc):
         require(len(stream) == size and stream == source[key].tobytes(), "Corrupted " + field)
         batch[field] = i
     require(found == expected, "Missing material or strand hints")
+    expected_appearance = portrait_appearance()
+    root_appearance = doc.get("extras", {}).get("portraitAppearance")
+    scene_appearance = doc["scenes"][0].get("extras", {}).get("portraitAppearance")
+    if root_appearance is not None:
+        require(root_appearance == expected_appearance, "Mismatched root portraitAppearance extras")
+    if scene_appearance is not None:
+        require(scene_appearance == expected_appearance, "Mismatched scene portraitAppearance extras")
     require(not any("uri" in item for k in ("buffers", "images") for item in doc[k]), "External GLB data")
     return encoded
 

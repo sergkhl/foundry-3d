@@ -199,6 +199,313 @@
         }
       }
     },
+    "appearance": {
+      "type": "object",
+      "description": "Optional declarative appearance and speech calibration overrides synced from subject.toml.",
+      "additionalProperties": false,
+      "properties": {
+        "subjectConfigPath": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!/)(?!.*\\.\\.)(?!.*/Users/)(?!.*(?:^|/)reference(?:/|$))[A-Za-z0-9._/-]+\\.toml$"
+        },
+        "hairTintHex": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "hairCalibration": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "hairCenter": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": { "type": "number" }
+            },
+            "hairRadii": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": { "type": "number", "minimum": 0 }
+            },
+            "normalTransfer": { "type": "number", "minimum": 0, "maximum": 1 },
+            "anisotropy": { "type": "number", "minimum": 0, "maximum": 2 },
+            "specSharpness": { "type": "number", "minimum": 4, "maximum": 512 },
+            "secondaryStrength": { "type": "number", "minimum": 0, "maximum": 2 },
+            "rootAO": { "type": "number", "minimum": 0, "maximum": 1 },
+            "rimTransmission": { "type": "number", "minimum": 0, "maximum": 2 },
+            "fiberDetail": { "type": "number", "minimum": 0, "maximum": 1 }
+          }
+        },
+        "lipWetStrength": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "lipWetRoughness": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "microStrandColors": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "upperLashHex": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$"
+            },
+            "lowerLashHex": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$"
+            },
+            "browHex": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$"
+            },
+            "hairlineHex": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$"
+            },
+            "flyawayHex": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$"
+            },
+            "transmittedTint": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "number",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "eyePalette": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "irisTintHex": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$"
+            },
+            "scleraTintHex": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$"
+            },
+            "limbalDarken": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "irisSssStrength": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "irisCausticTint": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "number",
+                "minimum": 0
+              }
+            },
+            "pupilScale": {
+              "type": "number",
+              "minimum": 0.65,
+              "maximum": 1.45
+            },
+            "scleraRoughness": {
+              "type": "number",
+              "minimum": 0.04,
+              "maximum": 1
+            },
+            "irisRoughness": {
+              "type": "number",
+              "minimum": 0.04,
+              "maximum": 1
+            },
+            "upperLidShadow": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "lowerLidShadow": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "corneaRoughness": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "corneaSpecularIntensity": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 4
+            },
+            "corneaIor": {
+              "type": "number",
+              "minimum": 1,
+              "maximum": 2.5
+            },
+            "tearLineRoughness": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "tearLineSpecularIntensity": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 4
+            },
+            "tearLineMeniscusStrength": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "caruncleHex": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$"
+            },
+            "conjunctivaIvoryHex": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$"
+            },
+            "conjunctivaRecessHex": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$"
+            }
+          }
+        },
+        "speechCalibration": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "profile": {
+              "type": "string",
+              "minLength": 1
+            },
+            "archetype": {
+              "type": "string",
+              "enum": ["realistic", "stylized"]
+            },
+            "aperture": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "lowerRatio": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 2
+                },
+                "upperRatio": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 2
+                },
+                "funnelRatio": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 2
+                },
+                "softKnee": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 1
+                },
+                "maxAperture": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 1
+                },
+                "maxJaw": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 1
+                },
+                "maxFunnel": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 1
+                },
+                "maxPucker": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 1
+                }
+              }
+            },
+            "gains": {
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "properties": {
+                "jawOpen": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 10
+                },
+                "lower": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 10
+                },
+                "upper": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 10
+                },
+                "mouthPucker": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 10
+                },
+                "mouthFunnel": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 10
+                },
+                "mouthClose": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 10
+                },
+                "mouthShrugUpper": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 10
+                }
+              }
+            },
+            "thresholds": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "energyFloor": { "type": "number", "minimum": 0, "maximum": 1 },
+                "energySaturation": { "type": "number", "minimum": 0, "maximum": 1 },
+                "jawNoiseFloor": { "type": "number", "minimum": 0, "maximum": 1 },
+                "puckerNoiseFloor": { "type": "number", "minimum": 0, "maximum": 1 },
+                "closeNoiseFloor": { "type": "number", "minimum": 0, "maximum": 1 },
+                "shrugNoiseFloor": { "type": "number", "minimum": 0, "maximum": 1 },
+                "lowerNoiseFloor": { "type": "number", "minimum": 0, "maximum": 1 },
+                "upperNoiseFloor": { "type": "number", "minimum": 0, "maximum": 1 },
+                "backVowelJawReduction": { "type": "number", "minimum": 0, "maximum": 1 },
+                "backVowelJawFloor": { "type": "number", "minimum": 0, "maximum": 1 },
+                "backVowelFunnelCoupling": { "type": "number", "minimum": 0, "maximum": 1 },
+                "funnelDriveFloor": { "type": "number", "minimum": 0, "maximum": 1 },
+                "backVowelLowerReduction": { "type": "number", "minimum": 0, "maximum": 1 },
+                "backVowelUpperReduction": { "type": "number", "minimum": 0, "maximum": 1 }
+              }
+            }
+          }
+        }
+      }
+    },
     "privacyZone": {
       "type": "string",
       "enum": ["local_only", "public_asset"]

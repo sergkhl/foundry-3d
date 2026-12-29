@@ -894,6 +894,238 @@ export function validateWave2WearableGlb(kind, gltf, label = 'wearable.glb') {
   throw new Error(`${label}: unknown Wave 2 wearable kind "${String(kind)}"`);
 }
 
+function stripTomlComment(line) {
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+    } else if (ch === '"') {
+      inString = true;
+    } else if (ch === '#') {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+function countUnquotedBrackets(text) {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+    } else if (ch === '"') {
+      inString = true;
+    } else if (ch === '[') {
+      depth += 1;
+    } else if (ch === ']') {
+      depth -= 1;
+    }
+  }
+  return depth;
+}
+
+function parseTomlValue(raw, label) {
+  const s = raw.trim();
+  if (s === 'true') return true;
+  if (s === 'false') return false;
+  if (s.startsWith('"') && s.endsWith('"')) {
+    return JSON.parse(s);
+  }
+  if (s.startsWith('[')) {
+    assert(s.endsWith(']'), `${label}: unterminated TOML array`);
+    const inner = s.slice(1, -1).trim();
+    if (!inner) return [];
+    const items = [];
+    let current = '';
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = 0; i < inner.length; i++) {
+      const ch = inner[i];
+      if (inString) {
+        current += ch;
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+      } else if (ch === '"') {
+        inString = true;
+        current += ch;
+      } else if (ch === '[') {
+        depth += 1;
+        current += ch;
+      } else if (ch === ']') {
+        depth -= 1;
+        current += ch;
+      } else if (ch === ',' && depth === 0) {
+        if (current.trim().length > 0) {
+          items.push(parseTomlValue(current, label));
+        }
+        current = '';
+      } else {
+        current += ch;
+      }
+    }
+    if (current.trim().length > 0) {
+      items.push(parseTomlValue(current, label));
+    }
+    return items;
+  }
+  if (/^[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(s)) {
+    const num = Number(s);
+    assert(Number.isFinite(num), `${label}: non-finite number ${s}`);
+    return num;
+  }
+  throw new Error(`${label}: unsupported TOML value "${s}"`);
+}
+
+export function parseSubjectToml(rawText, label = 'subject.toml') {
+  const root = {};
+  let currentTable = root;
+  const lines = rawText.split(/\r?\n/);
+
+  for (let i = 0; i < lines.length; i++) {
+    const cleaned = stripTomlComment(lines[i]).trim();
+    if (!cleaned) continue;
+
+    if (cleaned.startsWith('[[') && cleaned.endsWith(']]')) {
+      const parts = cleaned.slice(2, -2).trim().split('.');
+      let node = root;
+      for (let p = 0; p < parts.length - 1; p++) {
+        const part = parts[p].trim();
+        if (!isRecord(node[part])) node[part] = {};
+        node = node[part];
+      }
+      const last = parts[parts.length - 1].trim();
+      if (!Array.isArray(node[last])) node[last] = [];
+      const item = {};
+      node[last].push(item);
+      currentTable = item;
+      continue;
+    }
+
+    if (cleaned.startsWith('[') && cleaned.endsWith(']')) {
+      const parts = cleaned.slice(1, -1).trim().split('.');
+      let node = root;
+      for (const rawPart of parts) {
+        const part = rawPart.trim();
+        if (!isRecord(node[part])) node[part] = {};
+        node = node[part];
+      }
+      currentTable = node;
+      continue;
+    }
+
+    const eq = cleaned.indexOf('=');
+    assert(eq > 0, `${label}: expected key = value at line ${i + 1}`);
+    const key = cleaned.slice(0, eq).trim();
+    let valueStr = cleaned.slice(eq + 1).trim();
+    let balance = countUnquotedBrackets(valueStr);
+    while (balance > 0 && i + 1 < lines.length) {
+      i += 1;
+      const nextLine = stripTomlComment(lines[i]).trim();
+      if (nextLine) {
+        valueStr += ' ' + nextLine;
+        balance += countUnquotedBrackets(nextLine);
+      }
+    }
+    assert(balance === 0, `${label}: unbalanced array brackets for key "${key}"`);
+    currentTable[key] = parseTomlValue(valueStr, `${label}.${key}`);
+  }
+  return root;
+}
+
+export function validateSubjectToml(rawText, validateAppearance, options = {}, label = 'subject.toml') {
+  assert(!rawText.includes('/Users/'), `${label}: local /Users/ path is forbidden`);
+  assert(!/[A-Za-z]:\\/.test(rawText), `${label}: Windows absolute path is forbidden`);
+  assert(/^[\x09\x0a\x0d\x20-\x7e]*$/.test(rawText), `${label}: must use plain ASCII characters only`);
+
+  const doc = parseSubjectToml(rawText, label);
+  assert(doc.schema_version === '1.0.0', `${label}: expected schema_version === "1.0.0"`);
+  assert(isRecord(doc.subject), `${label}: missing [subject] table`);
+  assert(
+    typeof doc.subject.id === 'string' &&
+      /^[a-z0-9][a-z0-9-]*$/.test(doc.subject.id) &&
+      !doc.subject.id.endsWith('-v1'),
+    `${label}: invalid subject.id "${String(doc.subject.id)}"`,
+  );
+  if (options.expectedId) {
+    assert(
+      doc.subject.id === options.expectedId,
+      `${label}: subject.id "${doc.subject.id}" must match folder "${options.expectedId}"`,
+    );
+  }
+  assert(
+    doc.subject.style === 'realistic' || doc.subject.style === 'stylized',
+    `${label}: subject.style must be "realistic" or "stylized"`,
+  );
+  assert(
+    typeof doc.subject.glb_filename === 'string' &&
+      doc.subject.glb_filename.endsWith('.glb') &&
+      !doc.subject.glb_filename.includes('/') &&
+      !doc.subject.glb_filename.includes('..'),
+    `${label}: subject.glb_filename must be a plain relative .glb filename`,
+  );
+  assert(isVec3(doc.subject.eye_anchor), `${label}: subject.eye_anchor must be a finite [x, y, z] vector`);
+
+  assert(isRecord(doc.reference), `${label}: missing [reference] table`);
+  assert(
+    doc.reference.privacy_zone === 'local_only',
+    `${label}: reference.privacy_zone must be "local_only"`,
+  );
+  for (const field of ['front_side_filename', 'hair_style_filename']) {
+    const val = doc.reference[field];
+    assert(
+      typeof val === 'string' && val.length > 0 && !val.includes('/') && !val.includes('..') && !val.includes('\\'),
+      `${label}: reference.${field} must be a plain relative filename`,
+    );
+  }
+
+  for (const section of [
+    'photo_rois',
+    'registration',
+    'landmarks',
+    'oral_uv',
+    'lip_seal',
+    'eye_calibration',
+    'hair_sampling',
+    'hair_groom',
+    'skin_projection',
+    'face_geometry',
+    'framing',
+    'materials',
+    'appearance',
+  ]) {
+    assert(isRecord(doc[section]), `${label}: missing required [${section}] table`);
+  }
+
+  assert(
+    validateAppearance(doc.appearance),
+    `${label} [appearance] failed tutor-bust.schema.json appearance validation: ${formatAjvErrors(validateAppearance.errors)}`,
+  );
+  return doc;
+}
+
 export function runContractsCheck() {
   const ajv = new Ajv2020({
     allErrors: true,
@@ -1048,6 +1280,19 @@ export function runContractsCheck() {
     tutorBustSchema.properties?.geometry?.properties?.morphVramMiB?.maximum <= SPLIT_HEAD_MAX_MORPH_VRAM_MIB,
     `Expected geometry.morphVramMiB.maximum <= ${SPLIT_HEAD_MAX_MORPH_VRAM_MIB} in contracts/tutor-bust.schema.json`,
   );
+  const appearanceSchema = tutorBustSchema.properties?.appearance;
+  assert(
+    isRecord(appearanceSchema) &&
+      isRecord(appearanceSchema.properties?.microStrandColors) &&
+      isRecord(appearanceSchema.properties?.eyePalette) &&
+      isRecord(appearanceSchema.properties?.speechCalibration) &&
+      isRecord(appearanceSchema.properties?.subjectConfigPath),
+    'Expected optional appearance subschema (microStrandColors, eyePalette, speechCalibration, subjectConfigPath) in contracts/tutor-bust.schema.json',
+  );
+  const validateAppearance = ajv.compile({
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    ...appearanceSchema,
+  });
 
   // 4. Validate assets-library/catalog.json against shared-asset-library.schema.json
   const catalogPath = resolve(ASSETS_DIR, 'catalog.json');
@@ -1230,6 +1475,10 @@ export function runContractsCheck() {
         const actualHash = sha256File(glbPath);
         assert(actualHash === manifest.sha256, `${relPath}: GLB sha256 mismatch on disk`);
       }
+      if (isRecord(manifest.appearance) && typeof manifest.appearance.subjectConfigPath === 'string') {
+        const cfgPath = resolve(dirname(manifestPath), manifest.appearance.subjectConfigPath);
+        assert(existsSync(cfgPath), `${relPath}: appearance.subjectConfigPath missing on disk: ${manifest.appearance.subjectConfigPath}`);
+      }
     } else {
       assert(
         validateAssetEntry(manifest),
@@ -1245,6 +1494,27 @@ export function runContractsCheck() {
 
   for (const id of catalogIds) {
     assert(seenManifestIds.has(id), `Catalog asset "${id}" has no corresponding manifest.json`);
+  }
+
+  // 6. Validate declarative tutor subject.toml manifests (including realistic-female/subject.toml)
+  const tutorsDir = resolve(ASSETS_DIR, 'tutors');
+  const realisticSubjectToml = resolve(tutorsDir, 'realistic-female', 'subject.toml');
+  assert(
+    existsSync(realisticSubjectToml),
+    'Missing required declarative subject manifest: assets-library/tutors/realistic-female/subject.toml',
+  );
+  for (const entry of readdirSync(tutorsDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+    const tomlPath = resolve(tutorsDir, entry.name, 'subject.toml');
+    if (!existsSync(tomlPath)) continue;
+    const relPath = relative(REPO_ROOT, tomlPath).replaceAll('\\', '/');
+    validateSubjectToml(
+      readFileSync(tomlPath, 'utf8'),
+      validateAppearance,
+      { expectedId: entry.name },
+      relPath,
+    );
+    console.log('OK', relPath);
   }
 }
 

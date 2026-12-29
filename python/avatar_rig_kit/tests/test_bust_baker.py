@@ -559,3 +559,97 @@ def test_locomotion_and_missing_vrm_fail_even_with_an_ok_pack_flag(delivery, mon
     invalid = {**verified, "extensionsUsed": ["VRMC_vrm", "EXT_meshopt_compression"]}
     with pytest.raises(ValueError, match="Missing VRM"):
         baker.verify_glb(path, p)
+
+
+def test_wave2_sources_and_body_hair_support(tmp_path):
+    # Wave 2 catalog omits legacy rig_blend, split_blend, and vrm_core_glb.
+    # Verify _sources resolves desktop runtime + Wave 2 hair cleanly and rejects -v1 IDs.
+    lib = ROOT / "assets-library"
+    hero_glb = lib / "bases/protagonist-human/protagonist_hero_desktop.glb"
+    hair_glb = lib / "wearables/protagonist-hair/hair_swept_part_desktop.glb"
+    if hero_glb.is_file() and hair_glb.is_file():
+        paths = baker._sources(baker.HUMAN, lib)
+        assert paths["desktop"] == hero_glb.resolve()
+        assert paths["hair"] == hair_glb.resolve()
+        assert "labels" not in paths and "raw" not in paths
+        for role in baker.HAIR_ROLES:
+            selected = baker._sources(baker.HUMAN, lib, hair_role=role)
+            assert selected["hair"].is_file()
+
+    with pytest.raises(ValueError, match="-v1"):
+        baker._sources(baker.HUMAN, lib, hair_asset="protagonist-hair-v1")
+
+    legacy_portrait = baker.Portrait("demo-bust", "Demo", "protagonist-human-v1", 5_000_000, 1.1, 0.38)
+    with pytest.raises(ValueError, match="-v1"):
+        baker._sources(legacy_portrait, lib)
+
+    # Verify _check_meshes accepts Wave 2 single-mesh Body_Hair with split Face/Body textures.
+    from avatar_rig_kit._gltf import Document
+
+    doc = Document()
+    pos = np.array([[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0]], dtype=np.float32)
+    nrm = np.tile([0.0, 0.0, 1.0], (3, 1)).astype(np.float32)
+    idx = np.array([0, 1, 2], dtype=np.uint16)
+    pos_acc = doc.add(pos, "VEC3", bounds=True)
+    nrm_acc = doc.add(nrm, "VEC3")
+    idx_acc = doc.add(idx, "SCALAR", 5123)
+    head_targets = []
+    for k in range(len(ARKIT)):
+        delta = np.zeros_like(pos)
+        delta[0, 1] = 0.001 + k * 0.0001
+        head_targets.append({"POSITION": doc.add(delta, "VEC3", sparse=True, bounds=True)})
+    doc.data["materials"] = [
+        {"name": "Face"},
+        {"name": "Body"},
+        {"name": "Hair_Cards", "alphaMode": "MASK", "alphaCutoff": 0.35},
+    ]
+    doc.data["meshes"] = [
+        {
+            "name": "Head",
+            "extras": {"targetNames": list(ARKIT)},
+            "primitives": [
+                {"attributes": {"POSITION": pos_acc}, "indices": idx_acc, "material": 0, "targets": head_targets}
+            ],
+        },
+        {
+            "name": "Body_Bust",
+            "primitives": [{"attributes": {"POSITION": pos_acc}, "indices": idx_acc, "material": 1}],
+        },
+        {
+            "name": "Body_Hair",
+            "primitives": [
+                {
+                    "attributes": {"POSITION": pos_acc, "_PROXY_NORMAL": nrm_acc},
+                    "indices": idx_acc,
+                    "material": 2,
+                }
+            ],
+        },
+    ]
+    verified = {
+        "textures": [
+            {
+                "name": "desktop_head_color",
+                "width": 1024,
+                "height": 1024,
+                "roles": ["color"],
+                "ktx2": {"codec": "ETC1S", "transferName": "srgb", "levels": 11, "expectedLevels": 11},
+            },
+            {
+                "name": "desktop_body_color",
+                "width": 1024,
+                "height": 1024,
+                "roles": ["color"],
+                "ktx2": {"codec": "ETC1S", "transferName": "srgb", "levels": 11, "expectedLevels": 11},
+            },
+            {
+                "name": "hair_albedo",
+                "width": 1024,
+                "height": 1024,
+                "roles": ["color"],
+                "ktx2": {"codec": "ETC1S", "transferName": "srgb", "levels": 11, "expectedLevels": 11},
+            },
+        ]
+    }
+    baker._check_meshes(doc, baker.HUMAN, verified)
+

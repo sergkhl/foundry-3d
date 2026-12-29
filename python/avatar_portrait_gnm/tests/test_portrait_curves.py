@@ -138,7 +138,7 @@ def test_native_hair_curves_apply_cc0_profile_and_preserve_guide_metadata(tmp_pa
     script = f"""
 import sys, bpy, numpy as np
 sys.dont_write_bytecode = True
-sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r})
+sys.path.insert(0, {str(Path(__file__).resolve().parents[3] / "python" / "avatar_rig_kit")!r})
 from avatar_rig_kit.hair_card_gen import HairGuide, curves_groom as groom
 guides = [
     HairGuide([[0, 0.1, 0.02], [0.08, 0.09, 0.04], [0.1, -0.1, 0.03]], 0.012, 3, "base"),
@@ -192,7 +192,7 @@ for guide in groom.read_hair_curves(obj):
 def test_portrait_prefix_keeps_all_five_fiber_types_and_binds_to_the_split_skin(monkeypatch):
     from types import SimpleNamespace
 
-    from avatar_rig_kit import _gnm_hair as hair
+    from avatar_portrait_gnm import _gnm_hair as hair
 
     # One fan per eye and material. Use identity coordinates with the same
     # eye anchor as the portrait rig, without loading a cached neutral mesh.
