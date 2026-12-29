@@ -1,5 +1,5 @@
 import { RenderPipeline, type Node, type UniformNode, type WebGPURenderer } from 'three/webgpu';
-import { Fn, If, ivec2, textureLoad, textureSize, uniform, uv, vec2 } from 'three/tsl';
+import { Fn, If, ivec2, renderOutput, rtt, textureLoad, textureSize, uniform, uv, vec2, vec4 } from 'three/tsl';
 import {
   DEFAULT_DESKTOP_ULTRA_RCAS_SHARPNESS,
   createDesktopUltraRcasNode,
@@ -59,8 +59,9 @@ export interface PortraitUltraPass {
 
 /**
  * Build the Desktop Ultra portrait post-processing pass: forward beauty + velocity MRT,
- * TRAA temporal reprojection, adaptive RCAS sharpening, and a silhouette disocclusion clamp
- * that suppresses single-pixel hair fireflies while preserving eye catchlights and skin detail.
+ * TRAA temporal reprojection, tone-mapped LDR conversion before adaptive RCAS sharpening
+ * (preventing FSR1 RCAS limiter inversion on HDR studio highlights), and a silhouette
+ * disocclusion clamp that suppresses single-pixel hair fireflies while preserving eye catchlights.
  */
 export function createPortraitUltraPass(
   renderer: WebGPURenderer,
@@ -73,17 +74,27 @@ export function createPortraitUltraPass(
     samples: 0,
   });
   const traa = createDesktopUltraTraaNode(forward, rig.camera, { tier: 'ultra' });
+  const depth = forward.depthNode;
+  if (!traa || !depth) {
+    traa?.dispose();
+    forward.dispose();
+    throw new Error('Cannot initialize the portrait velocity and depth passes.');
+  }
+  // Apply renderer tone mapping (AgX) + sRGB output transfer and clamp into [0, 1]
+  // BEFORE FSR1 RCAS so specular hair glints and warm eye catchlights (> 1.0 HDR)
+  // never invert RCAS's [0, 1] contrast limiter.
+  const ldr = renderOutput(traa.getTextureNode()) as unknown as Node<'vec4'>;
+  const toneMapped = rtt(vec4(ldr.rgb.clamp(0, 1), ldr.a));
   // RCAS uses exp2(-sharpness). Halve its lobe for the high-contrast
   // blonde silhouette, preserving the stylized preset on avatar swaps.
   const realistic = uniform(false);
   const sharpness = realistic.select(1.2, DEFAULT_DESKTOP_ULTRA_RCAS_SHARPNESS);
-  const rcas = createDesktopUltraRcasNode(traa, { tier: 'ultra', sharpness, denoise: true });
-  const depth = forward.depthNode;
-  if (!traa || !rcas || !depth) {
-    rcas?.dispose();
-    traa?.dispose();
+  const rcas = createDesktopUltraRcasNode(toneMapped, { tier: 'ultra', sharpness, denoise: true });
+  if (!rcas) {
+    toneMapped.dispose();
+    traa.dispose();
     forward.dispose();
-    throw new Error('Cannot initialize the portrait velocity and depth passes.');
+    throw new Error('Cannot initialize the portrait RCAS sharpening pass.');
   }
   // Disocclusion can leave a single bright sample after TRAA. Limit it
   // on the backdrop and at the silhouette, preserving eye catchlights
@@ -109,6 +120,7 @@ export function createPortraitUltraPass(
     return center;
   })();
   const pipeline = new RenderPipeline(renderer, output);
+  pipeline.outputColorTransform = false;
   return {
     forward,
     pipeline,
@@ -118,11 +130,13 @@ export function createPortraitUltraPass(
       // Reuse the node graph so toggling Ultra never accumulates per-pass bindings.
       forward.setSize(1, 1);
       traa.setSize(1, 1);
+      toneMapped.setSize(1, 1);
       rcas.setSize(1, 1);
     },
     dispose() {
       pipeline.dispose();
       rcas.dispose();
+      toneMapped.dispose();
       traa.dispose();
       forward.dispose();
     },

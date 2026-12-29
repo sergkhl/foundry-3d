@@ -44,8 +44,9 @@ export interface ArkitWrinkleWeights {
     jawOpen: number;
 }
 type Dictionary = Readonly<Record<string, number>> | undefined;
-/** Use a caller-owned result for allocation-free sampling in the frame loop. */
-export declare function computeArkitWrinkleWeights(influences: ArrayLike<number> | undefined, dictionary: Dictionary, out?: ArkitWrinkleWeights): ArkitWrinkleWeights;
+/** Use caller-owned buffers for allocation-free sampling. The optional
+ * asymmetry is the signed half-difference in RGBA mask order. */
+export declare function computeArkitWrinkleWeights(influences: ArrayLike<number> | undefined, dictionary: Dictionary, out?: ArkitWrinkleWeights, asymmetry?: Float32Array): ArkitWrinkleWeights;
 /** Independent linear crease masks on the portrait head UV chart, with glTF's top-left origin. */
 export declare function createDefaultArkitWrinkleTexture(): DataTexture;
 export {};

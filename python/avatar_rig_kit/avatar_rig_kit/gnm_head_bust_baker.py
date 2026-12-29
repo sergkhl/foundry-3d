@@ -13,8 +13,8 @@ first. Use the same relative file names on google/gnm-v4, google/glr-v4 and
 google/gmr-v4. Blender, toktx, ktx and Node 26 must be on PATH. Install the
 workspace Node dependencies before running. The independent validator uses
 the gltf-validator npm archive extracted to .local/gnm-venv/validator/package.
-All prediction, iteration caches, renders, camera parameters and diagnostic
-plates are private. Only the GLB and schema-validated manifest are for runtime.
+Photo comparisons stay in the local reference folder. Only synthetic plates
+go into assets-sources. The runtime receives the GLB and validated manifest.
 No network clients, remote model loaders or image services are used by this file.
 
 Geometry uses meters in the GNM bind frame (+X subject left, +Y up, +Z forward).
@@ -56,6 +56,7 @@ from avatar_rig_kit._gnm_io import (
     GLB,
     OUTPUT,
     PACKED,
+    QA_PLATES,
     RAW_GLB,
     ROOT,
     ROUNDTRIP,
@@ -78,7 +79,15 @@ from avatar_rig_kit._gnm_io import (
     write_parts,
     write_texture,
 )
-from avatar_rig_kit._gnm_plates import expression_sheet, expressions, likeness, portrait_sheet, portraits
+from avatar_rig_kit._gnm_plates import (
+    expression_sheet,
+    expressions,
+    likeness,
+    portrait_sheet,
+    portraits,
+    viseme_sheet,
+    visemes,
+)
 from avatar_rig_kit._gnm_qa import (
     ORAL,
     anatomy,
@@ -461,7 +470,7 @@ def pack():
 
 
 def publish():
-    """Install the six validated files. GNM_SKIP_CATALOG=1 leaves pinning to the coordinator."""
+    """Install the public pair and local QA report. GNM_SKIP_CATALOG=1 leaves pinning to the coordinator."""
     from datetime import UTC, datetime
 
     from avatar_rig_kit.asset_library import load_catalog
@@ -486,14 +495,12 @@ def publish():
         GLB: PACKED,
         OUTPUT / "manifest.json": WORK / "release.json",
     }
-    payloads = {
-        **public_payloads,
-        **{OUTPUT / name: WORK / name for name in report["qaSheets"]},
-        OUTPUT / "qa_report.json": WORK / "report.json",
-    }
+    private = OUTPUT / "reference"
+    private.mkdir(parents=True, exist_ok=True)
+    payloads = {**public_payloads, private / "qa_report.json": WORK / "report.json"}
     catalog_paths = {library / f["path"] for f in files}
     require(
-        public_payloads.keys() <= catalog_paths <= payloads.keys(),
+        public_payloads.keys() == catalog_paths,
         "Tutor catalog and release paths differ",
     )
     require(not any(p.suffix in (".ktx2", ".npz") for p in OUTPUT.iterdir()), "Loose tutor buffers")
@@ -570,7 +577,7 @@ CHECK_REPORTS = {
     mouth_probe: ("probe.json",),
     contact_scan: ("contact.json",),
     anatomy: ("anatomy.json",),
-    gaze_clearance: ("gaze.json", "pupil.json"),
+    gaze_clearance: ("gaze.json", "pupil.json", "pitch_lag.json"),
     eye_sightlines: ("visibility.json",),
     lining_check: ("lining.json",),
     oral_clearance: ("oral.json",),
@@ -581,10 +588,11 @@ PROOFS = {
     **CHECK_REPORTS,
     portrait_sheet: ("portraits.json", "qa_portrait_sheet.png"),
     expression_sheet: ("expressions.json", "qa_arkit52_sheet.png"),
+    viseme_sheet: ("visemes.json", "qa_viseme_syllables_sheet.png"),
 }
-PLATES = (portraits, expressions, portrait_sheet, expression_sheet)
+PLATES = (portraits, expressions, visemes, portrait_sheet, expression_sheet, viseme_sheet)
 BAKE = (*MODELING, pack, *CHECKS, *PLATES, publish)
-BLENDER_TASKS = (strand_atlas, groom, motion, face_checks, portraits, expressions)
+BLENDER_TASKS = (strand_atlas, groom, motion, face_checks, portraits, expressions, visemes)
 
 
 def baker_sources():
@@ -594,6 +602,9 @@ def baker_sources():
         [
             Path(__file__).resolve(),
             root / "_portrait.py",
+            root / "_tooling.py",
+            root / "asset_library.py",
+            root / "normalize_humanoid_rig.py",
             root / "portrait_face.py",
             root / "portrait_skin.py",
             *root.glob("_gnm_*.py"),
@@ -617,7 +628,7 @@ def proof(task, digest):
     return {
         "glb": digest,
         "baker": baker_digest(),
-        "results": {name: sha(WORK / name) for name in files},
+        "results": {name: sha(QA_PLATES.get(name, WORK / name)) for name in files},
     }
 
 

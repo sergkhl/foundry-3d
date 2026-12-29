@@ -9,6 +9,7 @@ from __future__ import annotations
 import numpy as np
 
 from avatar_rig_kit._face3d import ARKIT_NAMES as CHANNELS
+from avatar_rig_kit._gnm_lips import ORAL_CENTER, ORAL_LINING_RECT, WET_RADII
 from avatar_rig_kit._portrait import (
     OrthographicCamera,
     anchors,
@@ -682,6 +683,25 @@ def _shade_nostrils(h, rgb, orm):
         orm[y, x] = mix(orm[y, x], 255 * np.array([0.09, 0.92, 0.0, 0.0]), blend)
 
 
+def _delight_corners(rgb, source, corners, wet, lip):
+    """Fill the photographed crease from unshadowed local skin and lip pigment.
+
+    The shadow continues across the two dry outer strips and onto the
+    cheek. Its extent is independent of the wet and specular masks.
+    """
+    rows, cols = np.nonzero(corners > 0)
+    if not len(rows):
+        return
+    area = np.s_[max(0, rows.min() - 20) : rows.max() + 21, max(0, cols.min() - 20) : cols.max() + 21]
+    raw = source[area]
+    good = smooth(97, 131, raw[..., 1]) * smooth(137, 173, raw[..., 0])
+    local = blur(rgb[area] * good[..., None], 4.5) / blur(good, 4.5).clip(1e-4)[..., None]
+    # Retain a soft blush as the red border terminates at the skin.
+    rose = np.maximum(wet[area], 0.57 * lip[area])
+    tint = mix(local, np.array([171, 123, 115]), (0.64 * rose)[..., None])
+    rgb[area] = mix(rgb[area], tint, (corners[area] * (1 - good))[..., None])
+
+
 def skin_maps(h, part, fields, *, neck=None, frame=None):
     """Bake albedo, tangent normal and independent AO/roughness/thickness/oil masters."""
     import cv2
@@ -695,7 +715,8 @@ def skin_maps(h, part, fields, *, neck=None, frame=None):
     width = len(mask)
     # The cheek lining shares the reserved GNM mouth island. Extend the
     # dark chart over the new connecting triangles, including mip gutters.
-    lining = np.s_[: round(width * 0.063), round(width * 0.866) :]
+    edge_x, edge_y = (round(width * ORAL_LINING_RECT[k]) for k in (0, 3))
+    lining = np.s_[:edge_y, edge_x:]
     cavity[lining] = 1
     mid = smooth(58, 95, z)
     eyelid = np.exp(-(((x - 31) / 17) ** 4) - ((y - 302) / 8) ** 4) * mid
@@ -711,7 +732,7 @@ def skin_maps(h, part, fields, *, neck=None, frame=None):
     # The lower alar rim and columella turn underneath the lit tip. Bound
     # them in template millimeters, clear of the bridge and nasal highlight.
     dry_rim = smooth(15.4, 10.8, x) * smooth(249.2, 253.5, y) * smooth(264.6, 261, y) * smooth(111, 121, z)
-    corners = np.exp(-(((x - 23) / 4) ** 2) - ((y - 231) / 4) ** 2) * mid
+    corners = smooth(14, 18, x) * smooth(33, 27, x) * smooth(9, 4, abs(y - 230.8)) * mid * (1 - cavity)
     cheek = np.exp(-(((x - 38) / 24) ** 2) - ((y - 272) / 20) ** 2) * mid
     lip, gloss, grooves = _vermilion_masks(rgb, lips, wet, cavity, y)
     wet *= lip
@@ -742,15 +763,15 @@ def skin_maps(h, part, fields, *, neck=None, frame=None):
     rgb[..., 0] -= (1 - taper) * np.maximum(0.23 * lip, 0.25 * lower) * red
     rgb[..., 2] -= 1.5 * gloss
     # A closed-mouth shadow baked onto the wet edge would follow the
-    # lips as they open. Replace it only on the narrow, occluded return.
+    # lips as they open. Also fill the outer corners beyond the wet mask.
     shadow = smooth(0, 0.08, wet) * smooth(130, 89, d["rgb"][..., 1])
     seam = np.array([166, 122, 117], np.float32) + (0.34 * band.clip(-15, 8))[..., None]
     rgb[:] = mix(rgb, seam, (0.80 * np.maximum(wet**2, shadow))[..., None])
+    _delight_corners(rgb, d["rgb"], corners, wet, lip)
     rgb[:] = mix(rgb, np.array([57.0, 20.0, 23.0], np.float32), cavity[..., None])
     rgb[:] = mix(rgb, blur(rgb, 4), 0.55 * bowl[..., None])
     rgb *= (1 - 0.09 * bowl)[..., None]
-    # Upper/lower vermilion can meet with no oral-cavity chart showing at rest.
-    rgb *= (1 - 0.17 * nostril - 0.065 * corners)[..., None]
+    rgb *= (1 - 0.17 * nostril)[..., None]
     # Diffuse the edge of the old lash shadow below the reconstructed
     # lower lid. Leave the actual rim and the cheek pigment intact.
     trough = np.exp(-(((x - 30.8) / 15.8) ** 4) - ((y - 292.1) / 5.4) ** 4) * mid
@@ -784,8 +805,12 @@ def skin_maps(h, part, fields, *, neck=None, frame=None):
     pad_chart(rgb, mask, [210, 175, 155], 15)
     # A short pink return around the aperture transitions to the recessed
     # inner wall. Match the elliptical UV ring in line_mouth exactly.
-    ly, lx = (a + 0.5 for a in np.mgrid[: round(width * 0.063), round(width * 0.866) : width])
-    rim = smooth(0.66, 1.04, np.hypot((lx / width - 0.927) / 0.036, (ly / width - 0.034) / 0.012))
+    ly, lx = (a + 0.5 for a in np.mgrid[:edge_y, edge_x:width])
+    rim = smooth(
+        0.66,
+        1.04,
+        np.hypot((lx / width - ORAL_CENTER[0]) / WET_RADII[0], (ly / width - ORAL_CENTER[1]) / WET_RADII[1]),
+    )
     rgb[lining] = mix(np.array([58, 19, 24]), np.array([170, 120, 115]), rim[..., None])
 
     # Resolve tangent-space pores on the full front of the face. A coarser
@@ -811,14 +836,29 @@ def skin_maps(h, part, fields, *, neck=None, frame=None):
     relief = pores_high * intensity * exposed * (0.067 + 0.036 * nose)
     # Freckles belong to the color chart. Use the same physical pore field
     # for normal slope, local occlusion, roughness and the oil response.
+    # The lower return unfolds when the jaw drops under a held seal.
+    # Carry the fine vertical creases across the unobserved strip too,
+    # so a single highlight cannot span the whole expanded surface.
+    margin = wet * smooth(228, 232, y) * smooth(239, 235, y)
     relief += ridges * 0.23 * grooves - 0.74 * fold - 0.16 * lower
+    relief += margin * (0.13 * ridges + 0.12 * fine)
+    rgb += (margin * (4 * ridges + 3 * fine))[..., None]
     pore_cavity = np.clip(-pores_high * 0.28, 0, 1) * intensity * exposed
     dy, dx = np.gradient(relief)
     correction = mix(d["macro"], blur(d["macro"], 3.2), (0.85 * lower_edge)[..., None])
     correction *= (1 - 0.46 * eyelid)[..., None]
     deviation = (correction * 0.76 - np.stack((dx, dy), axis=2)).clip(-0.45, 0.45)
-    deviation *= (1 - 0.13 * wet - 0.66 * bowl - 0.79 * low_neck)[..., None]
+    # The moisture film fills the finest striations at the contact line.
+    # Keep the vertical ridges across the drier body of the lip.
+    deviation *= (1 - 0.13 * wet - 0.40 * wet**2 - 0.66 * bowl - 0.79 * low_neck)[..., None]
     deviation *= (1 - 0.67 * inner_lid)[..., None]
+    # The mesh carries the turn into the chin. Limit the tangent correction
+    # here to about seven degrees, leaving headroom for UASTC block fitting.
+    # A radial roll-off preserves the direction and the finer pore slopes.
+    band = lower_edge > 0
+    slope2 = (deviation[band] ** 2).sum(1)
+    gain = (1 + (slope2 / 0.12**2) ** 2) ** -0.25
+    deviation[band] *= mix(1, gain, lower_edge[band])[:, None]
     blend_forehead(deviation, center, tangent=True)
     n = np.dstack((deviation, np.sqrt(1 - (deviation**2).sum(2)))) * 127.5 + 127.5
     pad_chart(n, mask, [128, 128, 255], 15)
@@ -830,7 +870,6 @@ def skin_maps(h, part, fields, *, neck=None, frame=None):
         1
         - 0.29 * crease * (0.38 + 0.62 * np.maximum(orbital, ear)) * (1 - 0.6 * trough)
         - 0.30 * nostril
-        - 0.21 * corners
         - 0.16 * inner
         - 0.63 * cavity
     ).clip(0.22, 1)
@@ -845,9 +884,6 @@ def skin_maps(h, part, fields, *, neck=None, frame=None):
     # through a single fold. Apply the measured attenuation a second time
     # for the underlying cartilage. Preserve the thin lower alar wall.
     trans = mix(trans, trans * trans, nose * smooth(265, 268, y))
-    # The two folds meet over solid cheek at the commissure. A short ray
-    # through just one fold overestimates the transmitted rim light there.
-    trans *= 1 - 0.78 * smooth(0.02, 0.60, np.sqrt(corners))
     oil = (0.16 + 0.27 * meniscus + 0.12 * t_zone + 0.26 * tip + 0.073 * nose - 0.052 * pore_cavity).clip(
         0.10, 0.88
     )
@@ -856,7 +892,8 @@ def skin_maps(h, part, fields, *, neck=None, frame=None):
     rough = mix(rough, 0.64, inner_lid)
     oil = mix(oil, 0.045, inner_lid)
     ao = mix(ao, 0.39, bowl)
-    ao = mix(ao, 0.94 - 0.15 * wet - 0.11 * corners, gloss)
+    ao = mix(ao, 0.94 - 0.15 * wet, gloss)
+    ao = mix(ao, np.maximum(ao, 0.955), corners)
     ao = mix(ao, 0.21, cavity)
     ao *= 1 - 0.26 * smooth(1890, 1922, rows) * low_neck
     rough = mix(rough, 0.69, bowl)
@@ -866,6 +903,9 @@ def skin_maps(h, part, fields, *, neck=None, frame=None):
     rough = mix(rough, (0.286 - 0.04 * dew + 0.015 * ridges * grooves).clip(0.238, 0.30), gloss)
     # The wet coating thins before the two folds meet at the corners.
     coating = 0.79 + 0.19 * dew - 0.05 * wet * smooth(9, 20, x)
+    tip_fade = 0.052 * corners * smooth(18.5, 22.4, x)
+    rough += tip_fade * gloss
+    coating -= tip_fade
     oil = mix(oil, coating, gloss)
     rough = mix(rough, 0.635, dry_rim)
     oil = mix(oil, 0.044, dry_rim)
@@ -902,10 +942,24 @@ def chart_v(y):
     )
 
 
+def _chart_rows(y, u):
+    """Keep the mucosal island in normalized UVs while tapering the scalp.
+
+    Distribute the extra rows above the temple, leaving the facial band
+    and the neck unchanged. Apply the very same monotone map to texels.
+    """
+    start, _, _, bottom = ORAL_LINING_RECT
+    edge = bottom * 2048
+    regular = chart_v(y)
+    offset = bottom * 1536 - chart_v(np.asarray(edge))
+    reserved = np.where(y <= edge, 0.75 * y, regular + offset * smooth(400, edge, y))
+    return mix(regular, reserved, smooth(start - 0.025, start, u))
+
+
 def runtime_uv(part):
     uv = part.uv.copy()
     if part.material == "Skin":
-        uv[:, 1] = chart_v(uv[:, 1] * 2048) / 1536.0
+        uv[:, 1] = _chart_rows(uv[:, 1] * 2048, uv[:, 0]) / 1536.0
     return uv
 
 
@@ -915,6 +969,12 @@ def runtime_skin(raw, height=1536):
     y = np.arange(2049, dtype=float)
     inverse = np.interp(np.arange(1536) + 0.5, chart_v(y), y) - 0.5
     u, v = np.meshgrid(np.arange(2048, dtype=np.float32), inverse.astype(np.float32))
+    # Only a narrow band of columns lies in the smooth shoulder.
+    top = np.arange(225) + 0.5
+    start = ORAL_LINING_RECT[0]
+    for col in range(int((start - 0.025) * 2048), round(start * 2048)):
+        v[:225, col] = np.interp(top, _chart_rows(y, (col + 0.5) / 2048), y) - 0.5
+    v[:225, round(start * 2048) :] = np.interp(top, _chart_rows(y, 1), y)[:, None] - 0.5
     runtime = cv2.remap(rgb8(raw), u, v, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
     if height != 1536:
         runtime = cv2.resize(runtime, (2048, height), interpolation=cv2.INTER_AREA)

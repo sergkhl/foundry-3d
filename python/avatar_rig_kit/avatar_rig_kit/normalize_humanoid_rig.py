@@ -67,6 +67,11 @@ def _parents():
 PARENTS = _parents()
 CORE_54 = tuple(PARENTS)
 BASE_CORE = ("root", *CORE_54)
+BUST_CORE = ("root", "hips", "spine", "chest", "upperChest", "neck", "head", "leftEye", "rightEye") + tuple(
+    side + part for side in SIDES for part in ARM
+)
+# VRM 1.0 expects both leg chains even for an upper-body-only skin.
+VRM_LEG_NODES = tuple(side + part for side in SIDES for part in ("UpperLeg", "LowerLeg", "Foot"))
 TWIST_BONES = tuple(
     {
         "name": side + segment + "Twist",
@@ -518,6 +523,8 @@ def _extensions(data, ids, meta, chains, colliders):
         extensions["VRMC_springBone"] = _spring_extension(chains, colliders, ids)
     used = data.setdefault("extensionsUsed", [])
     for name in ("VRMC_vrm", "VRMC_node_constraint", "VRMC_springBone"):
+        if name == "VRMC_node_constraint" and not any(t in ids for t in TWIST_NAMES):
+            continue
         if name not in used and (name != "VRMC_springBone" or name in extensions):
             used.append(name)
 
@@ -673,7 +680,8 @@ def _audit_springs(data, joint_set, errors):
     return result
 
 
-def _audit_rig(data, parents, world, errors):
+def _audit_rig(data, parents, world, errors, *, bust=False):
+    """Audit a full VRM-Core avatar unless the baker explicitly requests the bust palette."""
     nodes = data["nodes"]
     joint_set = {i for skin in data["skins"] for i in skin["joints"]}
     by_name = {nodes[i].get("name"): i for i in sorted(joint_set)}
@@ -681,7 +689,7 @@ def _audit_rig(data, parents, world, errors):
         errors.append("Skin joints must have unique names")
     if len(joint_set) > LIMITS["maxTotalSkinJoints"]:
         errors.append("Skin exceeds 96 joints")
-    required = set(BASE_CORE + TWIST_NAMES)
+    required = set(BUST_CORE if bust else BASE_CORE + TWIST_NAMES)
     for skin in data["skins"]:
         names = {nodes[i].get("name") for i in skin["joints"]}
         if required - names:
@@ -728,9 +736,20 @@ def _audit_rig(data, parents, world, errors):
         errors.append("Missing or invalid VRMC_vrm 1.0 metadata")
     human = {name: v["node"] for name, v in vrm.get("humanoid", {}).get("humanBones", {}).items()}
     expected = {name: by_name[name] for name in (*CORE_54, "jaw") if name in by_name}
-    if human != expected or len(human) < 54:
+    if bust:
+        # Keep mandatory VRM-only nodes out of the inverse binds and bone textures.
+        for name in VRM_LEG_NODES:
+            ids = [i for i, node in enumerate(nodes) if node.get("name") == name]
+            parent = expected.get(PARENTS[name])
+            if len(ids) != 1 or ids[0] in joint_set or parent is None or parents.get(ids[0]) != parent:
+                errors.append(f"Invalid unskinned VRM node {name}")
+            else:
+                expected[name] = ids[0]
+        if set(by_name) & (set(BASE_CORE + TWIST_NAMES) - required) or "jaw" in by_name:
+            errors.append("Unexpected full-body skin joints on bust")
+    if human != expected or (not bust and len(human) < len(CORE_54)):
         errors.append("VRMC_vrm.humanoid.humanBones does not match core palette")
-    if "VRMC_node_constraint" not in used:
+    if not bust and "VRMC_node_constraint" not in used:
         errors.append("Missing VRMC_node_constraint declaration")
     for cfg in TWIST_BONES:
         name = cfg["name"]

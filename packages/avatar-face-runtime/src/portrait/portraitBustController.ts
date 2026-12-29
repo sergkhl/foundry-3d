@@ -2,6 +2,7 @@ import {
   AnimationClip,
   AnimationMixer,
   Color,
+  Euler,
   LoopOnce,
   LoopRepeat,
   MathUtils,
@@ -12,8 +13,9 @@ import {
   type WebGPURenderer,
 } from 'three/webgpu';
 import { createRimDepthTransmissionPass, type RimDepthTransmissionPass } from '@foundry-3d/webgpu-kit';
-import { ARKIT_INDEX, ARKIT_NAMES, clamp01 } from '../arkitNames.js';
-import { copyAudioFaceFrame, createEmptyAudioFaceFrame, type AudioFaceFrame } from '../audioFaceDsp.js';
+import { ARKIT_INDEX, ARKIT_NAMES, SPEECH_MOUTH_CHANNELS } from '../arkitNames.js';
+import type { AudioFaceFrame } from '../audioFaceDsp.js';
+import type { SpeechCalibrationProfile } from '../speechCalibration.js';
 import { TutorFaceDriver, type TutorFacePoseOutput } from '../tutorFaceDriver.js';
 import type { PortraitBustBinding, PortraitGltfSource, PortraitSkinnedMesh } from './portraitBustBinder.js';
 import type { PortraitQualitySettings } from './portraitPostPass.js';
@@ -41,10 +43,22 @@ export interface PortraitStudyMotionOptions {
   gestureClips?: Readonly<Record<string, string>>;
 }
 
+export interface GestureVorTargets {
+  leftEye?: Pick<Object3D, 'quaternion'> | null;
+  rightEye?: Pick<Object3D, 'quaternion'> | null;
+  /** Optional output receiving the applied ocular counter-rotation in gaze convention (positive pitch up, positive yaw left). */
+  out?: { pitchRad: number; yawRad: number };
+}
+
+const GESTURE_VOR_GAIN = 0.65;
+const GESTURE_VOR_MAX_PITCH_RAD = 0.22;
+const GESTURE_VOR_MAX_YAW_RAD = 0.28;
+const EYE_MESH_RE = /^Eye_(Conjunctiva|Caruncle|Interior|Cornea|TearLine)/i;
+
 /**
  * Mix authored upper-body study loops under `TutorFaceDriver`.
  * One-shot gesture clips retain their head and neck tracks so nods and shakes
- * layer cleanly over procedural gaze.
+ * layer cleanly over procedural gaze, with optional VOR eye counter-rotation.
  */
 export class PortraitStudyMotion {
   private readonly head: Object3D;
@@ -52,8 +66,13 @@ export class PortraitStudyMotion {
   private readonly mixer: AnimationMixer;
   private readonly actions = new Map<string, AnimationAction>();
   private readonly idle?: AnimationAction;
+  private readonly headRestInv: Quaternion;
+  private readonly neckRestInv: Quaternion;
   private readonly headMotion: Quaternion;
   private readonly neckMotion: Quaternion;
+  private readonly scratchQuatA = new Quaternion();
+  private readonly scratchQuatB = new Quaternion();
+  private readonly scratchEuler = new Euler(0, 0, 0, 'YXZ');
   private readonly real: boolean;
   private readonly activityClips: Readonly<Record<string, string>>;
   private readonly gestureClips: Readonly<Record<string, string>>;
@@ -74,6 +93,8 @@ export class PortraitStudyMotion {
     this.activityClips = resolved.activityClips ?? DEFAULT_PORTRAIT_ACTIVITY_CLIPS;
     this.gestureClips = resolved.gestureClips ?? DEFAULT_PORTRAIT_GESTURE_CLIPS;
     this.mixer = new AnimationMixer(gltf.scene);
+    this.headRestInv = head.quaternion.clone().invert();
+    this.neckRestInv = neck.quaternion.clone().invert();
     this.headMotion = head.quaternion.clone();
     this.neckMotion = neck.quaternion.clone();
     const loops = new Set(['idle', ...Object.values(this.activityClips)]);
@@ -139,9 +160,36 @@ export class PortraitStudyMotion {
     this.neckMotion.copy(this.neck.quaternion);
   }
 
-  layerGesture(): void {
+  layerGesture(vor?: GestureVorTargets): void {
     this.head.quaternion.premultiply(this.headMotion);
     this.neck.quaternion.premultiply(this.neckMotion);
+    if (!vor) return;
+    const { leftEye, rightEye, out } = vor;
+    if (out) {
+      out.pitchRad = 0;
+      out.yawRad = 0;
+    }
+    if (!leftEye && !rightEye) return;
+    // Combine neck and head gesture offsets relative to bind rest so nods and shakes
+    // gently counter-rotate the eyeballs (VOR), keeping gaze softly anchored on the learner.
+    this.scratchQuatA.multiplyQuaternions(this.neckRestInv, this.neckMotion);
+    this.scratchQuatB.multiplyQuaternions(this.headRestInv, this.headMotion);
+    this.scratchQuatA.multiply(this.scratchQuatB);
+    this.scratchEuler.setFromQuaternion(this.scratchQuatA, 'YXZ');
+    const pitch = this.scratchEuler.x;
+    const yaw = this.scratchEuler.y;
+    if (Math.abs(pitch) + Math.abs(yaw) <= 1e-6) return;
+    const counterX = MathUtils.clamp(-pitch * GESTURE_VOR_GAIN, -GESTURE_VOR_MAX_PITCH_RAD, GESTURE_VOR_MAX_PITCH_RAD);
+    const counterY = MathUtils.clamp(-yaw * GESTURE_VOR_GAIN, -GESTURE_VOR_MAX_YAW_RAD, GESTURE_VOR_MAX_YAW_RAD);
+    this.scratchEuler.set(counterX, counterY, 0, 'YXZ');
+    this.scratchQuatB.setFromEuler(this.scratchEuler);
+    leftEye?.quaternion.premultiply(this.scratchQuatB);
+    rightEye?.quaternion.premultiply(this.scratchQuatB);
+    if (out) {
+      // Eye gaze pitch is positive-up (opposite to positive-down X bone rotation).
+      out.pitchRad = -counterX;
+      out.yawRad = counterY;
+    }
   }
 
   dispose(): void {
@@ -150,30 +198,7 @@ export class PortraitStudyMotion {
   }
 }
 
-/**
- * Shared lam-int8 calibration for stylized busts (Neko Scholar and Stylized Explorer).
- * Realistic portraits perform their own calibration via TutorFaceDriver's speechProfile.
- */
-export function calibrateStylizedSpeech(
-  out: AudioFaceFrame,
-  frame: Readonly<AudioFaceFrame>,
-  supportsCatExtras: boolean,
-): AudioFaceFrame {
-  const w = copyAudioFaceFrame(out, frame).weights;
-  const i = ARKIT_INDEX;
-  w[i.jawOpen] = clamp01((w[i.jawOpen]! - 0.018) * (supportsCatExtras ? 2.08 : 2.40));
-  w[i.mouthPucker] = clamp01((w[i.mouthPucker]! - 0.008) * (supportsCatExtras ? 1.28 : 1.68));
-  w[i.mouthFunnel] = clamp01(w[i.mouthFunnel]! * (supportsCatExtras ? 2.1 : 2.35));
-  w[i.mouthClose] = clamp01((w[i.mouthClose]! - 0.008) * (supportsCatExtras ? 1.65 : 1.55));
-  w[i.mouthShrugUpper] = clamp01((w[i.mouthShrugUpper]! - 0.055) * (supportsCatExtras ? 0.60 : 0.78));
-  for (const index of [i.mouthLowerDownLeft, i.mouthLowerDownRight]) {
-    w[index] = clamp01((w[index]! - 0.032) * (supportsCatExtras ? 0.32 : 0.45));
-  }
-  for (const index of [i.mouthUpperUpLeft, i.mouthUpperUpRight]) {
-    w[index] = clamp01((w[index]! - 0.027) * (supportsCatExtras ? 0.65 : 0.82));
-  }
-  return out;
-}
+export { calibrateStylizedSpeech } from '../speechCalibration.js';
 
 export interface PortraitBustManifestLike {
   readonly id?: string;
@@ -185,7 +210,7 @@ export interface PortraitBustManifestLike {
 export interface PortraitBustControllerOptions {
   seed?: number;
   suppressWorldBeats?: boolean;
-  speechProfile?: 'realistic-female-v1/lam-int8';
+  speechProfile?: SpeechCalibrationProfile;
   activityClips?: Readonly<Record<string, string>>;
   gestureClips?: Readonly<Record<string, string>>;
 }
@@ -196,6 +221,7 @@ export interface PortraitBustUpdateInput {
   rig: PortraitStudioRig;
   activity?: string;
   reducedMotion?: boolean;
+  paused?: boolean;
   stress?: number;
   speech?: Readonly<AudioFaceFrame> | null;
   bilabialContact?: number;
@@ -213,12 +239,20 @@ export class PortraitBustController<TManifest extends PortraitBustManifestLike =
   readonly motion: PortraitStudyMotion;
   readonly root: Object3D;
   readonly real: boolean;
-  readonly speechProfile?: 'realistic-female-v1/lam-int8';
+  readonly speechProfile?: SpeechCalibrationProfile;
   readonly face: PortraitSkinnedMesh;
   readonly rest: readonly number[];
-  readonly calibrated = createEmptyAudioFaceFrame();
+  readonly calibrated: AudioFaceFrame;
   pose?: TutorFacePoseOutput;
   rimPass?: RimDepthTransmissionPass;
+  private readonly vorOffset = { pitchRad: 0, yawRad: 0 };
+  private readonly eyePoseScratch = {
+    leftEyePitchRad: 0,
+    rightEyePitchRad: 0,
+    leftEyeYawRad: 0,
+    rightEyeYawRad: 0,
+    pupilScale: 1,
+  };
   private readonly rimView = {
     center: new Vector3(),
     rimLightPos: new Vector3(),
@@ -243,8 +277,9 @@ export class PortraitBustController<TManifest extends PortraitBustManifestLike =
       supportsCatExtras: cat,
       suppressWorldBeats: options.suppressWorldBeats ?? true,
       seed: options.seed ?? (cat ? 217 : 31),
-      speechProfile: this.speechProfile,
+      speechProfile: this.speechProfile ?? (cat ? 'stylized-neko/lam-int8' : 'stylized-explorer/lam-int8'),
     });
+    this.calibrated = this.driver.calibrated;
     this.driver.captureRestPose(binding.targets);
     this.face = binding.primaryFaceMesh;
     this.rest = Array.from(this.face.morphTargetInfluences ?? []);
@@ -263,13 +298,11 @@ export class PortraitBustController<TManifest extends PortraitBustManifestLike =
       activity = 'idle',
       reducedMotion = false,
       stress = 0,
-      speech: frame = null,
+      speech = null,
+      paused = false,
       bilabialContact,
     } = input;
     const cat = this.driver.supportsCatExtras;
-    const speech = frame?.source === 'neural' && !this.real
-      ? calibrateStylizedSpeech(this.calibrated, frame, cat)
-      : frame;
     const compact = rig.camera.aspect > 1;
     const glance = !reducedMotion && activity === 'listen' ? 1 : 0;
     const pose = this.pose = this.driver.update({
@@ -279,12 +312,13 @@ export class PortraitBustController<TManifest extends PortraitBustManifestLike =
       activity,
       stress,
       reducedMotion,
+      paused,
       bilabialContact,
       gazeX: rig.orbit.yaw * 0.8 + (compact ? 0 : 0.12 * glance),
       gazeY: rig.orbit.pitch * 0.9 - (compact ? 0.13 * glance : 0),
     });
     const speaking = pose.speechSource !== 'none';
-    this.motion.step(dt, activity, speaking, reducedMotion);
+    if (!paused) this.motion.step(dt, activity, speaking, reducedMotion);
     this.driver.applyToRig(this.binding.targets);
     if (!this.real && this.face.morphTargetInfluences) {
       const w = this.face.morphTargetInfluences;
@@ -292,23 +326,44 @@ export class PortraitBustController<TManifest extends PortraitBustManifestLike =
       // Preserve the baked 0.20 Neko seal (0.32 on Explorer) only in silence.
       if (!speaking && debug?.mouthClose === undefined && !debug?.jawOpen) {
         const restClose = this.rest[ARKIT_INDEX.mouthClose];
-        if (restClose !== undefined) w[ARKIT_INDEX.mouthClose] = restClose;
+        if (restClose !== undefined) {
+          const close = w[ARKIT_INDEX.mouthClose] ?? 0;
+          w[ARKIT_INDEX.mouthClose] = MathUtils.lerp(close, restClose, this.driver.speechRelease);
+        }
       }
       if (!cat) {
         for (let i = 0; i < this.rest.length; i++) {
           const name = ARKIT_NAMES[i];
           const restWeight = this.rest[i];
           if (!name || !restWeight || name === 'mouthClose' || debug?.[name] !== undefined) continue;
-          const amount = restWeight * (name.startsWith('mouthSmile') ? 0.65 : 0.85);
+          const restFactor = SPEECH_MOUTH_CHANNELS.includes(name) ? this.driver.speechRelease : 1;
+          const amount = restWeight * (name.startsWith('mouthSmile') ? 0.65 : 0.85) * restFactor;
           w[i] = amount + (1 - amount) * (w[i] ?? 0);
         }
       }
     }
-    this.motion.layerGesture();
+    this.motion.layerGesture({
+      leftEye: this.binding.targets.leftEye,
+      rightEye: this.binding.targets.rightEye,
+      out: this.vorOffset,
+    });
+    // Keep wet-eye catchlights synced with the studio environment rotation on orbit.
+    this.binding.setEyeEnvMapRotationY(rig.scene.environmentRotation.y);
     // Finish the spring pose before either depth or beauty can visit the
     // skeleton. r187 snapshots the last draw's boneMatrices on first use.
-    this.binding.solver.step(dt);
-    this.binding.updateDynamicFace();
+    this.binding.solver.step(paused ? 0 : dt);
+    const hasVor = this.vorOffset.pitchRad !== 0 || this.vorOffset.yawRad !== 0;
+    if (hasVor) {
+      const s = this.eyePoseScratch;
+      s.leftEyePitchRad = pose.leftEyePitchRad + this.vorOffset.pitchRad;
+      s.rightEyePitchRad = pose.rightEyePitchRad + this.vorOffset.pitchRad;
+      s.leftEyeYawRad = pose.leftEyeYawRad + this.vorOffset.yawRad;
+      s.rightEyeYawRad = pose.rightEyeYawRad + this.vorOffset.yawRad;
+      s.pupilScale = pose.pupilScale;
+      this.binding.updateDynamicFace({ pose: s });
+    } else {
+      this.binding.updateDynamicFace({ pose });
+    }
     return pose;
   }
 
@@ -324,6 +379,7 @@ export class PortraitBustController<TManifest extends PortraitBustManifestLike =
     this.binding.setHairAlphaMode(settings.alphaMode, settings.alphaToCoverage);
     this.binding.setMicroStrandTier(settings.microStrandTier);
     this.binding.setMicroPoreEnabled(settings.realisticUltra);
+    rig.setQualityMode(settings.realisticUltra ? 'desktop-ultra' : 'standard');
     this.setRimEnabled(settings.realisticUltra, rig);
   }
 
@@ -331,13 +387,19 @@ export class PortraitBustController<TManifest extends PortraitBustManifestLike =
     if (!enabled || !this.real) {
       this.disposeRim();
     } else if (!this.rimPass) {
+      const eyeMeshes = new Set<Object3D>(this.binding.eyeMeshes);
       this.rimPass = createRimDepthTransmissionPass({
         ...this.updateRimView(rig),
         tier: 'ultra',
         radius: 0.17,
-        // Blended hair casters have a deterministic shadow mask. Wet eyes
-        // and camera-facing micro-strands cannot provide entry depths.
-        filter: mesh => !Array.isArray(mesh.material) && (!mesh.material.transparent || mesh.castShadow),
+        // Blended hair casters have a deterministic shadow mask. Exclude all eye
+        // meshes (conjunctiva, caruncle, interior, cornea, tearline) and camera-facing
+        // micro-strands so ocular anatomy never blocks skin rim transmission.
+        filter: mesh => !eyeMeshes.has(mesh)
+          && !Array.isArray(mesh.material)
+          && !EYE_MESH_RE.test(mesh.name)
+          && !EYE_MESH_RE.test(mesh.material.name)
+          && (!mesh.material.transparent || mesh.castShadow),
       });
       this.binding.setRimDepthTransmission(this.rimPass.getShaderUniforms());
     }

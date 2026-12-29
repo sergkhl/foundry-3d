@@ -12,7 +12,9 @@ import {
   RealisticSkinLightingModel, RealisticSkinMaterial, createRealisticSkinMaterial,
 } from '../realisticSkinMaterialTsl.js';
 import {
-  RealisticEyeMaterial, createRealisticCorneaMaterial, createRealisticEyeInteriorMaterial,
+  RealisticEyeLightingModel, RealisticEyeMaterial,
+  createRealisticCaruncleMaterial, createRealisticConjunctivaMaterial,
+  createRealisticCorneaMaterial, createRealisticEyeInteriorMaterial,
   createRealisticTearLineMaterial,
 } from '../realisticEyeMaterialTsl.js';
 import { TutorFaceDriver } from '../tutorFaceDriver.js';
@@ -204,20 +206,26 @@ describe('RealisticSkinMaterial', () => {
 });
 
 describe('RealisticEyeMaterial', () => {
-  it('builds a procedural blue-gray iris, pupil and collarette without an extra texture lookup', () => {
+  it('builds a procedural blue-gray iris, concave lighting model and matte stroma without extra lookups', () => {
     const eye = createRealisticEyeInteriorMaterial();
     expect(eye).toBeInstanceOf(RealisticEyeMaterial);
     expectOpaqueSurface(eye);
+    expect(eye.setupLightingModel()).toBeInstanceOf(RealisticEyeLightingModel);
     expect(eye.map).toBeNull();
-    expect(eye.uIrisParallaxDepth.value).toBe(0.045);
+    expect(eye.irisUvLinear).toBe(true);
+    expect(eye.uIrisParallaxDepth.value).toBe(0.036);
     expect(eye.uIrisUvCenter.value).toEqual(new Vector2(0.5, 0.5));
     expect(eye.uIrisUvRadius.value).toBe(0.24);
-    expect(eye.uPupilScale.value).toBe(1);
-    expect(eye.uLimbalDarken.value).toBe(0.35);
-    expect(eye.uScleraTint.value).toEqual(new Color('#f6f0ea'));
-    expect(eye.uUpperLidShadow.value).toBe(0.42);
+    expect(eye.uPupilScale.value).toBe(1.08);
+    expect(eye.uLimbalDarken.value).toBe(0.38);
+    expect(eye.uScleraTint.value).toEqual(new Color('#ebe0d6'));
+    expect(eye.uIrisSssStrength.value).toBe(0.48);
+    expect(eye.uUpperLidShadow.value).toBe(0.78);
+    expect(eye.uLowerLidShadow.value).toBe(0.24);
+    expect(eye.uGazePitch.value).toBe(0);
+    expect(eye.uGazeYaw.value).toBe(0);
     expect(eye.uBlinkAmount.value).toBe(0);
-    expect(eye.uEyeRoughness.value).toBe(0.18);
+    expect(eye.uEyeRoughness.value).toBe(0.16);
     const code = shader(eye);
     expect(code.fragment.match(/textureSample\(/g)).toHaveLength(1);
     expect(code.fragment).toContain('atan2(');
@@ -225,13 +233,21 @@ describe('RealisticEyeMaterial', () => {
     expect(code.fragment).toContain('dpdx( v_positionView )');
     expect(code.fragment).toContain('positionViewDirection * TBNViewMatrix');
     expect(code.fragment).toContain('clamp( object.uPupilScale, 0.65, 1.45 )');
+    expect(code.fragment).toContain('smoothstep( 0.76, 0.98,');
+    expect(code.fragment).not.toContain('2.333333');
+    expect(code.fragment).not.toContain('26.0, 28.0, 24.0');
+    // Matte iris stroma roughness (0.44) and F0 specular suppression (0.2) separated from wet sclera.
+    expect(code.fragment).toContain('0.44');
+    expect(code.fragment).toContain('object.uIrisSssStrength');
+    expect(code.fragment).toContain('object.uGazeYaw');
     for (const name of ['uIrisParallaxDepth', 'uIrisUvCenter', 'uIrisUvRadius', 'uPupilScale', 'uLimbalDarken',
-      'uScleraTint', 'uUpperLidShadow', 'uBlinkAmount', 'uEyeRoughness'] as const) {
+      'uScleraTint', 'uIrisSssStrength', 'uUpperLidShadow', 'uLowerLidShadow', 'uGazePitch', 'uGazeYaw',
+      'uBlinkAmount', 'uEyeRoughness'] as const) {
       expect(code.binding(name)).toBe(eye[name]);
     }
   });
 
-  it('samples one projected tile, pins the sclera and keeps parallax and pupil controls live', () => {
+  it('samples one projected tile, pins the sclera, supports legacy UV fallback and keeps controls live', () => {
     const center = new Vector2(0.53, 0.46);
     const map = albedo();
     const eye = createRealisticEyeInteriorMaterial({
@@ -254,6 +270,7 @@ describe('RealisticEyeMaterial', () => {
     const f = code.fragment;
     expect(f.match(/textureSample\(/g)).toHaveLength(2);
     expect(f).not.toContain('atan2(');
+    expect(f).not.toContain('0.58');
     expect(code.vertex).toContain('v_tangentView');
     expect(f).toContain('positionViewDirection * TBNViewMatrix');
     expect(f).toContain('max( object.uIrisUvRadius, 0.00001 )');
@@ -263,6 +280,9 @@ describe('RealisticEyeMaterial', () => {
     const disk = f.match(/let (\w+) = \( 1\.0 - smoothstep\( 0\.975, 1\.0,/)?.[1];
     expect(disk).toBeDefined();
     expect(f.split('\n').find(line => line.includes('textureSample('))).toContain('* vec2<f32>( ' + disk + ' )');
+    // Optional fallback radial remap activates only when irisUvLinear is explicitly false.
+    const legacy = createRealisticEyeInteriorMaterial({ map, irisUvLinear: false });
+    expect(shader(legacy, true).fragment).toContain('0.58');
     const version = eye.version;
     eye.uIrisUvCenter.value.set(0.48, 0.47);
     eye.uPupilScale.value = 1.25;
@@ -298,36 +318,78 @@ describe('RealisticEyeMaterial', () => {
   });
 });
 
-describe('transparent cornea and tear line', () => {
-  it('builds two distinct wet physical surfaces with specular clearcoat and bounded Fresnel coverage', () => {
+describe('transparent cornea, tear line, caruncle and conjunctiva', () => {
+  it('builds single-lobe additive wet surfaces with clean specular catchlights and cornea lid masking', () => {
     const cornea = createRealisticCorneaMaterial();
     const tear = createRealisticTearLineMaterial();
-    expect(cornea.roughness).toBe(0.02);
-    expect(cornea.clearcoatRoughness).toBe(0.015);
+    expect(cornea.roughness).toBe(0.018);
     expect(cornea.ior).toBe(1.376);
-    expect(cornea.opacity).toBeLessThan(0.1);
-    expect(tear.roughness).toBe(0.03);
-    expect(tear.opacity).toBeGreaterThan(cornea.opacity);
+    expect(cornea.opacity).toBe(1);
+    expect(cornea.color).toEqual(new Color(0x000000));
+    expect(tear.roughness).toBe(0.025);
+    expect(tear.ior).toBe(1.336);
+    expect(tear.opacity).toBe(0.88);
+    expect(tear.color).toEqual(new Color(0x000000));
     for (const material of [cornea, tear]) {
       expect(material).toBeInstanceOf(MeshPhysicalNodeMaterial);
       expect(material.transparent).toBe(true);
+      expect(material.premultipliedAlpha).toBe(false);
       expect(material.depthWrite).toBe(false);
       expect(material.depthTest).toBe(true);
-      expect(material.clearcoat).toBe(1);
+      expect(material.clearcoat).toBe(0);
       expect(material.metalness).toBe(0);
       expect(material.transmission).toBe(0);
       expect(material.opacityNode?.isNode).toBe(true);
       expect(material.maskNode).toBeNull();
       const { fragment } = shader(material);
-      expect(fragment).toContain('clearcoatSpecularDirect');
-      expect(fragment).toMatch(/DiffuseColor\.w = .*pow\( .*dot\( normalView, positionViewDirection \).*5\.0/);
+      expect(fragment).not.toContain('clearcoatSpecularDirect');
       expect(fragment).not.toContain('textureSampleLevel(');
     }
-    const tuned = createRealisticTearLineMaterial({ color: '#f2af96', opacity: 0.12, roughness: 0.045, ior: 1.35 });
-    expect(tuned.color).toEqual(new Color('#f2af96'));
-    expect(tuned.opacity).toBe(0.12);
+    const corneaCode = shader(cornea);
+    expect(corneaCode.binding('uUpperLidShadow')).toBe(cornea.uUpperLidShadow);
+    expect(corneaCode.binding('uBlinkAmount')).toBe(cornea.uBlinkAmount);
+    expect(corneaCode.binding('uGazeYaw')).toBe(cornea.uGazeYaw);
+    cornea.setLidState({ blink: 0.4, wide: 0.5, gazePitch: -0.1, gazeYaw: 0.22 });
+    expect(cornea.uBlinkAmount.value).toBe(0.4);
+    expect(cornea.uGazePitch.value).toBe(-0.1);
+    expect(cornea.uGazeYaw.value).toBe(0.22);
+
+    const tuned = createRealisticTearLineMaterial({ color: '#101010', opacity: 0.05, roughness: 0.045, ior: 1.35 });
+    expect(tuned.color).toEqual(new Color('#101010'));
+    expect(tuned.opacity).toBe(0.05);
     expect(tuned.roughness).toBe(0.045);
     expect(tuned.ior).toBe(1.35);
+  });
+
+  it('builds dedicated opaque caruncle and conjunctiva materials with live orbital lid AO', () => {
+    const caruncle = createRealisticCaruncleMaterial();
+    const conjunctiva = createRealisticConjunctivaMaterial();
+    expect(caruncle).toBeInstanceOf(MeshPhysicalNodeMaterial);
+    expect(caruncle.transparent).toBe(false);
+    expect(caruncle.roughness).toBeCloseTo(0.24);
+    expect(caruncle.clearcoat).toBeCloseTo(0.28);
+    expect(conjunctiva).toBeInstanceOf(MeshStandardNodeMaterial);
+    expect(conjunctiva.transparent).toBe(false);
+    expect(conjunctiva.roughness).toBeCloseTo(0.34);
+
+    const carCode = shader(caruncle);
+    const conjCode = shader(conjunctiva);
+    expect(carCode.binding('uBlinkAmount')).toBe(caruncle.uBlinkAmount);
+    expect(conjCode.binding('uBlinkAmount')).toBe(conjunctiva.uBlinkAmount);
+    expect(conjCode.binding('uUpperLidClearance')).toBe(conjunctiva.uUpperLidClearance);
+    expect(conjCode.binding('uLowerLidClearance')).toBe(conjunctiva.uLowerLidClearance);
+    expect(conjCode.fragment).toContain('AmbientOcclusion =');
+
+    caruncle.setLidState({ blink: 0.6 }, { blink: 0.1 });
+    expect(caruncle.uBlinkAmount.value).toBe(0.6);
+    expect(caruncle.uBlinkAmountRight.value).toBe(0.1);
+    conjunctiva.setLidState({ blink: 0.8, squint: 0.5 }, { blink: 0.2, wide: 0.4 });
+    expect(conjunctiva.uBlinkAmount.value).toBe(0.8);
+    expect(conjunctiva.uBlinkAmountRight.value).toBe(0.2);
+    expect(conjunctiva.uLowerLidClearance.value).toBeLessThan(1);
+    expect(conjunctiva.uUpperLidClearanceRight.value).toBeGreaterThan(1);
+    caruncle.dispose();
+    conjunctiva.dispose();
   });
 
   it('releases each material without disposing borrowed albedo, normal or packed textures', () => {
@@ -336,6 +398,7 @@ describe('transparent cornea and tear line', () => {
     const materials = [
       createRealisticSkinMaterial({ map, normalMap, ormSssMap }), createRealisticEyeInteriorMaterial({ map }),
       createRealisticCorneaMaterial(), createRealisticTearLineMaterial(),
+      createRealisticCaruncleMaterial(), createRealisticConjunctivaMaterial(),
     ];
     for (const material of materials) {
       const onDispose = vi.fn();

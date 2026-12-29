@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { Bone, Euler, Quaternion, Vector3 } from 'three/webgpu';
-import { ALL_AVATAR_MORPHS, ARKIT_INDEX, STYLIZED_EXTRA_MORPHS } from '../arkitNames.js';
+import { ALL_AVATAR_MORPHS, ARKIT_COUNT, ARKIT_INDEX, STYLIZED_EXTRA_MORPHS } from '../arkitNames.js';
 import { createEmptyAudioFaceFrame } from '../audioFaceDsp.js';
+import { NeuralBilabialDetector } from '../neuralBilabialDetector.js';
+import { NeuralFaceClient } from '../neuralFaceClient.js';
 import { OPENXR_COUNT, type UnifiedFaceFrame } from '../unifiedFaceFrame.js';
-import { TUTOR_REACTIONS, TUTOR_REACTION_IDS, TutorFaceDriver, type TutorReactionId } from '../tutorFaceDriver.js';
+import {
+  TUTOR_REACTIONS, TUTOR_REACTION_IDS, TutorFaceDriver, effectiveMouthAperture,
+  type TutorReactionId,
+} from '../tutorFaceDriver.js';
 
 function tracked() {
   return {
@@ -133,7 +138,7 @@ describe('TutorFaceDriver study reactions', () => {
 
   it('freezes one-shots while paused, supports manual overrides and releases without retriggering', () => {
     const driver = new TutorFaceDriver();
-    const listening = driver.update({ dt: 0.25, activity: 'listen' });
+    const listening = driver.update({ dt: 0.25, activity: 'listen', reducedMotion: true });
     expect(listening.activeReaction).toBe('curious_tilt');
     const before = structuredClone(listening);
     driver.setDebugOverride({ cheekPuff: 3 });
@@ -153,61 +158,67 @@ describe('TutorFaceDriver study reactions', () => {
 });
 
 describe('audio articulation', () => {
-  it('crossfades reused DSP and lam-int8 buffers in both directions over exactly 250 ms', () => {
-    const driver = new TutorFaceDriver();
+  it('honors the client handoff on reused buffers while enforcing the rig-aware aperture ceiling', () => {
+    const driver = new TutorFaceDriver({ speechProfile: 'realistic-female-v1/lam-int8' });
     const frame = audio('dsp', 0.8);
     frame.weights[ARKIT_INDEX.mouthFunnel] = 0.6;
-    const start = driver.update({ dt: 0.25, speech: frame });
-    expect(start.speechSource).toBe('dsp');
-    expect(start.neuralBlend).toBe(0);
-    expect(start.weights.jawOpen).toBeCloseTo(0.8, 2);
+    const sample = () => driver.update({ dt: 0, speech: frame, reducedMotion: true });
+    // Over-open external DSP packet is cleanly clamped to <= 0.55 effective aperture and <= 0.38 funnel.
+    const first = sample();
+    expect(effectiveMouthAperture(first.weights, 'realistic-female-v1/lam-int8')).toBeLessThanOrEqual(0.55 + 1e-6);
+    expect(first.weights.mouthFunnel).toBeLessThanOrEqual(0.38 + 1e-6);
+    expect(first.neuralBlend).toBe(0);
+
     frame.source = 'neural';
-    frame.weights.fill(0);
-    frame.weights[ARKIT_INDEX.jawOpen] = 0.2;
-    frame.weights[ARKIT_INDEX.mouthPucker] = 0.7;
+    frame.calibration = 'full-scale';
+    frame.neuralBlend = 0.5;
+    frame.weights[ARKIT_INDEX.jawOpen] = 0.3;
+    frame.weights[ARKIT_INDEX.mouthPucker] = 0.2;
+    frame.weights[ARKIT_INDEX.mouthFunnel] = 0.15;
     frame.weights[ARKIT_INDEX.eyeBlinkRight] = 1;
-    const mid = driver.update({ dt: 0.125, speech: frame });
+    const mid = sample();
     expect(mid.neuralBlend).toBe(0.5);
     expect(mid.speechSource).toBe('neural');
-    expect(mid.weights.jawOpen).toBeCloseTo(0.5, 1);
-    expect(mid.weights.mouthFunnel).toBeCloseTo(0.3, 1);
-    expect(mid.weights.mouthPucker).toBeCloseTo(0.35, 1);
+    expect(mid.weights.jawOpen).toBeCloseTo(0.3);
+    expect(mid.weights.mouthFunnel).toBeCloseTo(0.15);
+    expect(mid.weights.mouthPucker).toBeCloseTo(0.2);
     expect(mid.eyeBlinkRight).toBe(0);
-    const neural = driver.update({ dt: 0.125, speech: frame });
-    expect(neural.neuralBlend).toBe(1);
-    expect(neural.weights.jawOpen).toBeCloseTo(0.2, 1);
-    expect(neural.weights.mouthPucker).toBeCloseTo(0.7, 1);
     frame.source = 'dsp';
-    frame.weights.fill(0);
-    frame.weights[ARKIT_INDEX.jawOpen] = 0.8;
-    for (let i = 1; i <= 15; i++) {
-      const returning = driver.update({ dt: 1 / 60, speech: frame });
-      expect(returning.neuralBlend).toBeCloseTo(1 - i / 15, 6);
-    }
-    expect(driver.update({ dt: 1 / 60, speech: frame }).weights.jawOpen).toBeGreaterThan(0.75);
+    frame.neuralBlend = undefined;
+    frame.weights[ARKIT_INDEX.jawOpen] = 0.18;
+    expect(sample().neuralBlend).toBe(0);
+    expect(sample().weights.jawOpen).toBeCloseTo(0.18);
   });
 
-  it('drops stale speech and resets snapshots on mute, silent frames and missing packets', () => {
+  it('drops stale speech smoothly over 130 ms and resets snapshots on mute, silent frames and missing packets', () => {
     const driver = new TutorFaceDriver();
-    const neural = audio('neural', 0.7);
+    const neural = audio('neural', 0.42);
+    neural.calibration = 'full-scale';
     neural.weights[ARKIT_INDEX.tongueOut] = 0.42;
     const dsp = audio('dsp', 0.2);
     driver.update({ dt: 0.3, speech: dsp });
-    driver.update({ dt: 0.12, speech: neural });
+    driver.update({ dt: 0.25, speech: neural });
     for (const input of [
       { muted: true, speech: neural },
       { speech: { ...neural, speaking: false, energy: 0 } },
       { speech: { ...neural, source: 'none' as const } },
       { speech: null },
     ]) {
-      const closed = driver.update({ dt: 1 / 60, ...input });
-      expect(closed.speechSource).toBe('none');
-      expect(closed.neuralBlend).toBe(0);
+      const releasing = driver.update({ dt: 1 / 60, reducedMotion: true, ...input });
+      const releaseJaw = releasing.weights.jawOpen;
+      expect(releasing.speechSource).toBe('none');
+      expect(releasing.neuralBlend).toBe(0);
+      expect(releaseJaw).toBeGreaterThan(0);
+      expect(releaseJaw).toBeLessThan(0.42);
+      const midRelease = driver.update({ dt: 0.055, reducedMotion: true, ...input });
+      expect(midRelease.weights.jawOpen).toBeGreaterThan(0);
+      expect(midRelease.weights.jawOpen).toBeLessThan(releaseJaw);
+      const closed = driver.update({ dt: 0.070, reducedMotion: true, ...input });
       expect(closed.weights.jawOpen).toBe(0);
       expect(closed.weights.tongueOut).toBe(0);
-      const next = driver.update({ dt: 0.075, speech: neural });
+      const next = driver.update({ dt: 0.30, speech: neural });
       expect(next.neuralBlend).toBe(1);
-      expect(next.weights.jawOpen).toBeGreaterThan(0.6);
+      expect(next.weights.jawOpen).toBeGreaterThan(0.35);
     }
     const cat = new TutorFaceDriver({ supportsCatExtras: true });
     cat.triggerReaction('wink_blep');
@@ -220,13 +231,13 @@ describe('audio articulation', () => {
   it('retains underlying asymmetry, releases puffed cheeks and uses speech emphasis without stealing blinks', () => {
     const cat = new TutorFaceDriver({ supportsCatExtras: true });
     cat.triggerReaction('pout_puff');
-    const pose = cat.update({ dt: 0.3, speech: audio('dsp', 0.8) });
-    expect(pose.weights.cheekPuff).toBe(0);
+    const pose = cat.update({ dt: 0.3, speech: audio('dsp', 0.44) });
+    expect(pose.weights.cheekPuff).toBeLessThan(0.35);
     expect(pose.weights.mouthFrownLeft).toBeGreaterThan(0.2);
     expect(pose.weights.browInnerUp).toBeGreaterThan(0.08);
     const human = new TutorFaceDriver();
     human.triggerReaction('wink_blep');
-    const wink = human.update({ dt: 0.22, speech: audio('neural', 0.55) });
+    const wink = human.update({ dt: 0.22, speech: audio('neural', 0.42) });
     expect(wink.weights.mouthSmileLeft).toBeGreaterThan(wink.weights.mouthSmileRight);
     expect(wink.eyeBlinkRight).toBe(1);
   });
@@ -234,11 +245,12 @@ describe('audio articulation', () => {
   it('closes a frozen vowel on mute while preserving the pose and resets before the next utterance', () => {
     const driver = new TutorFaceDriver({ supportsCatExtras: true });
     driver.triggerReaction('wink_blep');
-    const speech = audio('neural', 0.85);
-    speech.weights[ARKIT_INDEX.mouthFunnel] = 0.5;
-    speech.weights[ARKIT_INDEX.mouthLowerDownLeft] = 0.42;
-    const pose = structuredClone(driver.update({ dt: 0.25, speech }));
-    expect(pose.weights.jawOpen).toBeGreaterThan(0.8);
+    const speech = audio('neural', 0.42);
+    speech.calibration = 'full-scale';
+    speech.weights[ARKIT_INDEX.mouthFunnel] = 0.20;
+    speech.weights[ARKIT_INDEX.mouthLowerDownLeft] = 0.20;
+    const pose = structuredClone(driver.update({ dt: 0.35, speech, reducedMotion: true }));
+    expect(pose.weights.jawOpen).toBeGreaterThan(0.35);
     const muted = driver.update({ dt: 0.5, paused: true, speech, muted: true });
     expect(muted.headRollRad).toBe(pose.headRollRad);
     expect(muted.eyeBlinkRight).toBe(pose.eyeBlinkRight);
@@ -248,18 +260,18 @@ describe('audio articulation', () => {
     expect(muted.weights.mouthFunnel).toBe(0);
     expect(muted.weights.mouthLowerDownLeft).toBe(0);
     expect(muted.weights.tongueOut).toBe(0);
-    expect(driver.update({ dt: 1 / 60, speech: null }).weights.jawOpen).toBe(0);
+    expect(driver.update({ dt: 1 / 60, speech: null, reducedMotion: true }).weights.jawOpen).toBe(0);
     expect(driver.update({ dt: 1 / 60, speech: audio('dsp', 0.25) }).neuralBlend).toBe(0);
   });
 });
 
-describe('neural bilabial contact', () => {
-  const portrait = { speechProfile: 'realistic-female-v1/lam-int8' } as const;
-  const dt = 1 / 30;
+describe('soft continuous neural bilabial detector and pre-dynamics closure', () => {
+  const dt60 = 1 / 60;
+  const dt30 = 1 / 30;
 
-  // LAM can pull the lower lip down and round the mouth even during a stop.
   function lam(jaw: number, close: number, energy: number, lower = 0.43, press = 0.008) {
     const frame = audio('neural', jaw);
+    frame.calibration = 'raw-lam-int8';
     frame.energy = energy;
     const w = frame.weights, i = ARKIT_INDEX;
     w[i.mouthClose] = close;
@@ -272,185 +284,126 @@ describe('neural bilabial contact', () => {
     return frame;
   }
 
-  it.each([
-    { name: 'portrait', options: portrait, vowelJaw: 0.56 },
-    { name: 'Explorer', options: {}, vowelJaw: 0.18 },
-    { name: 'Neko', options: { supportsCatExtras: true }, vowelJaw: 0.18 },
-  ])('seals voiced and quiet stops between open vowels on $name', ({ options, vowelJaw }) => {
-    const driver = new TutorFaceDriver(options);
+  it('emits a soft continuous closure ramp (~32 ms attack, ~46 ms release) instead of binary 0/1 snaps', () => {
+    const detector = new NeuralBilabialDetector();
     const vowel = audio('neural', 0.18);
+    vowel.calibration = 'raw-lam-int8';
     vowel.weights[ARKIT_INDEX.mouthClose] = 0.016;
-    const before = driver.update({ dt: 0, speech: vowel }).weights;
-    expect(before.jawOpen).toBeCloseTo(vowelJaw, 2);
-    expect(before.mouthClose).toBeLessThan(0.02);
-    for (const speech of [
-      lam(0.020, 0.075, 0.03), // quiet stop
-      lam(0.063, 0.114, 0.61, 0.62), // voiced crest with very little press
-      lam(9 / 255, 15 / 255, 0.60, 0.16, 4 / 255), // weak close with bilateral press
-    ]) {
-      const original = speech.weights.slice();
-      const w = driver.update({ dt, speech }).weights;
-      expect(speech.weights).toEqual(original);
-      expect(w.mouthClose).toBeGreaterThanOrEqual(0.75);
-      expect(w.mouthPressLeft).toBeGreaterThanOrEqual(0.34);
-      expect(w.mouthPressRight).toBeGreaterThanOrEqual(0.34);
-      for (const name of ['jawOpen', 'mouthLowerDownLeft', 'mouthLowerDownRight', 'mouthUpperUpLeft',
-        'mouthUpperUpRight', 'mouthFunnel', 'mouthPucker', 'tongueOut'] as const) expect(w[name]).toBe(0);
-      if (driver.supportsCatExtras) {
-        expect(w.mouthSmileLeft).toBe(0);
-        expect(w.mouthSmileRight).toBe(0);
-        expect(w.mouthShrugUpper).toBe(0);
-      } else expect(w.mouthSmileLeft).toBeGreaterThan(0);
+    expect(detector.sample(vowel, dt60)).toBe(0);
 
-      for (let i = 0; i < 4; i++) {
-        const next = driver.update({ dt, speech: vowel }).weights;
-        expect(next.jawOpen).toBeGreaterThan(vowelJaw * (i ? 0.85 : 0.6));
-        expect(next.mouthClose).toBeLessThan(i ? 0.15 : 0.4);
-        expect(next.mouthSmileLeft).toBeGreaterThan(0);
-      }
-      const sustained = driver.update({ dt, speech: vowel }).weights;
-      expect(sustained.jawOpen).toBeCloseTo(vowelJaw, 2);
-      expect(sustained.mouthClose).toBeLessThan(0.025);
-    }
+    const stop = lam(0.020, 0.085, 0.03);
+    // Attack at 60 Hz: first tick rises smoothly into intermediate range (not binary 1.0 snap).
+    const a1 = detector.sample(stop, dt60);
+    const a2 = detector.sample(stop, dt60);
+    expect(a1).toBeGreaterThan(0.25);
+    expect(a1).toBeLessThan(0.85);
+    expect(a2).toBeGreaterThan(a1);
+    expect(a2).toBeCloseTo(1, 2);
+
+    // Release on vowel burst: decays smoothly over ~46 ms (not binary 0 snap).
+    const r1 = detector.sample(vowel, dt60);
+    const r2 = detector.sample(vowel, dt60);
+    const r3 = detector.sample(vowel, dt60);
+    expect(r1).toBeGreaterThan(0.45);
+    expect(r1).toBeLessThan(0.95);
+    expect(r2).toBeGreaterThan(0.05);
+    expect(r2).toBeLessThan(r1);
+    expect(r3).toBe(0);
   });
 
-  it.each([
-    { name: 'Neko', cat: true, jaw: 0.0931, close: 0.1744, lower: 0.188, upper: 0.008, pucker: 0.145 },
-    { name: 'Explorer', cat: false, jaw: 0.1074, close: 0.1639, lower: 0.264, upper: 0.010, pucker: 0.191 },
-  ])('seals a pre-scaled voiced packet during a $name reaction', ({ cat, jaw, close, lower, upper, pucker }) => {
-    const driver = new TutorFaceDriver({ supportsCatExtras: cat });
-    driver.triggerReaction('pout_puff');
-    driver.update({ dt: 0.22, speech: audio('neural', 0.34) });
-    const speech = lam(jaw, close, 0.61, lower, 1 / 255);
-    speech.weights[ARKIT_INDEX.mouthPucker] = pucker;
-    speech.weights[ARKIT_INDEX.mouthUpperUpLeft] = speech.weights[ARKIT_INDEX.mouthUpperUpRight] = upper;
-    const w = driver.update({ dt, speech }).weights;
-    expect(w.jawOpen).toBe(0);
-    expect(w.mouthClose).toBeCloseTo(0.9);
-    expect(w.mouthShrugUpper).toBe(0);
-    expect(w.browDownLeft).toBeGreaterThan(0.15);
-    if (cat) {
-      expect(w.noseSneerLeft).toBeLessThanOrEqual(0.1);
-      expect(w.noseSneerRight).toBeLessThanOrEqual(0.1);
-      expect(w.cheekPuff).toBeGreaterThan(0.4);
-    }
-  });
-
-  it.each([
-    { packet: 'interpolated', start: 0.058, close: 0.0576 },
-    { packet: 'quantized', start: 16 / 255, close: 15 / 255 },
-  ])('catches a bilateral press on a $packet packet just past the crest at 24 Hz', ({ start, close }) => {
-    const driver = new TutorFaceDriver(portrait);
-    const sample = (speech: ReturnType<typeof lam>) => driver.update({ dt: 1 / 24, speech }).weights;
-    expect(sample(lam(0.038, start, 0.57, 0.16, 0.0149)).jawOpen).toBeGreaterThan(0);
-    expect(sample(lam(0.024, close, 0.56, 0.205, 0.024)).jawOpen).toBe(0);
-    expect(sample(lam(0.024, 0.057, 0.90, 0.205, 0.024)).jawOpen).toBeGreaterThan(0);
-  });
-
-  it('keeps rounded vowels open even with a small jaw and a rising close', () => {
-    // Other LAM speech, in 8-bit units. The lips protrude on "two", "you" and "quarter".
+  it('keeps rounded vowels open, releases on burst, limits crests to 100 ms, and ignores DSP / full-scale', () => {
+    // Rounded vowels must NOT trigger bilabial closure.
     for (const samples of [
       [[5, 19, 30, 4, 12, 0.09], [5, 20, 33, 5, 12, 0.26], [4, 21, 36, 6, 12, 0.39]],
       [[10, 15, 36, 3, 10, 0.56], [8, 16, 38, 5, 7, 0.48], [7, 17, 44, 7, 8, 0.68]],
       [[7, 17, 61, 6, 14, 0.30], [7, 19, 61, 6, 12, 0.21], [8, 20, 58, 5, 14, 0.25]],
     ] as const) {
-      const driver = new TutorFaceDriver(portrait);
+      const detector = new NeuralBilabialDetector();
       for (const [jaw, close, pucker, funnel, upper, energy] of samples) {
         const frame = lam(jaw / 255, close / 255, energy);
         const w = frame.weights, i = ARKIT_INDEX;
         w[i.mouthPucker] = pucker / 255;
         w[i.mouthFunnel] = funnel / 255;
         w[i.mouthUpperUpLeft] = w[i.mouthUpperUpRight] = upper / 255;
-        const pose = driver.update({ dt, speech: frame });
-        expect(pose.weights.mouthPucker).toBeGreaterThan(0.3);
-        expect(pose.weights.mouthClose).toBeLessThan(0.12);
+        expect(detector.sample(frame, dt30)).toBe(0);
       }
     }
-  });
 
-  it('releases on a burst even at a high close/jaw ratio and re-arms on a new crest', () => {
-    const driver = new TutorFaceDriver(portrait);
-    const speech = lam(0.02, 0, 0);
-    // Reuse one supplier buffer through two adjacent closures and their vowel releases.
-    const samples = [
-      [0.03, 0.075], [0.07, 0.086], [0.67, 0.082], [0.70, 0.075], [0.68, 0.063],
-      [0.40, 0.075], [0.22, 0.090], [0.03, 0.078], [0.08, 0.055], [0.40, 0.047],
-    ] as const;
-    const seals = samples.map(([energy, close]) => {
-      speech.energy = energy;
-      speech.weights[ARKIT_INDEX.mouthClose] = close;
-      return driver.update({ dt, speech }).weights.mouthClose >= 0.75;
-    });
-    expect(seals).toEqual([true, true, false, false, false, false, true, true, false, false]);
-  });
+    // Release on burst and re-arm on a new crest.
+    const detector = new NeuralBilabialDetector();
+    const stop = lam(0.02, 0.075, 0.03);
+    expect(detector.sample(stop, dt30)).toBeGreaterThan(0.9);
+    const burst = lam(0.02, 0.070, 0.67);
+    const release1 = detector.sample(burst, dt30);
+    const release2 = detector.sample(burst, dt30);
+    expect(release1).toBeLessThan(0.5);
+    expect(release2).toBe(0);
 
-  it.each([30, 60, 120])('limits one sustained crest to 100 ms at %i Hz', hz => {
-    const driver = new TutorFaceDriver();
-    const speech = lam(0.03, 0.1, 0.5);
-    for (let i = 0; i < hz / 2; i++) {
-      const w = driver.update({ dt: 1 / hz, speech }).weights;
-      expect(w.jawOpen === 0).toBe(i < hz / 10);
+    // Sustained crest expires after ~100 ms and ramps cleanly down to 0.
+    const sustained = new NeuralBilabialDetector();
+    const held = lam(0.03, 0.1, 0.5);
+    let peaked = false;
+    for (let i = 0; i < 20; i++) {
+      const c = sustained.sample(held, dt60);
+      if (c > 0.9) peaked = true;
+      if (i >= 12) expect(c).toBe(0);
     }
+    expect(peaked).toBe(true);
+
+    // Non-raw packets (DSP or full-scale) always return 0.
+    expect(detector.sample({ ...stop, source: 'dsp' }, dt30)).toBe(0);
+    expect(detector.sample({ ...stop, calibration: 'full-scale' }, dt30)).toBe(0);
   });
 
-  it('counts successive uneased packets but freezes a seal while paused', () => {
-    const driver = new TutorFaceDriver();
-    const speech = lam(0.03, 0.1, 0.5);
-    expect(driver.update({ dt: 0, speech }).weights.jawOpen).toBe(0);
-    expect(driver.update({ dt: 1, speech, paused: true }).weights.jawOpen).toBe(0);
-    expect(driver.update({ dt: 0, speech }).weights.jawOpen).toBe(0);
-    expect(driver.update({ dt: 0, speech }).weights.jawOpen).toBe(0);
-    expect(driver.update({ dt: 0, speech }).weights.jawOpen).toBeGreaterThan(0);
-  });
-
-  it('rejects a wide jaw, a weak close at rest and DSP even when the energy dips', () => {
-    const driver = new TutorFaceDriver(portrait);
-    const stop = lam(0.02, 0.085, 0.05);
-    const oneSided = lam(0.036, 0.059, 0.6, 0.24, 0.04);
-    oneSided.weights[ARKIT_INDEX.mouthPressRight] = 0;
-    for (const speech of [
-      lam(0.098, 0.129, 0.1), lam(0.004, 0.012, 0), oneSided,
-      lam(0.039, 0.075, 0.2, 0.32), // upper lip is still lifted approaching a stop
-      { ...stop, source: 'dsp' as const },
-    ]) {
-      const w = driver.update({ dt: 0.25, speech }).weights;
-      expect(w.mouthClose).toBeLessThan(0.2);
-      expect(w.mouthLowerDownLeft).toBeGreaterThan(0.05);
-    }
-    const dsp = driver.update({ dt: 0, speech: { ...stop, source: 'dsp' } });
-    expect(dsp.weights.jawOpen).toBeCloseTo(0.02);
-    expect(dsp.weights.mouthClose).toBeCloseTo(0.085);
-    const cat = new TutorFaceDriver({ supportsCatExtras: true });
-    const aligned = cat.update({ dt: 0, speech: { ...stop, source: 'dsp' }, bilabialContact: 1 }).weights;
-    expect(aligned.jawOpen).toBe(0);
-    expect(aligned.mouthSmileLeft).toBeGreaterThan(0.2);
-    expect(aligned.mouthShrugUpper).toBeCloseTo(0.24);
-  });
-
-  it('takes the stronger of explicit and inferred contact and resets on silence, mute or DSP', () => {
-    const driver = new TutorFaceDriver();
-    const stop = lam(0.02, 0.085, 0.05);
+  it('isolates LAM bilabial closure in NeuralFaceClient and feeds explicit bilabialContact pre-dynamics in TutorFaceDriver', () => {
+    // Raw LAM sequence streamed through NeuralFaceClient -> TutorFaceDriver seals smoothly without snapping.
+    const client = new NeuralFaceClient({ speechProfile: 'realistic-female-v1/lam-int8' });
+    const driver = new TutorFaceDriver({ speechProfile: 'realistic-female-v1/lam-int8' });
+    const frames = new Float32Array(ARKIT_COUNT * 7);
+    const set = (idx: number, f: ReturnType<typeof lam>) => frames.set(f.weights, idx * ARKIT_COUNT);
     const vowel = audio('neural', 0.18);
-    expect(driver.update({ dt: 0, speech: vowel, bilabialContact: 0.5 }).weights.jawOpen).toBeCloseTo(0.09);
-    expect(driver.update({ dt, speech: vowel, bilabialContact: 2 }).weights.jawOpen).toBe(0);
-    for (const reset of [
-      { speech: null }, { speech: { ...stop, speaking: false, energy: 0 } },
-      { speech: stop, muted: true, paused: true }, { speech: audio('dsp', 0.2) },
-    ]) {
-      expect(driver.update({ dt, speech: stop, bilabialContact: 0.2 }).weights.mouthClose).toBeCloseTo(0.9);
-      expect(driver.update({ dt: 0.2, speech: stop }).weights.jawOpen).toBeGreaterThan(0);
-      expect(driver.update({ dt: 0.25, ...reset }).weights.mouthClose).toBeLessThan(0.2);
+    vowel.weights[ARKIT_INDEX.mouthClose] = 0.016;
+    const stop = lam(0.020, 0.085, 0.04);
+    set(0, vowel);
+    set(1, vowel);
+    set(2, stop);
+    set(3, stop);
+    set(4, stop);
+    set(5, vowel);
+    set(6, vowel);
+    client.injectFloatFrames('t', 0, frames, { fps: 30, calibration: 'lam-int8' });
+
+    let maxClose = 0, minStopJaw = 1;
+    for (let i = 0; i < 14; i++) {
+      const speech = client.sampleAt(i * 400);
+      const w = driver.update({ dt: dt60, speech, reducedMotion: true }).weights;
+      if (i >= 4 && i <= 10) {
+        maxClose = Math.max(maxClose, w.mouthClose);
+        minStopJaw = Math.min(minStopJaw, w.jawOpen);
+      }
     }
-    expect(driver.update({ dt, speech: stop }).weights.mouthClose).toBeCloseTo(0.9);
+    expect(maxClose).toBeGreaterThan(0.50);
+    expect(minStopJaw).toBeLessThan(0.08);
+
+    // Explicit input.bilabialContact feeds BEFORE ArticulatorDynamics (exact on dt=0, smooth spring on dt>0).
+    const explicitDriver = new TutorFaceDriver();
+    const v = audio('dsp', 0.30);
+    expect(explicitDriver.update({ dt: 0, speech: v, bilabialContact: 0.5 }).weights.jawOpen).toBeCloseTo(0.15, 5);
+    const closing = explicitDriver.update({ dt: dt60, speech: v, bilabialContact: 1 }).weights;
+    // Smooth spring approach (no 0 ms post-spring snap to 0!).
+    expect(closing.jawOpen).toBeGreaterThan(0.08);
+    expect(closing.jawOpen).toBeLessThan(0.15);
+    for (let i = 0; i < 12; i++) explicitDriver.update({ dt: dt60, speech: v, bilabialContact: 1 });
+    expect(explicitDriver.update({ dt: dt60, speech: v, bilabialContact: 1 }).weights.jawOpen).toBeLessThan(0.02);
   });
 });
 
-describe('binocular gaze, tracking and rig application', () => {
-  it('projects OpenXR, respects each eye and splits the head quaternion without inventing a second gaze', () => {
+describe('binocular gaze, vergence, blink eye stability, tracking and rig application', () => {
+  it('projects OpenXR, keeps eyeball rotations steady during partial blink, and skips vergence on tracked gaze', () => {
     const frame = tracked();
     frame.openxr63[24] = 0.63;
     frame.openxr63[16] = 0.4; // left eye looks out, superseding the yaw fallback on this axis only
-    frame.openxr63[12] = 0.25;
+    frame.openxr63[12] = 0.25; // left eye partial blink
     frame.tongue.out = 0.23;
     frame.gaze = { leftYawRad: -0.15, leftPitchRad: 0.24, rightYawRad: -0.12, rightPitchRad: -0.18 };
     new Quaternion().setFromEuler(new Euler(0.17, -0.35, 0.12, 'YXZ')).toArray(frame.head.rotationQuat);
@@ -460,10 +413,12 @@ describe('binocular gaze, tracking and rig application', () => {
     expect(frame).toEqual(before);
     expect(pose.weights.jawOpen).toBeCloseTo(0.63);
     expect(pose.weights.tongueOut).toBeCloseTo(0.23);
+    // Eyelid look-follow morph still attenuates by (1 - eyeBlinkLeft) for tight lid seal:
     expect(pose.weights.eyeLookOutLeft).toBeCloseTo(0.4 * 0.75);
     expect(pose.weights.eyeLookInLeft).toBe(0);
-    expect(pose.leftEyeYawRad).toBeCloseTo(0.4 * 0.75 * 0.55);
-    expect(pose.leftEyePitchRad).toBeCloseTo(0.24 * 0.75);
+    // Eyeball bone rotations stay STEADY on target (NOT multiplied by 1 - eyeBlinkLeft)!
+    expect(pose.leftEyeYawRad).toBeCloseTo(0.4 * 0.55);
+    expect(pose.leftEyePitchRad).toBeCloseTo(0.24);
     expect(pose.rightEyeYawRad).toBeCloseTo(-0.12);
     expect(pose.rightEyePitchRad).toBeCloseTo(-0.18);
     expect(pose.headYawRad + pose.neckYawRad).toBeCloseTo(-0.35);
@@ -475,60 +430,84 @@ describe('binocular gaze, tracking and rig application', () => {
     expect(override.rightEyeYawRad).toBeCloseTo(-0.12);
   });
 
-  it('seals each lid after smoothing and raw overrides, without losing a cheek smile or moving the neck', () => {
+  it('seals eyelids tightly during blinks while keeping eyeball rotations steady on target and applying near-camera vergence', () => {
     const driver = new TutorFaceDriver();
+    // Forward camera gaze applies ~0.024 rad inward vergence per eye (left negative, right positive).
+    const center = driver.update({ dt: 0, gazeX: 0, gazeY: 0, reducedMotion: true });
+    expect(center.leftEyeYawRad).toBeCloseTo(-0.024, 5);
+    expect(center.rightEyeYawRad).toBeCloseTo(0.024, 5);
+
     const fixate = { dt: 0, gazeX: 0.8, gazeY: -0.5, reducedMotion: true };
     const initial = structuredClone(driver.update(fixate));
     expect(initial.weights.eyeLookOutLeft).toBe(0.8);
+    // Vergence scales down smoothly for off-axis gaze.
+    const offAxisVergence = (initial.rightEyeYawRad - initial.leftEyeYawRad) * 0.5;
+    expect(offAxisVergence).toBeGreaterThan(0.005);
+    expect(offAxisVergence).toBeLessThan(0.020);
+
     driver.setDebugOverride({
       eyeBlinkLeft: 1, eyeSquintLeft: 0.9, eyeWideLeft: 1, cheekSquintLeft: 0.6,
-      eyeLookInLeft: 0.2, eyeLookUpLeft: 0.1, eyeBlinkRight: 0.5,
+      eyeBlinkRight: 0.5,
     });
     const closed = driver.update({ ...fixate, dt: 1 / 60 });
+    // Eyelid morphs seal cleanly to zero on the fully blinked eye:
     for (const name of ['eyeLookUpLeft', 'eyeLookDownLeft', 'eyeLookInLeft', 'eyeLookOutLeft',
       'eyeSquintLeft', 'eyeWideLeft'] as const) expect(closed.weights[name]).toBe(0);
     expect(closed.weights.cheekSquintLeft).toBe(0.6);
     expect(closed.eyeBlinkLeft).toBe(1);
-    expect(closed.leftEyeYawRad).toBe(0);
-    expect(closed.leftEyePitchRad).toBe(0);
-    expect(closed.rightEyeYawRad).toBeCloseTo(initial.rightEyeYawRad * 0.5);
-    expect(closed.rightEyePitchRad).toBeCloseTo(initial.rightEyePitchRad * 0.5);
+    // Eyeball rotations stay STEADY on target through both full (1.0) and partial (0.5) blinks!
+    expect(closed.leftEyeYawRad).toBeCloseTo(initial.leftEyeYawRad, 5);
+    expect(closed.leftEyePitchRad).toBeCloseTo(initial.leftEyePitchRad, 5);
+    expect(closed.rightEyeYawRad).toBeCloseTo(initial.rightEyeYawRad, 5);
+    expect(closed.rightEyePitchRad).toBeCloseTo(initial.rightEyePitchRad, 5);
     expect(closed.neckYawRad).toBe(initial.neckYawRad);
     expect(driver.update({ dt: 0, paused: true }).weights.eyeLookDownRight).toBe(0.25);
+
     driver.setDebugOverride(null);
     const frame = tracked();
     frame.openxr63[12] = 1;
-    const trackedBlink = driver.update({ ...fixate, dt: 1 / 60, trackedFrame: frame });
+    const closing = driver.update({ ...fixate, dt: 1 / 60, trackedFrame: frame });
+    expect(closing.eyeBlinkLeft).toBeGreaterThan(0);
+    expect(closing.eyeBlinkLeft).toBeLessThan(1);
+    expect(closing.weights.eyeLookOutLeft).toBeCloseTo(0.8 * (1 - closing.eyeBlinkLeft));
+    // Eyeball yaw stays constant during the tracked blink ramp!
+    expect(closing.leftEyeYawRad).toBeCloseTo(0.8 * 0.55, 5);
+    const trackedBlink = driver.update({ ...fixate, dt: 0.22, trackedFrame: frame });
     expect(trackedBlink.weights.eyeLookOutLeft).toBe(0);
     expect(trackedBlink.weights.eyeLookDownLeft).toBe(0);
     expect(trackedBlink.weights.eyeLookInRight).toBe(0.8);
+    expect(trackedBlink.leftEyeYawRad).toBeCloseTo(0.8 * 0.55, 5);
   });
 
-  it('has seeded complete blinks, occasional doubles and eye-only saccades that respect reduced motion', () => {
+  it('has seeded blinks, occasional doubles and calm bounded idle motion that respects reduced motion', () => {
     function sample(seed: number, reducedMotion = false) {
       const driver = new TutorFaceDriver({ seed });
       const closures: number[] = [];
-      let last = 0, saccade = 0, headMotion = 0;
+      let last = 0, minYaw = Infinity, maxYaw = -Infinity, headMotion = 0;
       for (let i = 0; i < 90 * 30; i++) {
         const p = driver.update({ dt: 1 / 30, timeSec: i / 30, reducedMotion });
-        if (p.eyeBlinkLeft === 1 && last < 1) closures.push(i);
+        if (p.eyeBlinkLeft >= 0.9 && last < 0.9) closures.push(i);
         last = p.eyeBlinkLeft;
-        saccade = Math.max(saccade, Math.abs(p.leftEyeYawRad));
+        minYaw = Math.min(minYaw, p.leftEyeYawRad);
+        maxYaw = Math.max(maxYaw, p.leftEyeYawRad);
         headMotion = Math.max(headMotion, Math.abs(p.headYawRad), Math.abs(p.neckYawRad));
       }
-      return { closures, saccade, headMotion };
+      return { closures, saccadeRange: maxYaw - minYaw, headMotion };
     }
     const a = sample(7);
     expect(sample(7)).toEqual(a);
     expect(sample(9).closures).not.toEqual(a.closures);
-    expect(a.closures.length).toBeGreaterThan(22);
+    expect(a.closures.length).toBeGreaterThan(15);
+    expect(a.closures.length).toBeLessThan(40);
     expect(a.closures.some((i, j) => j > 0 && i - a.closures[j - 1]! < 12)).toBe(true);
-    expect(a.saccade).toBeGreaterThan(0.01);
-    expect(a.saccade).toBeLessThan(0.04);
-    expect(a.headMotion).toBe(0);
+    expect(a.saccadeRange).toBeGreaterThan(0.02);
+    expect(a.saccadeRange).toBeLessThan(0.12);
+    expect(a.headMotion).toBeGreaterThan(0.003);
+    expect(a.headMotion).toBeLessThan(0.022);
     const reduced = sample(7, true);
-    expect(reduced.saccade).toBe(0);
-    expect(reduced.closures.length).toBeLessThan(a.closures.length);
+    expect(reduced.saccadeRange).toBe(0);
+    expect(reduced.closures).toHaveLength(0);
+    expect(reduced.headMotion).toBe(0);
   });
 
   it('writes partial and complete meshes and applies additive local rotations around nonidentity rest poses', () => {
@@ -561,7 +540,8 @@ describe('binocular gaze, tracking and rig application', () => {
     expect(p.neckYawRad).toBeGreaterThan(0);
     expect(p.neckPitchRad).toBeLessThan(0);
     expect(p.headPitchRad).toBeLessThan(p.neckPitchRad);
-    expect(p.leftEyeYawRad).toBeGreaterThan(p.rightEyeYawRad);
+    // Near-camera convergence toes left eye negative and right eye positive relative to common gaze.
+    expect(p.rightEyeYawRad).toBeGreaterThan(p.leftEyeYawRad);
     expect(p.rightEyePitchRad).toBeGreaterThan(0);
     for (let i = 0; i < 100; i++) driver.applyToRig(rig);
     expect(all).toEqual(ALL_AVATAR_MORPHS.map(n => p.weights[n]));

@@ -206,6 +206,12 @@ describe('Skin normals, pores and expressions', () => {
     const code = shader(skin);
     expect(code.binding('uWrinkleWeights')).toBe(skin.uWrinkleWeights);
     expect(code.binding('uWrinkleStrength')).toBe(skin.uWrinkleStrength);
+    expect(code.binding('uWrinkleAsymmetry')).toBe(skin.uWrinkleAsymmetry);
+    skin.uWrinkleAsymmetry.value.set(0.1, -0.2, 0.3, 0);
+    const clone = skin.clone();
+    expect(clone.uWrinkleAsymmetry.value).toEqual(skin.uWrinkleAsymmetry.value);
+    expect(clone.uWrinkleAsymmetry.value).not.toBe(skin.uWrinkleAsymmetry.value);
+    clone.dispose();
     expect(code.fragment.split('textureSample( ' + code.textureName(wrinkleMap) + ',')).toHaveLength(4);
     expect(code.fragment).toContain('vec2<f32>( 0.0078125, 0.0 )');
     expect(code.fragment).toContain('vec2<f32>( 0.0, 0.0078125 )');

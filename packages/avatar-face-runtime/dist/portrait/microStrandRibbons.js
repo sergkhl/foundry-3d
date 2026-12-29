@@ -264,7 +264,7 @@ class MicroRibbonMaterial extends MeshStandardNodeMaterial {
         this.normalNode = face.mul(x.pow2().oneMinus().max(0).sqrt()).add(side.mul(x)).normalize();
         // Sparse prefixes still need compensation for brows and fair wisps.
         // The lash width floor already accounts for most of the missing area.
-        const density = kind.lessThan(1.5).select(missing.mul(0.24).add(1), missing.mul(2).add(1).mul(0.88));
+        const density = kind.lessThan(1.5).select(missing.mul(0.45).add(1), missing.mul(2).add(1).mul(0.88));
         this.opacityNode = coverage.mul(fiber.w).mul(density).clamp();
     }
     setupLightingModel() {

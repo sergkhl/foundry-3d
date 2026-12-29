@@ -1,8 +1,8 @@
 import { Texture, type AnimationClip, type BufferGeometry, type Material, type MeshStandardMaterial, type Object3D, type SkinnedMesh } from 'three/webgpu';
 import { AvatarHairMaterial, type AvatarHairAlphaMode } from '../hairMaterialTsl.js';
-import { RealisticEyeMaterial } from '../realisticEyeMaterialTsl.js';
+import { RealisticEyeMaterial, type RealisticCaruncleMaterial, type RealisticConjunctivaMaterial, type RealisticCorneaMaterial } from '../realisticEyeMaterialTsl.js';
 import { RealisticSkinMaterial, type RimDepthTransmissionConfig } from '../realisticSkinMaterialTsl.js';
-import type { TutorFaceRigTargets } from '../tutorFaceDriver.js';
+import type { TutorFacePoseOutput, TutorFaceRigTargets } from '../tutorFaceDriver.js';
 import { VrmCoreSolver, type VrmCoreSource } from '../vrmCoreSolver.js';
 import { type MorphVelocityTracker } from './morphVelocityFix.js';
 import { type ArkitWrinkleWeights, type PoseCorrectNormalsUpdater } from './poseCorrectNormals.js';
@@ -28,6 +28,8 @@ export interface ZeroDeltaMorphReclaimResult {
 /** Run before the first render, while r187 has yet to pack its morph texture. */
 export declare function decoupleZeroDeltaMorphs(mesh: PortraitSkinnedMesh, epsilon?: number): ZeroDeltaMorphReclaimResult;
 export interface DynamicFaceOptions {
+    /** Driver angles avoid any bind-pose rotation on the eyeball joints. */
+    pose?: Pick<TutorFacePoseOutput, 'leftEyePitchRad' | 'rightEyePitchRad' | 'pupilScale'> & Partial<Pick<TutorFacePoseOutput, 'leftEyeYawRad' | 'rightEyeYawRad'>>;
     /** Skip pose-normal uploads for changes up to this amount (default 1e-4). */
     epsilon?: number;
 }
@@ -37,6 +39,7 @@ export interface PortraitBindingHints {
         material: string;
         wrinkleTextureIndex?: number;
         microPoreTextureIndex?: number;
+        oralLiningUvRect?: [number, number, number, number];
     };
     microStrands?: {
         attachmentsBufferView: number;
@@ -49,8 +52,12 @@ export interface PortraitBindingHints {
         interior: string[];
         cornea: string[];
         tearLine: string;
+        caruncle?: string;
+        lining?: string;
         irisUvCenter: [number, number];
         irisUvRadius: number;
+        irisUvLinear?: boolean;
+        bakedLidShadow?: boolean;
     };
     hair: {
         materials: string[];
@@ -159,6 +166,7 @@ export declare class PortraitBustBinding {
     readonly morphMeshes: PortraitSkinnedMesh[];
     readonly faceMeshes: PortraitSkinnedMesh[];
     readonly skinMeshes: PortraitSkinnedMesh[];
+    readonly eyeMeshes: PortraitSkinnedMesh[];
     readonly skinMaterials: RealisticSkinMaterial[];
     readonly oralMaterials: RealisticOralMaterial[];
     readonly hairCardMeshes: PortraitSkinnedMesh[];
@@ -169,15 +177,21 @@ export declare class PortraitBustBinding {
     reclaimedMorphVertices: number;
     reclaimedMorphMeshes: number;
     readonly targets: TutorFaceRigTargets;
+    private readonly asymmetry;
     private readonly wrinkles;
     private readonly resources;
     private readonly poreStrengths;
     private readonly cards;
     private readonly facialCards;
     private readonly hairMeshes;
+    private readonly eyeEnvMaterials;
     private reflection?;
     private leftEyeMaterial?;
     private rightEyeMaterial?;
+    private leftCorneaMaterial?;
+    private rightCorneaMaterial?;
+    private caruncleMaterial?;
+    private conjunctivaMaterial?;
     private onHairMaterial?;
     private _alphaMode;
     private _alphaToCoverage;
@@ -192,7 +206,13 @@ export declare class PortraitBustBinding {
     get eyeMaterials(): {
         readonly left?: RealisticEyeMaterial;
         readonly right?: RealisticEyeMaterial;
+        readonly leftCornea?: RealisticCorneaMaterial;
+        readonly rightCornea?: RealisticCorneaMaterial;
+        readonly caruncle?: RealisticCaruncleMaterial;
+        readonly conjunctiva?: RealisticConjunctivaMaterial;
     };
+    /** Sync custom eye reflection envMaps (`Eye_Cornea`, `Eye_TearLine`, `Eye_Caruncle`) with studio orbit. */
+    setEyeEnvMapRotationY(rad: number): void;
     /** @internal Called by `bindPortraitBust` inside an ownership-preserving try/catch. */
     bind(gltf: PortraitGltfSource, options: PortraitBustBindOptions): void;
     /** Adjust the finish in place, preserving each skin's roughness when omitted. */

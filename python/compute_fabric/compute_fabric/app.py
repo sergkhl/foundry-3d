@@ -197,6 +197,9 @@ def create_app(
             "endpoint": cfg.endpoint.value,
             "privacyZone": cfg.privacy_zone.value,
             "biometricPrivateAllowed": cfg.biometric_private_allowed,
+            "lamBackend": streamer.backend_name,
+            "lamModelLoaded": streamer.onnx_backend is not None,
+            "calibration": streamer.calibration,
         }
 
     @app.get("/v1/capabilities")
@@ -293,6 +296,15 @@ def create_app(
 
         await websocket.accept()
         session = streamer.create_session(sample_rate=sample_rate, fps=fps, framing=framing)
+        await websocket.send_json(
+            {
+                "type": "ready",
+                "backend": session.backend_name,
+                "calibration": session.calibration,
+                "fps": session.fps,
+                "sampleRate": session.target_sample_rate,
+            }
+        )
 
         async with gov.lane1.acquire("lam-int8-ws-session", estimated_mib=4.0):
             try:
@@ -328,9 +340,18 @@ def create_app(
                             session.reset()
                             await websocket.send_json({"type": "reset_ok"})
                         elif action in {"flush", "end"}:
+                            tail_frames = await gov.lane1.run_cpu(
+                                session.flush,
+                                job_name="lam-int8-flush",
+                                estimated_mib=0.0,
+                            )
+                            for frame_bytes in tail_frames:
+                                await websocket.send_bytes(frame_bytes)
                             await websocket.send_json(
                                 {
                                     "type": "done",
+                                    "backend": session.backend_name,
+                                    "calibration": session.calibration,
                                     "framesEmitted": session.emitted_frames,
                                     "bytesEmitted": session.bytes_emitted,
                                 }

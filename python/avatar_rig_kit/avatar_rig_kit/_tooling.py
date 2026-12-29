@@ -72,14 +72,21 @@ def unit(vectors) -> np.ndarray:
     return arr / np.maximum(np.linalg.norm(arr, axis=-1, keepdims=True), 1e-12)
 
 
-def smooth(edge0: float, edge1: float, x):
-    """Hermite smoothstep supporting Python scalars, NumPy arrays, and inverted edges."""
-    require(edge0 != edge1, "smooth edges must be distinct")
-    span = float(edge1) - float(edge0)
-    if np.isscalar(x):
-        t = max(0.0, min(1.0, (float(x) - float(edge0)) / span))
-        return t * t * (3.0 - 2.0 * t)
-    t = np.clip((np.asarray(x, dtype=np.float64) - edge0) / span, 0.0, 1.0)
+def smooth(edge0, edge1, x):
+    """Hermite smoothstep with broadcastable, optionally inverted edge fields."""
+    # Subtract in floating point even for unsigned texture samples.
+    if np.isscalar(edge0) and np.isscalar(edge1):
+        edge0 = float(edge0)
+        span = float(edge1) - edge0
+        require(span != 0, "smooth edges must be distinct")
+        if np.isscalar(x):
+            t = max(0.0, min(1.0, (float(x) - edge0) / span))
+            return t * t * (3.0 - 2.0 * t)
+    else:
+        edge0 = np.asarray(edge0, dtype=np.float64)
+        span = np.asarray(edge1) - edge0
+        require(np.all(span != 0), "smooth edges must be distinct")
+    t = np.clip((np.asarray(x) - edge0) / span, 0.0, 1.0)
     return t * t * (3.0 - 2.0 * t)
 
 

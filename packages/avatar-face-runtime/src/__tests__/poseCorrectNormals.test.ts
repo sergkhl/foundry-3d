@@ -219,17 +219,97 @@ describe('PoseCorrectNormalsUpdater', () => {
     expect(updater.lastUpdateMs).toBe(0);
     expect([n.version, t.version]).toEqual(versions);
   });
+
+  it('uses angle-weighted normals so large deformed triangles do not overpower corner normals', () => {
+    // Shared vertex 0 meets one tiny right triangle (leg 0.1) in XY and one huge right triangle (leg 10)
+    // hinged up by 90 deg in XZ. Angle weighting gives equal PI/2 weight to both (45 deg normal),
+    // whereas area weighting would tilt almost entirely onto the huge triangle.
+    const g = new BufferGeometry();
+    g.setAttribute('position', new Float32BufferAttribute([
+      0, 0, 0,  0.1, 0, 0,  0, 0.1, 0,  0, -10, 0,  10, 0, 0,
+    ], 3));
+    g.setIndex([0, 1, 2, 0, 3, 4]);
+    const n = new Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1], 3);
+    g.setAttribute('normal', n);
+    g.morphTargetsRelative = true;
+    // Rotate the huge triangle around +X by 90 deg (y = -10 -> z = -10) so its normal points -Y instead of +Z.
+    const delta = new Float32BufferAttribute(15, 3);
+    delta.setXYZ(3, 0, 10, -10);
+    g.morphAttributes.position = [delta];
+    const updater = new PoseCorrectNormalsUpdater(new SkinnedMesh(g));
+    updater.update([1]);
+    // Equal PI/2 angles on both triangles -> normal rotates halfway between +Z and -Y (ny ≈ -sqrt(1/2), nz ≈ sqrt(1/2)).
+    expect(n.getY(0)).toBeCloseTo(-Math.SQRT1_2, 3);
+    expect(n.getZ(0)).toBeCloseTo(Math.SQRT1_2, 3);
+  });
+
+  it('welds coincident UV-seam vertices with matching morphs while keeping separating lip seams independent', () => {
+    // Triangle A (0,1,2) and Triangle B (3,4,5) meet along a UV seam where vertex 0 and 3 are coincident
+    // and share identical morph deltas; vertex 6 is also coincident at rest but separates under morph 0
+    // (like an opposing sealed lip).
+    const g = new BufferGeometry();
+    g.setAttribute('position', new Float32BufferAttribute([
+      0, 0, 0,   1, 0, 0,   0, 1, 0,
+      0, 0, 0,   0, 1, 0,  -1, 0, 0,
+      0, 0, 0,   0, -1, 0,  1, 0, 0,
+    ], 3));
+    g.setIndex([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    const n = new Float32BufferAttribute(Array(9).fill([0, 0, 1]).flat(), 3);
+    g.setAttribute('normal', n);
+    g.morphTargetsRelative = true;
+    const delta = new Float32BufferAttribute(27, 3);
+    // Tilt only Triangle A's far corner (vertex 1) up in +Z, and move opposing vertex 6 downward.
+    delta.setZ(1, 1);
+    delta.setY(6, -0.5);
+    g.morphAttributes.position = [delta];
+    const updater = new PoseCorrectNormalsUpdater(new SkinnedMesh(g));
+    updater.update([1]);
+    // Welded UV-seam twins 0 and 3 must share the exact same smooth normal frame!
+    expect(n.getX(3)).toBeCloseTo(n.getX(0), 6);
+    expect(n.getY(3)).toBeCloseTo(n.getY(0), 6);
+    expect(n.getZ(3)).toBeCloseTo(n.getZ(0), 6);
+    expect(n.getX(0)).toBeLessThan(-0.1);
+    // Separating opposing vertex 6 must NOT be welded to 0/3 (its triangle stays in XY -> normal remains +Z).
+    expect(n.getX(6)).toBeCloseTo(0, 6);
+    expect(n.getZ(6)).toBeCloseTo(1, 6);
+  });
+
+  it('unlatches a previously active small morph weight when it drops to exact zero', () => {
+    const g = new BufferGeometry();
+    g.setAttribute('position', new Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
+    const n = new Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1], 3);
+    g.setAttribute('normal', n);
+    g.morphTargetsRelative = true;
+    g.morphAttributes.position = [
+      new Float32BufferAttribute(9, 3).setZ(1, 1),
+      new Float32BufferAttribute(9, 3).setZ(2, 1),
+    ];
+    const updater = new PoseCorrectNormalsUpdater(new SkinnedMesh(g));
+    // Trigger an update via channel 1 while channel 0 is non-zero but <= epsilon.
+    expect(updater.update([5e-5, 0.5], 1e-4)).toBe(true);
+    expect(updater.update([5e-5, 0], 1e-4)).toBe(true);
+    expect(n.getX(0)).not.toBe(0);
+    // Dropping channel 0 from 5e-5 (<= epsilon) to 0 MUST update and restore exact rest normal.
+    expect(updater.update([0, 0], 1e-4)).toBe(true);
+    expect(n.getX(0)).toBe(0);
+    expect(n.getZ(0)).toBe(1);
+    expect(updater.activeMorphVertices).toBe(0);
+  });
 });
 
 describe('ARKit wrinkle channels', () => {
-  it('uses dictionary indices and bilateral maxima with partial influences, clamping and a reusable result', () => {
+  it('uses dictionary indices and bilateral maxima without injecting mouthUpperUp into nasolabial', () => {
     const dictionary = {
       jawOpen: 0, mouthSmileRight: 1, cheekSquintLeft: 2, browDownRight: 3,
       browInnerUp: 4, browOuterUpLeft: 5, noseSneerRight: 6, eyeSquintRight: 7,
+      mouthUpperUpLeft: 8, mouthUpperUpRight: 9,
     };
-    const out = computeArkitWrinkleWeights([0.25, 0.8, 0.3, 0.65, 0.4, 0.55, 0.9, 0.1], dictionary);
+    const out = computeArkitWrinkleWeights([0.25, 0.8, 0.3, 0.65, 0.4, 0.55, 0.9, 0.1, 1, 1], dictionary);
     expect(out).toEqual({ nasolabial: 0.9, glabella: 0.65, forehead: 0.55, crowsFeet: 0.4, jawOpen: 0.25 });
-    expect(computeArkitWrinkleWeights([2, 0.2, 0.7, -1, NaN, 0.4, 0.1, 0.85], dictionary, out)).toBe(out);
+    expect(computeArkitWrinkleWeights([0.2, 0, 0, 0, 0, 0, 0, 0, 1, 1], dictionary)).toEqual({
+      nasolabial: 0, glabella: 0, forehead: 0, crowsFeet: 0, jawOpen: 0.2,
+    });
+    expect(computeArkitWrinkleWeights([2, 0.2, 0.7, -1, NaN, 0.4, 0.1, 0.85, 0, 0], dictionary, out)).toBe(out);
     expect(out).toEqual({ nasolabial: 0.7, glabella: 0, forehead: 0.4, crowsFeet: 0.85, jawOpen: 1 });
     expect(computeArkitWrinkleWeights(undefined, undefined)).toEqual({
       nasolabial: 0, glabella: 0, forehead: 0, crowsFeet: 0, jawOpen: 0,

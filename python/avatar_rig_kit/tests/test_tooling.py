@@ -8,8 +8,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from avatar_rig_kit import _gnm_io, _portrait, asset_library, bust_baker
 from avatar_rig_kit import _tooling as tooling
-from avatar_rig_kit import bust_baker
 
 
 def test_study_clips_canonical_and_reused():
@@ -29,6 +29,21 @@ def test_study_clips_canonical_and_reused():
     assert tooling.STUDY_CLIPS == expected
     assert len(tooling.STUDY_CLIPS) == 11
     assert bust_baker.STUDY_CLIPS is tooling.STUDY_CLIPS
+    assert _gnm_io.CLIPS is tooling.STUDY_CLIPS
+
+
+def test_portrait_helpers_share_the_asset_tools():
+    assert _gnm_io.dump is tooling.write_json
+    assert _gnm_io.sha is asset_library.compute_sha256
+    assert _portrait.unit is tooling.unit and _portrait.smooth is tooling.smooth
+    # A fitted profile has local start and stop positions for every vertex.
+    ends = np.array([1.0, 0.0, 4.0])
+    np.testing.assert_allclose(tooling.smooth([0.0, 1.0, 2.0], ends, 0.75), [0.84375, 0.15625, 0.0])
+    pixels = np.array([2, 12, 30], dtype=np.uint8)
+    np.testing.assert_allclose(tooling.smooth(8, 16, pixels), [0.0, 0.5, 1.0])
+    np.testing.assert_allclose(tooling.smooth(16, np.full_like(pixels, 8), pixels), [1.0, 0.5, 0.0])
+    with pytest.raises(ValueError, match="distinct"):
+        tooling.smooth(np.array([0, 1, 4]), ends, 0.75)
 
 
 def test_smooth_and_smoothstep_handle_scalars_arrays_and_inverted_edges():

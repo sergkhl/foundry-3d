@@ -6,14 +6,17 @@ import numpy as np
 
 from avatar_rig_kit._gnm_hair import DRAPE_PATHS, SPRINGS
 from avatar_rig_kit._gnm_io import CLIPS, EYE_ANCHOR, Frame, cache, save
-from avatar_rig_kit._portrait import blender_coords, mix, require
+from avatar_rig_kit._portrait import blender_coords, require
 
 
-def skeleton():
-    """Retain the standard T-pose palette for retargeting a bust-only skin."""
+def skeleton(*, authoring=False):
+    """Use limb controls for Blender IK without packing them into the bust skin."""
     from avatar_rig_kit import normalize_humanoid_rig as vrm
 
-    parents = {"root": None, **vrm.PARENTS}
+    core = vrm.BUST_CORE
+    if authoring:
+        core += vrm.VRM_LEG_NODES + ("leftToes", "rightToes")
+    parents = {name: vrm.PARENTS.get(name) for name in core}
     eyes = Frame().world(cache("neutral")["joints"][2:])
     pos = {
         "root": [0.0, 0.0, 0.0],
@@ -38,22 +41,9 @@ def skeleton():
             "Toes": (0.087, 0.029, 0.126),
         }.items():
             pos[side + suffix] = [sign * x, y, z]
-        for k, finger in enumerate(vrm.FINGERS):
-            for j, segment in enumerate(vrm._phalanges(finger)):
-                length = [0.036, 0.081, 0.086, 0.080, 0.072][k]
-                pos[side + finger + segment] = [
-                    sign * (0.680 + length + 0.027 * j),
-                    1.392 - 0.002 * j,
-                    [0.037 + 0.013 * j, 0.023, 0.004, -0.015, -0.033][k] - 0.008,
-                ]
-    pos = {k: np.asarray(pos[k]) for k in parents}
-    for cfg in vrm.TWIST_BONES:
-        name, parent = cfg["name"], cfg["parent"]
-        parents[name] = parent
-        next_ = ("left" if parent.startswith("left") else "right") + (
-            "Hand" if "Lower" in parent else "LowerArm"
-        )
-        pos[name] = mix(pos[parent], pos[next_], 0.54)
+    pos = {k: np.asarray(value) for k, value in pos.items()}
+    if authoring:
+        return parents, pos
 
     for chain in SPRINGS:
         parent = "head"
@@ -82,8 +72,6 @@ def attach_controls():
     import bpy
     from avatar_motion_rig.control_rig import ControlRig
 
-    from avatar_rig_kit.normalize_humanoid_rig import BASE_CORE
-
     bpy.ops.wm.read_factory_settings(use_empty=True)
     data = bpy.data.armatures.new("Foundry T pose")
     arm = bpy.data.objects.new("Studio armature", data)
@@ -91,8 +79,8 @@ def attach_controls():
     arm.select_set(True)
     bpy.context.view_layer.objects.active = arm
     bpy.ops.object.mode_set(mode="EDIT")
-    parents, pos = skeleton()
-    for name in BASE_CORE:
+    parents, pos = skeleton(authoring=True)
+    for name in parents:
         b = data.edit_bones.new(name)
         p = blender_coords(pos[name])
         b.head = p

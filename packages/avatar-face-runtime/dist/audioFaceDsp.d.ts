@@ -1,17 +1,5 @@
-export interface AudioFaceFrame {
-    /** Which engine produced these weights (`'none'` when silent/muted). */
-    source: 'none' | 'dsp' | 'neural';
-    /** True while voiced speech is actively driving the mouth. */
-    speaking: boolean;
-    /** Broadband speech loudness in [0, 1]. */
-    energy: number;
-    /** Pitch/prosody emphasis in [0, 1] used for subtle brow lifts and head micro-nods. */
-    prosody: number;
-    /** Canonical 52-channel ARKit weights in `ARKIT_NAMES` order (`Float32Array(52)`). */
-    weights: Float32Array;
-}
-export declare function createEmptyAudioFaceFrame(): AudioFaceFrame;
-export declare function copyAudioFaceFrame(dst: AudioFaceFrame, src: Readonly<AudioFaceFrame>): AudioFaceFrame;
+import { type AudioFaceFrame } from './audioFaceFrame.js';
+export { createEmptyAudioFaceFrame, copyAudioFaceFrame, type AudioFaceFrame } from './audioFaceFrame.js';
 /** Band energies extracted from an FFT magnitude spectrum (normalized linear 0..1 per band). */
 export interface SpectralBands {
     /** 85-280 Hz: fundamental / vocal cord hum (voiced vs unvoiced). */
@@ -26,33 +14,46 @@ export interface SpectralBands {
     highF2: number;
     /** 4200-9000 Hz: sibilants & fricatives (S, Z, SH, F, V, T). */
     sibilant: number;
-    /** Broadband RMS energy [0, 1]. */
+    /** Linear RMS of the unwindowed audio, relative to full scale [0, 1]. */
     rms: number;
+    /** Power-weighted center of the speech spectrum, if available. */
+    centroidHz?: number;
+    /** Power-weighted center of the 280 to 1150 Hz formant region. */
+    f1Hz?: number;
 }
-/**
- * Pure stateless mapping from spectral band energies + onset transient flux to raw target ARKit-52 weights.
- * Exported for deterministic unit testing.
- */
-export declare function mapSpectralBandsToArkit(bands: SpectralBands, onsetFlux: number, out: Float32Array, state?: Pick<AudioFaceFrame, 'speaking' | 'energy' | 'prosody'>): Pick<AudioFaceFrame, 'speaking' | 'energy' | 'prosody'>;
-/**
- * Tier 1 WebAudio articulation. Sampling returns one reused frame. Use
- * copyAudioFaceFrame when retaining it across render ticks.
- */
+export declare const DSP_NOISE_FLOOR = 0.007;
+export declare const DSP_SPEAKING_THRESHOLD = 0.011;
+export declare const DSP_FULL_SPEECH_RMS = 0.19;
+export declare const DSP_ATTACK_HZ = 20;
+export declare const DSP_RELEASE_HZ = 13;
+/** Shared half-open band integration for AnalyserNode and PCM FFT power.
+ * Normalize by total power, preserving the relative level of narrow peaks. */
+export declare function measureSpeechBands(power: ArrayLike<number>, binHz: number, rms: number, out?: SpectralBands): SpectralBands;
+/** Canonical 6-band formant mapping (mirrored 1:1 in Python DeterministicAudioA2F).
+ * Flux is the signed change in speech-level RMS per 1/30 second. A negative dip anticipates
+ * a stop. Positive flux marks its release and contributes only to prosody. */
+export declare function mapSpectralBandsToArkit(bands: SpectralBands, onsetFlux: number, out: Float32Array, state?: Pick<AudioFaceFrame, 'speaking' | 'energy' | 'prosody'>, contact?: number): Pick<AudioFaceFrame, 'speaking' | 'energy' | 'prosody'>;
+/** Reuses the returned frame. Copy it when retaining across render ticks. */
 export declare class AudioFaceDsp {
     readonly fftSize: number;
     private readonly spectrum;
     private readonly time;
+    private readonly power;
+    private readonly dbPower;
+    private minDb;
+    private maxDb;
     private readonly bands;
     private readonly target;
     private readonly frame;
     private previousRms;
+    private hold;
+    private contact;
     constructor(fftSize?: number);
     configureAnalyser(analyser: AnalyserNode): void;
     reset(): void;
-    private band;
     sampleAnalyser(analyser: AnalyserNode | null | undefined, sampleRate: number, dt: number, muted?: boolean): Readonly<AudioFaceFrame>;
-    /** Replay or headless fallback when the mixer exposes only an RMS envelope. */
-    sampleRmsFallback(rms: number, timeSec: number, dt: number): Readonly<AudioFaceFrame>;
-    /** Can also consume bands from an AudioWorklet without a DOM AnalyserNode. */
+    /** With no spectral evidence, drive only jaw effort and prosody. */
+    sampleRmsFallback(rms: number, _timeSec: number, dt: number): Readonly<AudioFaceFrame>;
+    /** Also accepts an AudioWorklet's bands, without a DOM AnalyserNode. */
     sampleBands(bands: SpectralBands, dt: number): Readonly<AudioFaceFrame>;
 }

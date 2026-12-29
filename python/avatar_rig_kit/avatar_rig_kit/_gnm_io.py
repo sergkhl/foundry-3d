@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,8 +9,12 @@ from pathlib import Path
 import numpy as np
 
 from avatar_rig_kit._portrait import Camera, OrthographicCamera, Part, polar, rgb8, unit
+from avatar_rig_kit._tooling import FOUNDRY_ROOT as ROOT
+from avatar_rig_kit._tooling import STUDY_CLIPS
+from avatar_rig_kit._tooling import write_json as dump
+from avatar_rig_kit.asset_library import compute_sha256 as sha
 
-ROOT = Path(__file__).resolve().parents[3]
+CLIPS = STUDY_CLIPS
 ENV = ROOT / ".local/gnm-venv"
 WORK = Path(os.environ.get("GNM_BAKE_WORK", ENV / "work")).resolve()
 WEIGHTS = ENV / "models/v4_0"
@@ -19,21 +22,17 @@ OUTPUT = ROOT / "assets-library/tutors/realistic-female-v1"
 REFERENCE = OUTPUT / "reference/reference_front_side.jpg"
 STYLE = REFERENCE.with_name("reference_hair_style.jpg")
 GLB = OUTPUT / "realistic_female_v1.glb"
+SOURCES = ROOT / "assets-sources/tutors" / OUTPUT.name
+# An explicit list keeps a new photo comparison out of the synthetic set
+# until its inputs and destination have been reviewed.
+QA_PLATES = {
+    "qa_likeness_overlay.png": REFERENCE.parent / "qa_likeness_overlay.png",
+    "qa_portrait_sheet.png": REFERENCE.parent / "qa_portrait_sheet.png",
+    "qa_arkit52_sheet.png": SOURCES / "qa_arkit52_sheet.png",
+    "qa_viseme_syllables_sheet.png": SOURCES / "qa_viseme_syllables_sheet.png",
+}
 
 
-CLIPS = (
-    "idle",
-    "talk",
-    "talk_ask",
-    "explain",
-    "listen_think",
-    "nod",
-    "shake_no",
-    "think",
-    "shrug",
-    "surprised",
-    "wave",
-)
 # Relative to v4_0 on google/gnm-v4, google/glr-v4 and google/gmr-v4 respectively.
 CHECKPOINTS = {
     "gnm_head.npz": "89bfb586614cf9baf7afbbe552877d6e96ea9d1877117fb8d01ebca0b0a2fc44",
@@ -43,11 +42,6 @@ CHECKPOINTS = {
     "tflite/gmr_head/metadata.json": "2f5a27643cbf29a6d534668f2228aa8b86e2d701e61c9c78d19225025dad15e8",
     "tflite/gmr_head/model.tflite": "6ad55f8ce0404940b7ac1da758ec7a663f7b433de20f6d3146c41506ddf7e877",
 }
-
-
-def sha(path):
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def reference_path(path=None):
@@ -105,10 +99,6 @@ def crops(path=None):
         if image.size != (1536, 1024):
             raise ValueError("Expected a 1536 x 1024 side-by-side front/profile reference image")
         return [np.array(image.crop((x, 0, x + 768, 1024)).convert("RGB")) for x in (0, 768)]
-
-
-def dump(path, data):
-    path.write_text(json.dumps(data, indent=2, allow_nan=False, ensure_ascii=True) + "\n", encoding="ascii")
 
 
 def checkpoint(name):
@@ -177,7 +167,11 @@ class Frame:
         # Use a proper rotation even when the fit was serialized as float32.
         u, _, vt = np.linalg.svd(self.rotation)
         self.rotation = u @ vt
-        self.eyes = cache("neutral")["joints"][2:].mean(0) if eyes is None else eyes
+        if eyes is None:
+            fit = cache("neutral")
+            # Older fits used the socket centers directly as gaze pivots.
+            eyes = fit.get("socket_centers", fit["joints"][2:]).mean(0)
+        self.eyes = eyes
 
     def local(self, p):
         return (p - self.eyes) @ self.rotation.T

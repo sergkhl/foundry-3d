@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import math
 import subprocess
 import sys
 
@@ -28,6 +29,7 @@ from avatar_rig_kit._gnm_export import (
     resident_bytes,
     unpacked_parts,
 )
+from avatar_rig_kit._gnm_eyes import IRIS_MM, IRIS_UV_CENTER, IRIS_UV_RADIUS
 from avatar_rig_kit._gnm_hair import HAIR_PARTS
 from avatar_rig_kit._gnm_io import (
     CHECKPOINTS,
@@ -38,6 +40,7 @@ from avatar_rig_kit._gnm_io import (
     GLB,
     KTX_DIR,
     PACKED,
+    QA_PLATES,
     RAW_GLB,
     ROUNDTRIP,
     WORK,
@@ -57,7 +60,18 @@ from avatar_rig_kit._gnm_io import (
     style_path,
     turntable,
 )
-from avatar_rig_kit._gnm_plates import EXPRESSIONS, SPEECH_CLOSEUP, checked_render
+from avatar_rig_kit._gnm_lips import LIP_CONTROLS as _LIP_CONTROLS
+from avatar_rig_kit._gnm_lips import (
+    ORAL_CENTER,
+    ORAL_LINING_RECT,
+    WET_RADII,
+    _lip_rings,
+    contact_pairs,
+    contact_points,
+    contact_segments,
+    lip_support,
+)
+from avatar_rig_kit._gnm_plates import EXPRESSIONS, SPEECH_CLOSEUP, VISEMES, checked_render
 from avatar_rig_kit._gnm_rig import MOTION_BONES
 from avatar_rig_kit._gnm_runtime import SWEEPS, groom_studies, three_playback
 from avatar_rig_kit._portrait import (
@@ -68,19 +82,23 @@ from avatar_rig_kit._portrait import (
     blender_coords,
     boundaries,
     mix,
+    normals,
     pixels,
     require,
     sample,
+    transported_normals,
     unit,
 )
 from avatar_rig_kit._wearable_geometry import TriangleIndex
 from avatar_rig_kit.hair_card_gen.atlas_baker import ATLAS_LANES
 from avatar_rig_kit.portrait_face import (
+    CONJUNCTIVA_COLOR,
     aperture_mask,
     concha_weight,
     deform,
     feature_loops,
     gaze_rotation,
+    lip_contact_rows,
     lip_faces,
     lip_margin,
     nostril_pockets,
@@ -121,7 +139,7 @@ def roundtrip_check():
         "Split head contract violation",
     )
     errors = []
-    rig = _audit_rig(packed, *hierarchy(packed["nodes"]), errors)
+    rig = _audit_rig(packed, *hierarchy(packed["nodes"]), errors, bust=True)
     require(not errors, str(errors))
     require(src.data["extensions"] == packed["extensions"], "VRM metadata lost during packing")
     check_extras(RAW_GLB, src.data)
@@ -214,6 +232,12 @@ ORAL = ("Teeth_Gums_Upper", "Teeth_Gums_Lower", "Tongue")
 EYES = ("Eye_Interior_L", "Eye_Interior_R", "Eye_Cornea_L", "Eye_Cornea_R", "Eye_Conjunctiva", "Eye_Caruncle")
 
 
+_MATCHED_SEALS = {
+    "matchedHalf": {"jawOpen": 0.5, "mouthClose": 0.5},
+    "matchedFull": {"jawOpen": 1.0, "mouthClose": 1.0},
+}
+
+
 def contact_scan():
     parts = {p.name: p for p in unpacked_parts()}
     cams = {
@@ -232,6 +256,9 @@ def contact_scan():
             "blinkWithSmile": exposed(c, parts, EYES, {**blink, **EXPRESSIONS["Smile"]}),
             "mouthClose": exposed(c, parts, ORAL, close),
             "neutralMouth": exposed(c, parts, ORAL, {}),
+            "PBM": exposed(c, parts, ORAL, VISEMES["PBM"]),
+            "halfJawFullClose": exposed(c, parts, ORAL, {"jawOpen": 0.5, "mouthClose": 1.0}),
+            **{k: exposed(c, parts, ORAL, pose) for k, pose in _MATCHED_SEALS.items()},
         }
         print(name, {k: sum(v.values()) for k, v in row.items()}, flush=True)
         result[name] = row
@@ -312,8 +339,8 @@ def face_checks():
     )
     # The BVH sweeps the actual head shell, independent of the teeth and
     # tongue. Its mouth origin comes from the fitted inner vermilion ring.
-    lip = anchors(face, feature_loops(Head())[2])
-    center = world[lip].mean((0, 1))
+    lip, rolled = lip_contact_rows(Head(), face)
+    center = world[lip.perimeter()].mean(0)
     # Preserve the original 50 mm whole-head heuristic alongside exact
     # separation of homologous points on the upper and lower lip margins.
     frame_info = {"head_cx": float(center[0]), "mouth_z": float(center[1])}
@@ -321,8 +348,16 @@ def face_checks():
     qa._check_mouth(obj, {"parts": {"head_shell": list(range(len(basis)))}, "head_frame": frame_info}, legacy)
     report["wholeHeadProbe"] = legacy
     contact = {}
-    for name, expr in (("neutral", {}), ("closure", {"mouthClose": 1.0}), ("open", {"jawOpen": 1.0})):
-        rim = frame.world(deform(face, expr))[lip]
+    for name, expr in {
+        "neutral": {},
+        "closure": {"mouthClose": 1.0},
+        "open": {"jawOpen": 1.0},
+        "PBM": VISEMES["PBM"],
+        **_MATCHED_SEALS,
+    }.items():
+        # The inner margin rolls behind the opposing lip at a full
+        # press. Verify contact on the exposed lower fold there.
+        rim = contact_points(frame.world(deform(face, expr)), rolled if name in ("closure", "PBM") else lip)
         distances = np.linalg.norm(rim[0] - rim[1], axis=1) * 1000
         contact[name] = {
             "centerMm": float(distances[len(distances) // 2]),
@@ -331,8 +366,7 @@ def face_checks():
         }
     report["metrics"]["lipContact"] = contact
     checks["lipContact"] = (
-        contact["neutral"]["maxMm"] < 0.001
-        and contact["closure"]["maxMm"] < 0.001
+        all(row["maxMm"] < 0.001 for key, row in contact.items() if key != "open")
         and contact["open"]["centerMm"] > 10.0
     )
     total = sum(len(p.xyz) for p in parts if p.morph is not None)
@@ -482,7 +516,7 @@ def material_samples(h, head):
     }
     vermilion = (h.g["upper_lip"] | h.g["lower_lip"])[source] & (master.uv[:, 1] > 0.10)
     zones = {
-        "wetMargin": np.unique(anchors(head, feature_loops(h)[2])),
+        "wetMargin": np.unique(feature_loops(h)[2].anchored(head).perimeter()),
         "pinkReturn": cache("bind_Mucosa")["wet"],
         "cavity": cache("bind_Mucosa")["inner"],
         "concha": concha_weight(*(h.xyz[source] * 1000).T) * ears > 0.8,
@@ -570,15 +604,149 @@ def nostril_metrics(h, head):
     }
 
 
+def commissure_metrics(h, head):
+    """Inspect the actual compressed color and occlusion on both outer returns."""
+    from PIL import Image
+
+    with Image.open(DECODED / "skin_albedo.png") as tex:
+        rgb = np.asarray(tex)
+    with Image.open(DECODED / "skin_orm_sss.png") as tex:
+        ao = np.asarray(tex)[..., 0]
+    loops = _lip_rings(h).anchored(head)
+    corners = {}
+    for side, sel in (("L", slice(0, 5)), ("R", slice(-5, None))):
+        # Sample both lips all the way out to the fourth ring, including
+        # face interiors where the old shadow survived vertex-only tests.
+        vertices = np.unique(np.concatenate([band[:, sel].ravel() for band in loops]))
+        faces = head.faces[np.isin(head.faces, vertices).all(1)]
+        # Cover short edges as well as centers, at sub-texel intervals
+        # on the final (repacked) chart.
+        chart = head.uv[faces]
+        longest = (np.ptp(chart, axis=1) * rgb.shape[1::-1]).max()
+        n = int(np.ceil(2 * longest))
+        i, j = np.tril_indices(n + 1)
+        grid = np.column_stack((n - i, i - j, j)) / n
+        uv = (grid @ chart).reshape(-1, 2)
+        colors = sample(rgb, uv * rgb.shape[1::-1] - 0.5)
+        occlusion = sample(ao, uv * ao.shape[1::-1] - 0.5)
+        corners[side] = {
+            "vertices": len(vertices),
+            "triangles": len(faces),
+            "samples": len(uv),
+            "minRgb": colors.min(0).tolist(),
+            "minAo": float(occlusion.min() / 255),
+        }
+    lining = cache("bind_Mucosa")
+    chart = head.uv[lining["faces"]].reshape(-1, 2)
+    lo, hi = np.array(ORAL_LINING_RECT).reshape(2, 2)
+    ellipse = (head.uv[lining["wet"]] - ORAL_CENTER) / WET_RADII
+    edge, wet = (head.normal[lining[key]] for key in ("lip", "wet"))
+    # Measure each actual opposing pair once. The two extra knots on
+    # the upper lip subdivide existing edges. The shared tips stay shut.
+    upper, lower = contact_pairs(loops.row(0))
+    opened = deform(head, {"jawOpen": 1})
+    gaps = np.linalg.norm(opened[upper[1:-1]] - opened[lower[1:-1]], axis=1) * 1000
+    shape = Frame().local(head.xyz) * 1000
+    seam = shape[upper[::-1]]
+    x, y, z = shape.T
+    height = y - np.interp(x, seam[:, 0], seam[:, 1])
+    depth = z - np.interp(x, seam[:, 0], seam[:, 2])
+    center = (abs(x) < 7) & (z > 30) & (abs(height) < 12)
+    return {
+        "corners": corners,
+        "jawMedianGapMm": float(np.median(gaps)),
+        "jawMaxGapMm": float(gaps.max()),
+        "upperProjectionMm": float(depth[center & (height > 0)].max()),
+        "lowerProjectionMm": float(depth[center & (height < 0)].max()),
+        "outsideLiningRect": int(np.count_nonzero((chart < lo) | (chart > hi))),
+        "maxWetEllipseError": float(abs(np.linalg.norm(ellipse, axis=1) - 1).max()),
+        "minSeamNormalDot": float((edge * wet).sum(1).min()),
+    }
+
+
+def scleral_color(side):
+    """Verify the narrow tissue transition after Basis compression."""
+    from PIL import Image
+
+    with Image.open(DECODED / f"eye_{side}.png") as tex:
+        rgb = np.asarray(tex)[..., :3]
+    y, x = np.indices(rgb.shape[:2])
+    u, v = IRIS_UV_CENTER
+    r = np.hypot((x + 0.5) / rgb.shape[1] - u, (y + 0.5) / rgb.shape[0] - v) / IRIS_UV_RADIUS
+    mean = rgb[(r > 1.23) & (r < 1.32)].mean(axis=0)
+    lining = (1.055 * np.array(CONJUNCTIVA_COLOR[:3]) ** (1 / 2.4) - 0.055) * 255
+    return {"scleraSrgb": mean.tolist(), "maxLiningDifferenceSrgb": float(np.max(abs(lining - mean)))}
+
+
+def optical_metrics(cornea, interior, pivot, frame):
+    """Fit the decoded corneal cap independently of the generator's design radii."""
+    shell = (cornea.xyz - pivot) @ frame.rotation.T * 1000
+    pigment = (interior.xyz - pivot) @ frame.rotation.T * 1000
+    cap = shell[(np.linalg.norm(shell[:, :2], axis=1) < 5.3) & (shell[:, 2] > 0)]
+    matrix = np.column_stack((2 * cap, np.ones(len(cap))))
+    sphere, _, rank, _ = np.linalg.lstsq(matrix, (cap * cap).sum(1), rcond=None)
+    require(rank == 4, "Insufficient corneal curvature samples")
+    shell_radius = np.median(np.linalg.norm(shell, axis=1))
+    pole = shell[shell[:, 2].argmax()]
+    uv = interior.uv - IRIS_UV_CENTER
+    radius = np.linalg.norm(uv, axis=1) / IRIS_UV_RADIUS
+    pupil = pigment[radius.argmin()]
+    disk = radius <= 1.0001
+    error = pigment[disk, :2] - uv[disk] * [1, -1] * (IRIS_MM / IRIS_UV_RADIUS)
+
+    def axis_degrees(v):
+        return float(np.degrees(np.arctan2(np.linalg.norm(v[:2]), v[2])))
+
+    return {
+        "corneaAxisDegrees": axis_degrees(pole),
+        "irisAxisDegrees": axis_degrees(pupil),
+        "scleralRadiusMm": float(shell_radius),
+        "cornealRadiusMm": float(np.sqrt(sphere[3] + sphere[:3] @ sphere[:3])),
+        "protrusionMm": float(pole[2] - shell_radius),
+        "irisSamples": int(disk.sum()),
+        "maxIrisUvErrorMm": float(np.linalg.norm(error, axis=1).max()),
+    }
+
+
+def profile_limbus(h, interior, frame):
+    """Report every observed profile marker against the forward-facing rim.
+
+    With the independent right camera, a level limbus has constant depth.
+    The standard deviation about the measured mean bounds the RMS error
+    from below for *any* such plane, even with perfect vertical alignment.
+    """
+    glr = cache("glr")
+    mask = h.g["right_eye"][glr["ids"]] & cache("neutral")["masks"][1]
+    ids = anchors(interior, glr["ids"][mask])
+    points = interior.xyz[ids]
+    target = glr["points"][1, mask]
+    profile = cameras()[1]
+    ppm = profile.ppm(points[0])
+    depth = (target - profile.K[:2, 2]) @ (profile.R[:2] @ frame.rotation[2]) / ppm
+    errors = np.linalg.norm(profile.project(points) - target, axis=1) / ppm
+    return {
+        "landmarks": len(points),
+        "observedDepthSpanMm": float(np.ptp(depth)),
+        "fittedDepthSpanMm": float(np.ptp(frame.local(points)[:, 2]) * 1000),
+        "planarRmsFloorMm": float(np.std(depth)),
+        "rmsMm": float(np.sqrt(np.mean(errors**2))),
+        "maxMm": float(errors.max()),
+    }
+
+
 def anatomy():
     import trimesh
 
-    h = Head()
+    h, frame = Head(), Frame()
     parts = {p.name: p for p in unpacked_parts()}
     head = parts["Head"]
-    ring, _, lip = feature_loops(h)
+    ring = feature_loops(h)[0]
     summary = {"follicles": fiber_contact(parts), "eyes": {}, "oral": {}}
     summary["skinSamples"] = material_samples(h, head)
+    summary["commissures"] = commissure_metrics(h, head)
+    summary["optics"] = {}
+    summary["profileLimbus"] = profile_limbus(h, parts["Eye_Interior_R"], frame)
+    pivots = cache("neutral")["joints"][2:]
     summary["nostrils"] = nostril_metrics(h, head)
     summary["wrinkles"] = wrinkle_metrics(head)
     summary["mandible"] = jaw_metrics(h, head)
@@ -593,10 +761,14 @@ def anatomy():
         "rimMotionErrorMm": float(np.linalg.norm(diff, axis=2).max() * 1e3),
         "medianBowMm": float(np.median(np.linalg.norm(b - (a + c) / 2, axis=1)) * 1000),
         "minNormalArcDegrees": float(np.degrees(angle.min())),
+        "maxVError": float(np.max(abs(tear.uv[:, 1].reshape(-1, 3) - [0, 0.5, 1]))),
+        "minConcavityMm": float((((a + c) / 2 - b) * normals[:, 1]).sum(1).min() * 1000),
     }
     for side in ("L", "R"):
         c = parts["Eye_Cornea_" + side]
         interior = parts["Eye_Interior_" + side]
+        pivot = pivots[0 if side == "L" else 1]
+        summary["optics"][side] = optical_metrics(c, interior, pivot, frame) | scleral_color(side)
         upper, lower = parts["Eyelash_Upper_" + side], parts["Eyelash_Lower_" + side]
         ids = anchors(head, ring if side == "L" else h.mirror[ring])
         mesh = trimesh.Trimesh(c.xyz, c.faces, process=False)
@@ -630,20 +802,28 @@ def anatomy():
             }
         summary["eyes"][side] = metrics
 
-    lp = anchors(head, lip)
+    lp, rolled = lip_contact_rows(h, head)
     for label, expr in [
         *[(k, EXPRESSIONS[k]) for k in ("Neutral", "Mouth close", "Smile", "Jaw open", "Pucker")],
         ("Tongue out", {"tongueOut": 1.0}),
+        ("Tongue with 70% jaw", {"tongueOut": 1.0, "jawOpen": 0.7}),
+        *_MATCHED_SEALS.items(),
+        *VISEMES.items(),
     ]:
-        contact = deform(head, expr)[lp]
+        contact = contact_points(deform(head, expr), rolled if label in ("Mouth close", "PBM") else lp)
         sep = np.linalg.norm(contact[0] - contact[1], axis=1) * 1e3
+        height = (contact[0] - contact[1]) @ frame.rotation[1] * 1e3
         oral = [parts[name] for name in ORAL]
         hits = {}
         for i, p in enumerate(oral):
             for q in oral[i + 1 :]:
                 count = surface_edges_intersect(p, q, expr) + surface_edges_intersect(q, p, expr)
                 hits[p.name + "/" + q.name] = count
-        summary["oral"][label] = {"maxApertureMm": float(sep.max()), "crossings": hits}
+        summary["oral"][label] = {
+            "maxApertureMm": float(sep.max()),
+            "verticalGapMm": float(height.max()),
+            "crossings": hits,
+        }
 
     budget = len(head.xyz)
     _, starts = np.unique(head.source, return_index=True)
@@ -792,8 +972,31 @@ def projected_pupil_margin(pupil, rim):
     return float((y.max() - pupil[1]) * 1000), float((pupil[1] - y.min()) * 1000)
 
 
+def _swept_eye_clearance(part, center, radius_mm, action, *, start_action=None):
+    """Lower bound for the gap at any gaze rotation and any lid weight.
+
+    Project each triangle onto a separating axis chosen at the midpoint
+    of a weight interval. Each vertex moves linearly, so the smaller of
+    its two endpoint projections bounds the entire trajectory, including
+    every barycentric point. The rotating cornea stays inside its sphere.
+    """
+    from trimesh.triangles import closest_point
+
+    source = part.xyz if start_action is None else deform(part, {start_action: 1})
+    start = (source[part.faces] - center) * 1000
+    move = (deform(part, {action: 1}) - source)[part.faces] * 1000
+    lower = float("inf")
+    for t in np.arange(0.1, 1, 0.2):
+        mid = start + t * move
+        axis = unit(closest_point(mid, np.zeros((len(mid), 3))))[:, None]
+        projection = (mid * axis).sum(2)
+        drift = 0.1 * abs((move * axis).sum(2))
+        lower = min(lower, float((projection - drift).min()))
+    return lower - radius_mm
+
+
 def gaze_clearance():
-    """Apply TutorFaceDriver's documented YXZ gaze/closure coupling in the bind frame."""
+    """Check independent gaze rotations, lid following and blink attenuation."""
     import trimesh
     from scipy.spatial.transform import Rotation
 
@@ -804,12 +1007,38 @@ def gaze_clearance():
     joints = cache("neutral")["joints"]
     details = {}
     visibility = {}
+    lag = {}
+    bounds = {}
+    retained = {}
     for i, side in enumerate(("Left", "Right")):
         sign = 1 - 2 * i
         ids = anchors(head, ring if not i else h.mirror[ring])
         eye = parts["Eye_Cornea_" + side[0]]
         iris = parts["Eye_Interior_" + side[0]]
         pupil = iris.xyz[np.argmin(np.linalg.norm(iris.uv - 0.5, axis=1))]
+        # A renderer may interpolate the lid first and apply the gaze
+        # joint a frame later. Test triangle interiors as well as the rim.
+        center = joints[2 + i]
+        local = np.linalg.norm(head.xyz - center, axis=1) < 0.04
+        patch = head.faces[local[head.faces].any(1)]
+        down = "eyeLookDown" + side
+        radius = float(np.linalg.norm(eye.xyz - center, axis=1).max() * 1000)
+        bounds[side] = {
+            name: _swept_eye_clearance(parts[name], center, radius, down)
+            for name in ("Head", "Eye_Conjunctiva", "Eye_TearLine", "Eye_Caruncle")
+        }
+        lag[side] = {}
+        for lead in (0.0, 0.25, 0.5, 0.75, 1.0):
+            minimum = float("inf")
+            hits = 0
+            for weight in np.linspace(0, 1, 11):
+                r = gaze_rotation(frame.rotation, i, {down: weight * lead})
+                shell = (eye.xyz - center) @ r.T + center
+                lid = deform(head, {down: weight})
+                distance, count = surface_clearance(lid[patch] * 1000, shell[eye.faces] * 1000)
+                minimum = min(minimum, distance)
+                hits += count
+            lag[side][str(lead)] = {"minMm": minimum, "fullLidMm": distance, "contacts": hits}
         for direction, angles_ in (
             ("Up", (0.0, -0.45, 0.0)),
             ("Down", (0.0, 0.45, 0.0)),
@@ -817,6 +1046,13 @@ def gaze_clearance():
             ("Out", (0.55 * sign, 0.0, 0.0)),
         ):
             name = "eyeLook" + direction + side
+            # The live driver retains globe rotation during a blink and
+            # attenuates only the directional eyelid morph. Certify the
+            # entire path from that morph to full closure at any rotation.
+            retained[name] = {
+                key: _swept_eye_clearance(parts[key], center, radius, name, start_action="eyeBlink" + side)
+                for key in bounds[side]
+            }
             samples = []
             visibility[name] = {}
             for weight in (0.25, 0.5, 0.75, 1.0):
@@ -841,6 +1077,7 @@ def gaze_clearance():
             print(name, details[name], flush=True)
     dump(WORK / "gaze.json", details)
     dump(WORK / "pupil.json", visibility)
+    dump(WORK / "pitch_lag.json", {"samples": lag, "boundsMm": bounds, "blinkGazeMm": retained})
 
 
 # Inspection renders always come from the decoded draw streams and KTX2
@@ -932,9 +1169,10 @@ def lining_check():
             "liningToSkin": count,
             "corneaToSocketOrLid": eyes,
             "lidSelfCrossings": crossed,
+            "liningSelfCrossings": _self_crossings(q * 1000, lining.faces),
         }
-        if count or eyes or crossed:
-            print(label, count, eyes, crossed, (hits % 81).tolist(), flush=True)
+        if any(summary["poses"][label].values()):
+            print(label, summary["poses"][label], (hits % 81).tolist(), flush=True)
     dump(WORK / "lining.json", summary)
     print("Checked orbital lining in", len(poses), "poses", flush=True)
 
@@ -942,7 +1180,7 @@ def lining_check():
 def mouth_sightlines(head, points, lip, cam, lining, scale=1):
     """Test front-facing coverage behind the lips, even with teeth and tongue removed."""
     uv = cam.project(points)
-    loop = uv[np.r_[lip[0], lip[1, ::-1]]]
+    loop = uv[lip.perimeter()]
     lo = np.floor(loop.min(0)) - 1
     width, height = np.ceil((np.ceil(loop.max(0)) + 1 - lo) * scale).astype(int)
     opening = aperture_mask((loop - lo) * scale, (height, width))
@@ -972,7 +1210,7 @@ def mouth_sightlines(head, points, lip, cam, lining, scale=1):
 
 
 def speech_poses():
-    poses = {**EXPRESSIONS, "Speech closeup": SPEECH_CLOSEUP}
+    poses = {**EXPRESSIONS, **VISEMES, "Speech closeup": SPEECH_CLOSEUP}
     poses.update(
         {
             "Speaking smile": {"jawOpen": 0.43, "mouthSmileLeft": 0.65, "mouthSmileRight": 0.65},
@@ -985,8 +1223,11 @@ def speech_poses():
                 "mouthLowerDownRight": 0.2,
             },
             "Open smile": {"jawOpen": 1.0, "mouthSmileLeft": 1.0, "mouthSmileRight": 1.0},
+            "Full rounding": {"mouthPucker": 1.0, "mouthFunnel": 1.0},
             "Open round": {"jawOpen": 1.0, "mouthPucker": 1.0, "mouthFunnel": 1.0},
             "Open tongue": {"jawOpen": 1.0, "tongueOut": 1.0},
+            "Tongue with 70% jaw": {"jawOpen": 0.7, "tongueOut": 1.0},
+            "Half jaw full close": {"jawOpen": 0.5, "mouthClose": 1.0},
             **{
                 k: {k + "Left": 1, k + "Right": 1}
                 for k in (
@@ -1000,11 +1241,35 @@ def speech_poses():
             },
         }
     )
+    for weight in (0.25, 0.5, 0.75, 1.0):
+        poses[f"mouthSmile + mouthFrown/{weight}"] = {
+            action + side: weight for action in ("mouthSmile", "mouthFrown") for side in ("Left", "Right")
+        }
+        poses[f"mouthShrugLower + mouthRollLower/{weight}"] = {
+            "mouthShrugLower": weight,
+            "mouthRollLower": weight,
+        }
+        poses[f"jawOpen + mouthClose/{weight}"] = {"jawOpen": weight, "mouthClose": weight}
+        # The return must slide past the upper crease just as the jaw
+        # starts to release from a matched seal, including at small gaps.
+        poses[f"Releasing jaw/{weight}"] = {"jawOpen": weight - 0.025, "mouthClose": weight}
+        poses[f"jawOpen + tongueOut/{weight}"] = {"jawOpen": weight, "tongueOut": 1.0}
     for name in CHANNELS:
         if name.startswith(("mouth", "jaw", "tongue", "nose", "cheek")):
             steps = 40 if name == "tongueOut" else 10 if name.startswith("jaw") else 4
             for k in range(1, steps + 1):
                 poses[f"{name}/{k}"] = {name: k / steps}
+    # Test the changing point of contact as a rounded or spread mouth
+    # moves into a bilabial seal, including unilateral lower-lip motion.
+    seal = VISEMES["PBM"]
+    for label in ("UW", "OW", "mouthSmile", "mouthLowerDown", "mouthLowerDownLeft", "mouthLowerDownRight"):
+        source = poses.get(label, {label: 1.0})
+        for t in (0.25, 0.5, 0.75):
+            poses[f"{label} to PBM/{t}"] = {
+                key: (1 - t) * source.get(key, 0) + t * seal.get(key, 0)
+                for key in CHANNELS
+                if key in source or key in seal
+            }
     return poses
 
 
@@ -1012,6 +1277,7 @@ def _contact_poses():
     """Check the nasal pockets and oral surfaces under the same loads."""
     poses = {
         **speech_poses(),
+        **_MATCHED_SEALS,
         **{key: {key: 1.0} for key in CHANNELS},
         "Closed smile": {
             "mouthSmileLeft": 0.85,
@@ -1039,8 +1305,8 @@ def _contact_poses():
     return poses
 
 
-def _lip_crossings(xyz_mm, faces):
-    """Count finite edges piercing another lip triangle, allowing the closed seam."""
+def _self_crossings(xyz_mm, faces):
+    """Count finite edges piercing a non-adjacent triangle in one surface."""
     edges = np.vstack([faces[:, [k, (k + 1) % 3]] for k in range(3)])
     edges = np.unique(np.sort(edges, axis=1), axis=0)
     segments, triangles = xyz_mm[edges], xyz_mm[faces]
@@ -1067,6 +1333,234 @@ def _lip_crossings(xyz_mm, faces):
     return int(np.count_nonzero(inside & interior))
 
 
+def _face_vectors(points, triangles):
+    a, b, c = points[triangles].transpose(1, 0, 2)
+    return np.cross(b - a, c - a)
+
+
+def _signed_area_bound(sample, square=False):
+    """Bound a quadratic signed area over an entire segment or unit square.
+
+    Morph positions are affine, so a triangle's oriented area is quadratic.
+    Its Bernstein coefficients enclose the range, including between samples.
+    Positive lower bounds certify that no triangle can go through zero.
+    """
+    basis = np.array([[1, 0, 0], [-0.5, 2, -0.5], [0, 0, 1]])
+    grid = (0.0, 0.5, 1.0)
+    if square:
+        values = np.array([[sample(x, y) for y in grid] for x in grid])
+        return float(np.einsum("ik,jl,kl...->ij...", basis, basis, values).min())
+    return float(np.tensordot(basis, [sample(t) for t in grid], axes=1).min())
+
+
+_COMPOUND_POSES = ("Speech closeup", "Open smile", "Open round", "matchedFull")
+_SEAL_SAMPLES = 41
+_TRANSITION_STEPS = 20
+
+
+def _speech_transitions(poses):
+    """Include blends into and out of all four compound poses."""
+    return itertools.combinations(((key, poses[key]) for key in (*VISEMES, *_COMPOUND_POSES)), 2)
+
+
+def _lip_inbetweens(poses):
+    """Use the same intermediates for fold crossings and normal transport."""
+    # A fold can intersect the opposing lip only in the last few percent
+    # before contact. Include the 97.5% press and every partial opening.
+    for a, b in itertools.product(np.linspace(0, 1, _SEAL_SAMPLES), repeat=2):
+        yield f"jaw {a:.3f} close {b:.3f}", {"jawOpen": a, "mouthClose": b}
+    for (a, first), (b, second) in _speech_transitions(poses):
+        for step in range(1, _TRANSITION_STEPS):
+            t = step / _TRANSITION_STEPS
+            yield (
+                f"blend {a} {b}/{t}",
+                {
+                    key: (1 - t) * first.get(key, 0) + t * second.get(key, 0)
+                    for key in CHANNELS
+                    if key in first or key in second
+                },
+            )
+
+
+def _lower_return_metrics(h, head):
+    """Bound texture stretch even when every face is upright and the lips seal.
+
+    The length of an affine edge is convex. The maximum over the entire
+    jaw/close square is attained at one of the four corner poses.
+    """
+    rows = _lip_rings(h).anchored(head).lower
+
+    def lengths(pose):
+        return np.linalg.norm(np.diff(deform(head, pose)[rows], axis=0), axis=2) * 1000
+
+    rest = lengths({})
+    require(rest.min() > 0, "Collapsed lower return in neutral")
+    result = {}
+    for name, pose in {
+        "neutral": {},
+        "jawOpen": {"jawOpen": 1},
+        "mouthClose": {"mouthClose": 1},
+        "matchedFull": _MATCHED_SEALS["matchedFull"],
+    }.items():
+        edges = lengths(pose)
+        result[name] = {"maxEdgeMm": float(edges.max()), "maxStretchRatio": float((edges / rest).max())}
+    return result
+
+
+def _box_area_bound(minimum, quadratic):
+    """Enclose a quadratic over the continuous box from its corner minima.
+
+    Multilinear interpolation agrees with every linear and cross term.
+    Only the diagonal terms differ, by q_ii * t_i * (1 - t_i), at most
+    max(0, q_ii) / 4. Apply that correction per face and projection.
+    """
+    return float(np.min(minimum - np.maximum(quadratic, 0).sum(axis=0) / 4))
+
+
+def lip_orientation(h, head, faces, poses, frame):
+    """Sweep the whole exterior from the inner edge through the commissures."""
+    xyz = frame.local(head.xyz) * 1000
+    ids = np.unique(faces)
+    # The last ring also shades the lip. A fold there can rotate the
+    # boundary normal even when every vermilion triangle is upright.
+    region, frontal = lip_support(h, head, xyz, ids)
+    fan = region[frontal]
+    rest = _face_vectors(xyz, region)
+    directions = unit(rest)
+    authored = head.normal[ids] @ frame.rotation.T
+
+    def frames(points):
+        accum = np.zeros_like(points)
+        face = _face_vectors(points, fan)
+        for corner in fan.T:
+            np.add.at(accum, corner, face)
+        return np.stack((normals(points, fan)[ids], unit(accum[ids])))
+
+    def signed(points):
+        vectors = _face_vectors(points, region)
+        return np.concatenate((vectors[frontal, 2], (directions * vectors).sum(1))) / 2
+
+    def delta(key):
+        return head.morph[CHANNELS.index(key)] @ frame.rotation.T * 1000
+
+    jaw, press = delta("jawOpen"), delta("mouthClose")
+    square = _signed_area_bound(lambda a, b: signed(xyz + a * jaw + b * press), square=True)
+    # Also sample the shading frame throughout the independent control
+    # square. It is nonlinear even when all three edges remain affine.
+    sweep = {**poses, **dict(_lip_inbetweens(poses))}
+    # Each pair of poses is one quadratic transition. Bound the area
+    # for the full transition and exercise the transported shading frame
+    # between the endpoints, including speech sliding into a pressed seal.
+    transitions = {}
+    for (a, first), (b, second) in _speech_transitions(poses):
+        start, end = (frame.local(deform(head, pose)) * 1000 for pose in (first, second))
+        transitions[a, b] = _signed_area_bound(lambda t, p=start, q=end: signed(mix(p, q, t)))
+    # All independent unilateral extremes, including simultaneous rounding,
+    # spreading, elevation and depression. Signed area is quadratic in the
+    # morph weights. Its pure quadratic term is the cross product of the
+    # edge *displacements*, with no contribution from the rest positions.
+    quadratic = np.stack([signed(delta(key)) for key in _LIP_CONTROLS])
+    minimum = np.full_like(quadratic[0], np.inf)
+
+    def extrema():
+        for flags in itertools.product((0, 1), repeat=len(_LIP_CONTROLS)):
+            pose = dict.fromkeys(itertools.compress(_LIP_CONTROLS, flags), 1.0)
+            yield " + ".join(pose) or "rest", pose
+
+    bind = frames(xyz)
+    flipped = backward = 0
+    bound = alignment = forward = area = np.inf
+    failures = {}
+    count = 0
+    for name, pose in itertools.chain(sweep.items(), extrema()):
+        count += 1
+        moved = frame.local(deform(head, pose)) * 1000
+        posed = _face_vectors(moved, region)
+        cos = (directions * unit(posed)).sum(1)
+        n = transported_normals(bind, frames(moved), authored)
+        wrong = int(np.count_nonzero((cos <= 0) | (frontal & (posed[:, 2] <= 0))))
+        away = int(np.count_nonzero(n[:, :, 2].min(0) <= 0))
+        flipped += wrong
+        backward += away
+        require(np.isfinite(n).all() and np.isfinite(cos).all(), f"Non-finite lip orientation at {name}")
+        if count <= len(sweep):
+            # Include all neutral-to-pose paths outside the control box.
+            lower = _signed_area_bound(lambda t, q=moved: signed(mix(xyz, q, t)))
+        else:
+            projection = signed(moved)
+            minimum = np.minimum(minimum, projection)
+            lower = float(projection.min())
+        if wrong or away or lower <= 0:
+            failures[name] = {"reversed": wrong, "backwardNormals": away, "areaBoundMm2": lower}
+        bound = min(bound, lower)
+        alignment = min(alignment, float(cos.min()))
+        forward = min(forward, float(n[:, :, 2].min()))
+        area = min(area, float(np.linalg.norm(posed, axis=1).min()) / 2)
+    return {
+        "poses": count,
+        "jawCloseSamplesPerAxis": _SEAL_SAMPLES,
+        "visemeTransitions": sum(a in VISEMES and b in VISEMES for a, b in transitions),
+        "speechTransitions": len(transitions),
+        "intermediatesPerTransition": _TRANSITION_STEPS - 1,
+        "transitionSignedAreaLowerBoundMm2": min(transitions.values()),
+        "independentControls": list(_LIP_CONTROLS),
+        "extremeCombinations": count - len(sweep),
+        "controlBoxSignedAreaLowerBoundMm2": _box_area_bound(minimum, quadratic),
+        "compoundPoses": [label for label in _COMPOUND_POSES if label in sweep],
+        "singleChannels": sum(sweep.get(name) == {name: 1} for name in CHANNELS),
+        "heldVisemes": [key for key, pose in VISEMES.items() if sweep.get(key) == pose],
+        "triangles": len(faces),
+        "incidentTriangles": len(fan),
+        "supportTriangles": len(region),
+        "vertices": len(ids),
+        "reversedTriangles": flipped,
+        "backwardNormals": backward,
+        "minTransportedNormalZ": forward,
+        "minTriangleNormalDot": alignment,
+        "minTriangleAreaMm2": area,
+        "sweepSignedAreaLowerBoundMm2": bound,
+        "jawCloseSignedAreaLowerBoundMm2": square,
+        "failures": failures,
+    }
+
+
+def _split_contact_edges(faces, joints):
+    """Make measured T-junctions conforming in the intersection test only."""
+    if not joints:
+        return faces
+    triangles = faces
+    for mid, a, b in joints:
+        shared = (triangles == a).any(1) & (triangles == b).any(1)
+        band = triangles[shared]
+        triangles = np.vstack(
+            (triangles[~shared], np.where(band == a, mid, band), np.where(band == b, mid, band))
+        )
+    return triangles
+
+
+def _contact_mesh(xyz_mm, lip, rolled, mucosa, folds, outer):
+    """Weld only actual contacts. Preserve every other edge for the sweep."""
+    weld = np.arange(len(xyz_mm))
+    joints = []
+    for row in (lip, rolled):
+        upper, lower = contact_pairs(row)
+        touching = np.linalg.norm(xyz_mm[upper] - xyz_mm[lower], axis=1) < 0.001
+        weld[lower[touching]] = upper[touching]
+        for mid, a, b in contact_segments(row):
+            if (
+                weld[a] != a
+                and weld[b] != b
+                and np.linalg.norm(xyz_mm[mid] - (xyz_mm[a] + xyz_mm[b]) / 2) < 0.001
+            ):
+                joints.append((mid, weld[a], weld[b]))
+    weld[mucosa["wet"]] = weld[mucosa["lip"]]
+    return (
+        _split_contact_edges(weld[folds], joints),
+        _split_contact_edges(weld[outer], joints),
+        weld[mucosa["faces"]],
+    )
+
+
 def oral_clearance():
     """Physical contact through speech and isolated dental excursions.
 
@@ -1089,12 +1583,15 @@ def oral_clearance():
     exterior_lip = vermilion[
         h.g["skin_exterior"][head.source[vermilion]].all(1) & (head.uv[vermilion, 1] > 0.1).all(1)
     ]
-    lip = anchors(head, feature_loops(h)[2])
+    lip, rolled = lip_contact_rows(h, head)
     tongue_root = cache("bind_Tongue")["idx"]
     mucosa = cache("bind_Mucosa")
+    # Sweep both returns, from the wet edge through the vestibule to the
+    # palate and floor. The first ring duplicates the edge at a UV seam.
+    folds = np.vstack((exterior_lip, mucosa["faces"]))
     # Exclude the joined edge itself. The remaining exterior must never
     # meet the lining, including in an open smile or a sideways jaw pose.
-    outer = head.faces[~h.g["mouth_sock"][source].any(1) & ~np.isin(head.faces, lip).any(1)]
+    outer = head.faces[~h.g["mouth_sock"][source].any(1) & ~np.isin(head.faces, lip.perimeter()).any(1)]
     local = Frame().local(head.xyz)
     outer = outer[(local[outer, 2].max(1) > -0.010) & (local[outer, 1].min(1) < -0.040)]
     # A long diagonal can fold below the lip without touching a tooth or
@@ -1116,12 +1613,32 @@ def oral_clearance():
     views = {}
     poses = _contact_poses()
     lip_hits = {}
+    tongue_hits = {}
+    dental_gap = dict.fromkeys(ORAL[:2], float("inf"))
     rows = {}
-    for label, pose in poses.items():
-        moved = [deform(actor, pose) for actor in actors]
-        count = _lip_crossings(moved[0] * 1000, exterior_lip)
+
+    def check_folds(label, skin_mm):
+        joined, outside, lining = _contact_mesh(skin_mm, lip, rolled, mucosa, folds, outer)
+        count = _self_crossings(skin_mm, joined)
         if count:
             lip_hits[label] = count
+        _, intersections = surface_clearance(skin_mm[lining], skin_mm[outside], topology=(lining, outside))
+        if intersections:
+            exterior_hits[label] = intersections
+
+    intermediates = dict(_lip_inbetweens(poses))
+    for label, pose in intermediates.items():
+        check_folds(label, deform(head, pose) * 1000)
+    for label, pose in poses.items():
+        moved = [deform(actor, pose) for actor in actors]
+        check_folds(label, moved[0] * 1000)
+        tongue_mm = moved[-1] * 1000
+        count = _self_crossings(tongue_mm, faces[-1])
+        if count:
+            tongue_hits[label] = count
+        for arch, teeth in zip(actors[1:3], moved[1:3], strict=True):
+            gap, _ = surface_clearance(teeth[arch.faces] * 1000, tongue_mm[faces[-1]])
+            dental_gap[arch.name] = min(dental_gap[arch.name], gap)
         reversed_border += int(((rest * areas(moved[0], lower)).sum(1) <= 0).sum())
         for actor, points in zip(actors[1:], moved[1:], strict=True):
             gap, count = surface_clearance(moved[0][vermilion] * 1000, points[actor.faces] * 1000)
@@ -1131,9 +1648,6 @@ def oral_clearance():
         seam = moved[0][mucosa["lip"]] - moved[0][mucosa["wet"]]
         root_gap = max(root_gap, float(np.linalg.norm(root, axis=1).max() * 1000))
         seam_gap = max(seam_gap, float(np.linalg.norm(seam, axis=1).max() * 1000))
-        _, intersections = surface_clearance(moved[0][mucosa["faces"]] * 1000, moved[0][outer] * 1000)
-        if intersections:
-            exterior_hits[label] = intersections
         if label in ("Jaw open", "Smile", "Speaking smile", "Rounded", "Wide vowel", "tongueOut/40"):
             views[label] = {
                 str(yaw): mouth_sightlines(head, moved[0], lip, turntable(yaw), mucosa["inner"])
@@ -1166,7 +1680,13 @@ def oral_clearance():
         "finiteEdgeContactToleranceMm": 0.004,
         "lipTriangles": len(vermilion),
         "exteriorLipTriangles": len(exterior_lip),
+        "exteriorLipOrientation": lip_orientation(h, head, exterior_lip, poses, Frame()),
+        "lowerReturn": _lower_return_metrics(h, head),
+        "foldIntermediates": len(intermediates),
+        "liningTriangles": len(mucosa["faces"]),
         "lipSelfIntersections": lip_hits,
+        "tongueSelfIntersections": tongue_hits,
+        "minimumTongueToTeethMm": dental_gap,
         "minimumLipClearanceMm": minimum,
         "lipTriangleContacts": touched,
         "lowerBorderTriangles": len(lower),
@@ -1283,8 +1803,8 @@ def mouth_probe():
     h = Head()
     head = unpacked_parts()[0]
     pts = Frame().world(head.xyz)
-    lip = anchors(head, feature_loops(h)[2])
-    center = pts[lip].mean((0, 1))
+    lip = feature_loops(h)[2].anchored(head).perimeter()
+    center = pts[lip].mean(0)
     shell = trimesh.Trimesh(pts, head.faces, process=False)
     result = {}
     for x in (-6, 0, 6):
@@ -1313,6 +1833,7 @@ def mouth_probe():
 def diagnostic_gates():
     contact, anatomy_ = record("contact"), record("anatomy")
     eyes = anatomy_["eyes"].values()
+    profile = anatomy_["profileLimbus"]
     lids = [state for eye in eyes for state in eye.values() if isinstance(state, dict)]
     studies = record("studies")
     controls = contact["positiveControls"]
@@ -1321,8 +1842,12 @@ def diagnostic_gates():
     samples = anatomy_["skinSamples"]
     nose = anatomy_["nostrils"]
     oral = record("oral")
+    orientation = oral["exteriorLipOrientation"]
+    commissures = anatomy_["commissures"]
     gaze = record("gaze")
     pupil = record("pupil")
+    pitch = record("pitch_lag")
+    lag = pitch["samples"]
     roundtrip = record("roundtrip")
     channels = roundtrip["dataMaps"]
     alpha = roundtrip["hairAlpha"]
@@ -1418,6 +1943,7 @@ def diagnostic_gates():
             for key in ("rmsMm", "silhouetteRmsMm", "landmarkRmsMm")
         ),
         "closedInteriors": len(contact["views"]) >= 9
+        and all(_MATCHED_SEALS.keys() <= row.keys() and "PBM" in row for row in contact["views"].values())
         and all(not any(counts.values()) for row in contact["views"].values() for counts in row.values()),
         "positiveControls": all(sum(row.values()) > 0 for row in controls.values())
         and controls["smile"]["Teeth_Gums_Upper"] > 0
@@ -1428,11 +1954,37 @@ def diagnostic_gates():
         ),
         "tearLine": anatomy_["tearLine"]["rimMotionErrorMm"] < 0.001
         and anatomy_["tearLine"]["minNormalArcDegrees"] > 60
-        and anatomy_["tearLine"]["medianBowMm"] > 0.05,
+        and anatomy_["tearLine"]["medianBowMm"] > 0.05
+        and anatomy_["tearLine"]["minConcavityMm"] > 0
+        and anatomy_["tearLine"]["maxVError"] == 0,
+        "eyeOptics": profile["landmarks"] >= 5
+        and profile["fittedDepthSpanMm"] < 0.001
+        and profile["rmsMm"] < profile["planarRmsFloorMm"] + 0.10
+        and profile["maxMm"] < 2.0
+        and set(anatomy_["optics"]) == {"L", "R"}
+        and all(
+            max(o["corneaAxisDegrees"], o["irisAxisDegrees"]) < 0.1
+            and 11.5 <= o["scleralRadiusMm"] <= 12.5
+            and 8.0 <= o["cornealRadiusMm"] <= 8.5
+            and 1.0 <= o["protrusionMm"] <= 1.3
+            and o["irisSamples"] >= 128
+            and o["maxIrisUvErrorMm"] < 0.001
+            and o["maxLiningDifferenceSrgb"] < 4.0
+            for o in anatomy_["optics"].values()
+        ),
         "cornea": all(e["corneaCrossings"] == 0 and e["scleraVertexToCorneaMinMm"] > 0 for e in eyes),
         "blink": all(e["closed"]["maxApertureMm"] < 0.001 for e in eyes)
         and all(e["minLidToCorneaMm"] > 0 and e["upperLowerLashCrossings"] == 0 for e in lids),
         "gaze": len(gaze) == 8 and min(gaze.values()) > 0.0,
+        "blinkWithGaze": pitch["blinkGazeMm"].keys() == gaze.keys()
+        and all(len(row) == 4 and min(row.values()) > 0 for row in pitch["blinkGazeMm"].values()),
+        "delayedEyePitch": set(lag) == {"Left", "Right"}
+        and pitch["boundsMm"].keys() == lag.keys()
+        and all(min(row.values()) > 0.08 for row in pitch["boundsMm"].values())
+        and all(
+            len(rows) == 5 and all(r["contacts"] == 0 and r["minMm"] > 0.08 for r in rows.values())
+            for rows in lag.values()
+        ),
         "pupilVisibility": set(pupil) == set(gaze)
         and all(
             len(steps) == 4 and min(min(d.values()) for d in steps.values()) > 1.5 for steps in pupil.values()
@@ -1442,9 +1994,57 @@ def diagnostic_gates():
         "obliqueVisibility": all(
             d["missedRays"] == 0 for view in record("visibility")["views"].values() for d in view
         ),
+        "speechAperture": 5.0 <= anatomy_["oral"]["Tongue out"]["verticalGapMm"] <= 7.0
+        and anatomy_["oral"]["Tongue with 70% jaw"]["verticalGapMm"] <= 28.0
+        and all(
+            anatomy_["oral"][k]["maxApertureMm"] < 0.001 for k in (*_MATCHED_SEALS, "PBM", "Mouth close")
+        ),
+        "commissures": commissures["outsideLiningRect"] == 0
+        and commissures["maxWetEllipseError"] < 0.0001
+        and commissures["minSeamNormalDot"] > 0.99999
+        and commissures["jawMedianGapMm"] > 12.0
+        and 22.0 < commissures["jawMaxGapMm"] < 26.0
+        and 7.2 < commissures["upperProjectionMm"] < 8.1
+        and 5.6 < commissures["lowerProjectionMm"] < 6.6
+        and set(commissures["corners"]) == {"L", "R"}
+        and all(
+            c["minAo"] >= 0.88 and c["minRgb"][0] > 140 and c["minRgb"][1] > 95 and c["triangles"] >= 64
+            for c in commissures["corners"].values()
+        ),
+        "exteriorLipOrientation": not orientation["failures"]
+        and orientation["singleChannels"] == len(CHANNELS)
+        and orientation["heldVisemes"] == list(VISEMES)
+        and orientation["supportTriangles"] > orientation["incidentTriangles"] > orientation["triangles"]
+        and orientation["triangles"] == oral["exteriorLipTriangles"] >= 900
+        and orientation["compoundPoses"] == list(_COMPOUND_POSES)
+        and orientation["visemeTransitions"] == math.comb(len(VISEMES), 2)
+        and orientation["speechTransitions"] == math.comb(len(VISEMES) + len(_COMPOUND_POSES), 2)
+        and orientation["intermediatesPerTransition"] == _TRANSITION_STEPS - 1
+        and orientation["transitionSignedAreaLowerBoundMm2"] > 0
+        and orientation["independentControls"] == list(_LIP_CONTROLS)
+        and orientation["extremeCombinations"] == 2 ** len(_LIP_CONTROLS)
+        and orientation["jawCloseSamplesPerAxis"] == _SEAL_SAMPLES
+        and orientation["poses"]
+        >= oral["poses"] + oral["foldIntermediates"] + orientation["extremeCombinations"]
+        and orientation["controlBoxSignedAreaLowerBoundMm2"] > 0
+        and orientation["reversedTriangles"] == orientation["backwardNormals"] == 0
+        and orientation["minTransportedNormalZ"] > 0
+        and orientation["minTriangleNormalDot"] > 0
+        and orientation["sweepSignedAreaLowerBoundMm2"] > 0
+        and orientation["jawCloseSignedAreaLowerBoundMm2"] > 0,
+        "lowerLipReturn": set(oral["lowerReturn"]) == {"neutral", "jawOpen", "mouthClose", "matchedFull"}
+        and all(
+            0 < row["maxEdgeMm"] < 9.0 and 0 < row["maxStretchRatio"] < 4.0
+            for row in oral["lowerReturn"].values()
+        ),
         "oralClearance": not oral["crossings"]
+        and oral["foldIntermediates"]
+        == _SEAL_SAMPLES**2 + (_TRANSITION_STEPS - 1) * orientation["speechTransitions"]
         and oral["exteriorLipTriangles"] > 0
+        and oral["liningTriangles"] > 0
         and not oral["lipSelfIntersections"]
+        and not oral["tongueSelfIntersections"]
+        and min(oral["minimumTongueToTeethMm"].values()) > 0
         and not oral["cheekLiningIntersections"]
         and min(oral["minimumLipClearanceMm"].values()) >= 1.0
         and not any(oral["lipTriangleContacts"].values())
@@ -1483,10 +2083,13 @@ def release_report(doc, digest, manifest, *, reference_image=None, style_image=N
     require(style_digest == record("palette")["styleSha256"], "Stale hair reference")
     require(likeness_["glbSha256"] == digest, "Stale likeness measurements")
     render = checked_render("portraits", 10)
-    checked_render("expressions", 60)
+    for batch, count in (("expressions", 60), ("visemes", len(VISEMES))):
+        stills = checked_render(batch, count)
+        require(stills["studio"] == render["studio"], f"Inconsistent studio lighting in {batch}")
+    require(render["studio"]["viewTransform"] == "AgX", "Studio sheets must use AgX")
+    require(render["calibration"]["viewTransform"] == "Standard", "Unexpected calibration transform")
     reports = {}
-    for key in ("likeness_overlay", "portrait_sheet", "arkit52_sheet"):
-        path = WORK / f"qa_{key}.png"
+    for path in QA_PLATES.values():
         with Image.open(path) as sheet:
             reports[path.name] = {"sha256": sha(path), "width": sheet.width, "height": sheet.height}
             sheet.verify()
@@ -1595,8 +2198,8 @@ def release_report(doc, digest, manifest, *, reference_image=None, style_image=N
                     "The separate neutral mouth test includes the crease below the lower lip."
                 ),
                 (
-                    "Closure tests specify the actual combinations. Independent additive channels do not "
-                    "override conflicting simultaneous jawOpen and mouthClose commands."
+                    "Matching jawOpen and mouthClose weights seal the wet edges. At mouthClose alone the "
+                    "lower wet margin slides behind the upper lip and the third fold seals the opening."
                 ),
                 (
                     "Cycles approximates the TSL materials. Three.js tests exercise decoding and playback offline. "
@@ -1613,6 +2216,8 @@ def release_report(doc, digest, manifest, *, reference_image=None, style_image=N
             "checkpointSha256": weights,
             "offline": True,
             "renderer": render["renderer"],
+            "studio": render["studio"],
+            "referencePair": render["calibration"],
             "threads": 4,
         },
         "identity": {
@@ -1647,9 +2252,10 @@ def release_report(doc, digest, manifest, *, reference_image=None, style_image=N
             "additionalTongueActions": 5,
             "order": list(CHANNELS),
             "poses": EXPRESSIONS,
+            "visemes": VISEMES,
             "gazeJointRadians": {"yaw": 0.55, "pitch": 0.45},
-            "gaze": "Lids carry sparse position deltas. Apply YXZ eye joint rotations after blink "
-            "attenuation, using the signs in TutorFaceDriver.",
+            "gaze": "The neutral optical axes are parallel. The driver adds convergence, applies YXZ "
+            "eye joint rotations and attenuates the directional lid shapes through blinks.",
         },
         "runtimeHints": doc["scenes"][0]["extras"]["foundryTutorBust"],
         "threePlayback": record("runtime"),
@@ -1693,6 +2299,9 @@ def release_report(doc, digest, manifest, *, reference_image=None, style_image=N
         "closure": record("contact"),
         "oralClearance": record("oral"),
         "gazeClearanceMm": record("gaze"),
+        "eyeLookDownPitchFollow": record("pitch_lag")["samples"],
+        "eyeLookDownClearanceBoundMm": record("pitch_lag")["boundsMm"],
+        "blinkGazeClearanceBoundMm": record("pitch_lag")["blinkGazeMm"],
         "pupilToLidVerticalMm": record("pupil"),
         "socketClearance": record("lining"),
         "openEyeSightlines": record("visibility"),

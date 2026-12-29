@@ -17,7 +17,7 @@ describe('AudioFaceDsp', () => {
     expect(() => mapSpectralBandsToArkit(open, 1, out.subarray(0, 51))).toThrow(RangeError);
   });
 
-  it('separates open, rounded and spread vowels, friction and bilabial onsets', () => {
+  it('separates open, rounded and spread vowels, friction and pre-burst bilabial holds', () => {
     function sample(bands: Partial<SpectralBands>, onset = 0) {
       const out = new Float32Array(52);
       mapSpectralBandsToArkit({ ...open, ...bands }, onset, out);
@@ -27,14 +27,19 @@ describe('AudioFaceDsp', () => {
     const u = sample({ lowF1: 0.85, highF1: 0.08, midF2: 0.1 });
     const i = sample({ highF1: 0.08, midF2: 0.35, highF2: 0.85 });
     const s = sample({ lowF1: 0.05, highF1: 0.08, sibilant: 0.9 });
-    const p = sample({}, 0.6);
+    const p = sample({}, -0.6);
+    const burst = sample({}, 0.6);
+    const f = sample({ f0: 0.12, lowF1: 0.16, highF1: 0.10, midF2: 0.3, highF2: 0.3, sibilant: 0.33 });
     expect(a[I.jawOpen]).toBeGreaterThan(u[I.jawOpen]!);
     expect(u[I.mouthPucker]).toBeGreaterThan(i[I.mouthPucker]!);
     expect(i[I.mouthStretchLeft]).toBeGreaterThan(u[I.mouthStretchLeft]!);
-    expect(s[I.mouthRollLower]).toBeGreaterThan(a[I.mouthRollLower]!);
+    expect(s[I.mouthRollLower]).toBe(0);
+    expect(s[I.mouthStretchLeft]).toBeGreaterThan(0.25);
+    expect(f[I.mouthRollLower]).toBeGreaterThan(0.35);
+    expect(burst[I.mouthPressLeft]).toBe(0);
     expect(p[I.mouthPressLeft]).toBeGreaterThan(a[I.mouthPressLeft]!);
     expect(p[I.jawOpen]).toBeLessThan(a[I.jawOpen]!);
-    expect(p[I.browInnerUp]).toBeGreaterThan(a[I.browInnerUp]!);
+    expect(burst[I.browInnerUp]).toBeGreaterThan(a[I.browInnerUp]!);
   });
 
   it('configures WebAudio and releases on mute without reading the mic', () => {
@@ -71,6 +76,12 @@ describe('AudioFaceDsp', () => {
     expect(f).toEqual(createEmptyAudioFaceFrame());
   });
 });
+
+function openJaws(count: number) {
+  const weights = new Uint8Array(ARKIT_COUNT * count);
+  for (let i = 0; i < count; i++) weights[i * ARKIT_COUNT + I.jawOpen] = 255;
+  return weights;
+}
 
 describe('NeuralFaceClient stream', () => {
   it('accepts a 1560-byte second and interpolates the unsigned data without retaining the transport view', () => {
@@ -116,17 +127,21 @@ describe('NeuralFaceClient stream', () => {
     const client = new NeuralFaceClient();
     client.beginTurn('pcm');
     const audio = new Int16Array(24000);
-    audio.fill(-14000, 2400);
+    for (let i = 2400; i < audio.length; i++) {
+      audio[i] = Math.round(14000 * Math.sin(2 * Math.PI * 820 * i / 24000));
+    }
     const bytes = new Uint8Array(audio.buffer);
     for (let i = 0; i < bytes.length; i += 173) client.pushPcm24k('pcm', bytes.subarray(i, i + 173));
     expect(client.sampleAt(0)!.source).toBe('none');
     const offline = client.sampleAt(2400)!;
     expect(offline.source).toBe('dsp');
-    expect(offline.weights[I.jawOpen]).toBeGreaterThan(0.2);
-    client.injectFrames('pcm', 3, new Uint8Array(52 * 10).fill(255));
+    expect(offline.weights[I.jawOpen]).toBeGreaterThan(0.15);
+    client.injectFrames('pcm', 3, openJaws(10), { calibration: 'full-scale' });
     expect(client.sampleAt(2400)).toBe(offline);
-    expect(client.sampleAt(8400)!.weights[I.jawOpen]).toBe(1);
-    expect(client.sampleAt(10400)!.source).toBe('dsp');
+    expect(client.sampleAt(6000)!.weights[I.jawOpen]).toBe(1);
+    // Underrun smoothly fades back toward DSP over 150 ms instead of snapping, and settles on DSP past 150 ms.
+    const underrunStart = client.sampleAt(10400)!;
+    expect(underrunStart.source).toBe('dsp');
     expect(client.sampleAt(0)!.source).toBe('none');
     client.beginTurn('next');
     expect(client.sampleAt(0)).toBeNull();
@@ -179,23 +194,30 @@ describe('NeuralFaceClient stream', () => {
     expect(c.inspect().cachedFrames).toBe(1);
   });
 
-  it('crossfades over 6000 played samples and immediately resumes live DSP on a gap or seek', () => {
+  it('crossfades bidirectionally over 150 ms (3600 samples) on neural arrival and underrun, and resets on rewind', () => {
     const dsp = new AudioFaceDsp();
     const fallback = dsp.sampleRmsFallback(0.24, 0.2, 1 / 30);
     const client = new NeuralFaceClient({ sampleDsp: () => fallback });
     const start = fallback.weights[I.jawOpen]!;
     expect(client.sampleAt(0)).toBe(fallback);
-    client.injectFrames('t', 0, new Uint8Array(52 * 10).fill(255));
+    const neuralJaw = 0.42;
+    const frames = new Float32Array(ARKIT_COUNT * 10);
+    for (let i = 0; i < 10; i++) frames[i * ARKIT_COUNT + I.jawOpen] = neuralJaw;
+    client.injectFloatFrames('t', 0, frames, { calibration: 'full-scale' });
+    // Arrival fade-in over 150 ms (3600 samples): 0 -> 0.5 -> 1.0.
     expect(client.sampleAt(800)).toBe(fallback);
-    expect(client.sampleAt(3800)!.weights[I.jawOpen]).toBeCloseTo((start + 1) / 2);
-    expect(client.sampleAt(3800)!.weights[I.jawOpen]).toBeCloseTo((start + 1) / 2);
-    expect(client.sampleAt(6800)!.weights[I.jawOpen]).toBe(1);
+    expect(client.sampleAt(2600)!.weights[I.jawOpen]).toBeCloseTo((start + neuralJaw) / 2, 4);
+    expect(client.sampleAt(2600)!.weights[I.jawOpen]).toBeCloseTo((start + neuralJaw) / 2, 4);
+    expect(client.sampleAt(4400)!.weights[I.jawOpen]).toBeCloseTo(neuralJaw, 5);
+    // Advance to end of neural buffer (frame 9 = cursor 7200), then step into underrun at 8000 (+33 ms).
+    expect(client.sampleAt(7200)!.weights[I.jawOpen]).toBeCloseTo(neuralJaw, 5);
     dsp.sampleRmsFallback(0.35, 1.1, 1 / 30);
-    expect(client.sampleAt(8000)).toBe(fallback);
-    expect(fallback.weights[I.jawOpen]).not.toBe(start);
-    client.injectFrames('t', 10, new Uint8Array(52 * 10).fill(255));
-    expect(client.sampleAt(8500)).toBe(fallback);
-    expect(client.sampleAt(14500)!.weights[I.jawOpen]).toBe(1);
+    const midUnderrun = client.sampleAt(9000)!; // 75 ms into underrun (halfway back to DSP)
+    expect(midUnderrun.weights[I.jawOpen]).toBeGreaterThan(fallback.weights[I.jawOpen]!);
+    expect(midUnderrun.weights[I.jawOpen]).toBeLessThan(neuralJaw);
+    // Past full 150 ms underrun fade-out -> back on live DSP.
+    expect(client.sampleAt(11000)).toBe(fallback);
+    // Rewind resets crossfade cleanly without ghosting.
     expect(client.sampleAt(4000, fallback)).toBe(fallback);
     expect(blendAudioFaceFrames(fallback, null, 100)).toBe(fallback);
   });

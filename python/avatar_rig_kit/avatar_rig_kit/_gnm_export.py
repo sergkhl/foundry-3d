@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 import struct
 import subprocess
 from pathlib import Path
@@ -32,11 +31,15 @@ from avatar_rig_kit._gnm_io import (
     read_parts,
     sha,
 )
+from avatar_rig_kit._gnm_lips import ORAL_LINING_RECT
 from avatar_rig_kit._gnm_rig import pivots_for_sockets, skeleton
 from avatar_rig_kit._portrait import area_resize, linear_to_srgb, require, rgb8, srgb_to_linear, tangents
+from avatar_rig_kit._tooling import run_toktx
 from avatar_rig_kit.cage_baker import verify_linear_uastc_tint_mask
 from avatar_rig_kit.hair_card_gen import atlas_baker
 from avatar_rig_kit.portrait_face import (
+    CONJUNCTIVA_COLOR,
+    CONJUNCTIVA_ROUGHNESS,
     CREPE_NORMAL_SCALE,
     CREPE_ROUGHNESS,
     FIBER_ROUGHNESS,
@@ -110,34 +113,20 @@ def encode_texture(name):
     dst = KTX_DIR / (name + ".ktx2")
     stamp = KTX_DIR / (name + ".json")
     linear = name in KTX_LINEAR
-    args = [
-        "toktx",
-        "--t2",
-        "--mipmap" if mips else "--genmipmap",
-        "--threads",
-        "1",
-        "--assign_primaries",
-        "none" if linear else "bt709",
-        "--assign_oetf",
-        "linear" if linear else "srgb",
-    ]
-    if linear:
-        args.extend(
-            [
-                "--encode",
-                "uastc",
-                "--uastc_quality",
-                "2",
-                "--uastc_rdo_l",
-                str(KTX_LINEAR[name]),
-                "--uastc_rdo_m",
-                "--zcmp",
-                "19",
-            ]
-        )
-    else:
-        args.extend(["--encode", "etc1s", "--clevel", "2", "--qlevel", str(KTX_SRGB[name])])
-    request = {"cmd": args, "input": sha(source)}
+    # Fingerprint the same settings passed to the shared encoder. Its
+    # single-thread default keeps RDO and the texture cache deterministic.
+    settings = (
+        {
+            "codec": "uastc",
+            "primaries": "none",
+            "zcmp": 19,
+            "extra_args": ["--uastc_rdo_l", str(KTX_LINEAR[name]), "--uastc_rdo_m"],
+        }
+        if linear
+        else {"codec": "etc1s", "oetf": "srgb", "clevel": 2, "qlevel": KTX_SRGB[name]}
+    )
+    settings.update(mipmap=bool(mips), genmipmap=not mips)
+    request = {"settings": settings, "input": sha(source)}
     if mips:
         # Include changes in normal variance, cutoff and filter implementations.
         request["mips"] = [hashlib.sha256(m.tobytes()).hexdigest() for m in mips]
@@ -154,12 +143,7 @@ def encode_texture(name):
                 path = Path(folder) / f"{name}_{i}.png"
                 Image.fromarray(mip).save(path, compress_level=1)
                 inputs.append(path)
-            subprocess.run(
-                [*args, dst, *inputs],
-                check=True,
-                cwd=WORK,
-                env={k: v for k, v in os.environ.items() if k != "TOKTX_OPTIONS"},
-            )
+            run_toktx(dst, inputs, cwd=WORK, **settings)
         subprocess.run(
             ["ktx", "validate", "--gltf-basisu", "--warnings-as-errors", str(dst)], check=True, cwd=WORK
         )
@@ -185,6 +169,7 @@ MATERIALS = {
     "hairShader": "avatar-hair",
     "defaultHairAlphaMode": "mask",
 }
+_GAZE_JOINTS = ("leftEye", "rightEye")
 FRAMING = {
     "eyeHeightM": float(EYE_ANCHOR[1]),
     "bustCenterY": 1.494,
@@ -196,8 +181,22 @@ FRAMING = {
 
 
 def _framing(doc=None):
-    """Measure the bind-pose crown only for contracts that accept it."""
+    """Frame the fitted optical centers and, when supported, the bind-pose crown."""
     framing = FRAMING.copy()
+    # EYE_ANCHOR is the socket reference for the bust. The fitted gaze
+    # pivots move independently when the corneal axis is straightened.
+    # Measure them again from the packed hierarchy for the manifest.
+    if doc is not None and "nodes" in doc:
+        from avatar_rig_kit._gltf import hierarchy
+
+        bones = doc["extensions"]["VRMC_vrm"]["humanoid"]["humanBones"]
+        _, bind = hierarchy(doc["nodes"])
+        eyes = [bones[name]["node"] for name in _GAZE_JOINTS]
+        framing["eyeHeightM"] = round(float(bind[eyes, 1, 3].mean()), 7)
+    elif doc is None and (WORK / "neutral.npz").is_file() and (WORK / "first_order.npz").is_file():
+        _, pivots = skeleton()
+        framing["eyeHeightM"] = round(float(np.mean([pivots[name][1] for name in _GAZE_JOINTS])), 7)
+
     schema = json.loads((ROOT / "contracts/tutor-bust.schema.json").read_text())
     if "crownHeightM" not in schema["properties"]["framing"]["properties"]:
         return framing
@@ -237,17 +236,20 @@ def studio_hints():
         "bodyMesh": "Body_Bust",
         "hairMesh": "Hair",
         "morphDictionary": "arkit52",
-        "eyeJoints": ["leftEye", "rightEye"],
+        "eyeJoints": list(_GAZE_JOINTS),
         "skin": {
             "material": "Skin",
             "albedo": "skin_albedo",
             "normal": "skin_normal",
             "ormSss": "skin_orm_sss",
             "channels": ["ao", "roughness", "thickness", "oil"],
+            "oralLiningUvRect": list(ORAL_LINING_RECT),
         },
         "eyes": {
             "irisUvCenter": IRIS_UV_CENTER,
             "irisUvRadius": IRIS_UV_RADIUS,
+            "irisUvLinear": True,
+            "bakedLidShadow": False,
             "interior": ["Eye_Interior_L", "Eye_Interior_R"],
             "cornea": ["Eye_Cornea_L", "Eye_Cornea_R"],
             "tearLine": "Eye_TearLine",
@@ -288,13 +290,14 @@ def install_rig(doc):
     for name, parent in parents.items():
         if parent:
             nodes[ids[parent]].setdefault("children", []).append(ids[name])
-    for cfg in vrm.TWIST_BONES:
-        nodes[ids[cfg["name"]]]["extensions"] = {
-            "VRMC_node_constraint": {
-                "specVersion": "1.0",
-                "constraint": {"roll": {"source": ids[cfg["source"]], "rollAxis": "X", "weight": 0.5}},
-            }
-        }
+    # VRM humanoid references are node indices. The six mandatory leg
+    # nodes carry no geometry, animation channels or inverse binds.
+    humanoid = ids.copy()
+    for name in vrm.VRM_LEG_NODES:
+        parent = vrm.PARENTS[name]
+        humanoid[name] = len(nodes)
+        nodes[humanoid[parent]].setdefault("children", []).append(len(nodes))
+        nodes.append({"name": name, "translation": (pos[name] - pos[parent]).tolist()})
     for name, world in pivots_for_sockets(pos).items():
         parent = vrm.SOCKET_PARENTS[name]
         nodes[ids[parent]].setdefault("children", []).append(len(nodes))
@@ -310,7 +313,7 @@ def install_rig(doc):
         }
     )
     colliders = spring_colliders()
-    vrm._extensions(data, ids, {"name": "Studio Tutor", "version": "1.0.0"}, SPRINGS, colliders)
+    vrm._extensions(data, humanoid, {"name": "Studio Tutor", "version": "1.0.0"}, SPRINGS, colliders)
     return ids
 
 
@@ -394,6 +397,8 @@ def gltf_material(part, files):
             shader="realistic-eye",
             irisUvCenter=IRIS_UV_CENTER,
             irisUvRadius=IRIS_UV_RADIUS,
+            irisUvLinear=True,
+            bakedLidShadow=False,
             gazeBone="leftEye" if key.endswith("L") else "rightEye",
             udim=1002 if key.endswith("L") else 1004,
         )
@@ -410,7 +415,7 @@ def gltf_material(part, files):
         pbr.update(roughnessFactor=0.02, baseColorFactor=[0.0024, 0.0037, 0.0052, 0.055])
     elif key == "Eye_Conjunctiva":
         mat.update(doubleSided=True)
-        pbr.update(roughnessFactor=0.34, baseColorFactor=[0.54, 0.421, 0.40, 1.0])
+        pbr.update(roughnessFactor=CONJUNCTIVA_ROUGHNESS, baseColorFactor=list(CONJUNCTIVA_COLOR))
         extra.update(binding="lid margins", follows="Head")
     elif key == "Eye_Caruncle":
         mat.update(doubleSided=True)
@@ -551,7 +556,7 @@ def build_raw():
         data["meshes"].append(mesh)
     animation_channels(doc, ids)
     errors = []
-    audit = _audit_rig(data, *hierarchy(data["nodes"]), errors)
+    audit = _audit_rig(data, *hierarchy(data["nodes"]), errors, bust=True)
     if errors:
         raise ValueError(errors)
     dump(WORK / "rig.json", audit)
@@ -741,7 +746,7 @@ def manifest_for(doc, pack_report, memory, digest):
             "standard": "humanoid-rig-v1-bust",
             "bones": bones,
             "springBoneChains": [chain["name"] for chain in chains],
-            "hasGazeJoints": {"leftEye", "rightEye"} <= set(bones),
+            "hasGazeJoints": set(_GAZE_JOINTS) <= set(bones),
         },
         "clips": [a["name"] for a in doc["animations"]],
         "framing": _framing(doc),

@@ -1,36 +1,69 @@
-import { Color, MeshPhysicalNodeMaterial, MeshStandardNodeMaterial, Vector2, } from 'three/webgpu';
-import { atan, bitangentView, dot, float, materialClearcoatRoughness, materialNormal, materialOpacity, materialRoughness, mix, normalView, normalViewGeometry, parallaxDirection, positionViewDirection, sRGBTransferEOTF, sRGBTransferOETF, smoothstep, texture, uniform, uv, vec3, } from 'three/tsl';
+import { AdditiveBlending, Color, MeshPhysicalNodeMaterial, MeshStandardMaterial, MeshStandardNodeMaterial, PhysicalLightingModel, Vector2, } from 'three/webgpu';
+import { atan, attribute, bitangentView, diffuseContribution, dot, float, materialNormal, materialOpacity, materialRoughness, mix, normalView, normalViewGeometry, parallaxDirection, positionGeometry, positionViewDirection, smoothstep, tangentView, texture, uniform, uv, vec2, vec3, } from 'three/tsl';
 import { clamp01 } from './arkitNames.js';
 import { assertTextureFormat } from './avatarMaterialNodes.js';
 const CORNEA_IOR = 1.376;
-function isPortraitTile(map) {
-    return /^eye_[LR]$/i.test(map?.name ?? '');
+const PUPIL_BASE_RADIUS = 0.30;
+const LEGACY_UV_EXPONENT = 0.58;
+const ORBITAL_YAW_SCALE = 2.1;
+function lidClearances(wide = 0, squint = 0) {
+    const w = clamp01(wide), s = clamp01(squint);
+    return {
+        upper: 1 + 0.22 * w - 0.2 * s,
+        lower: 1 + 0.06 * w - 0.72 * s,
+    };
 }
-// Trace the refracted view ray through a shallow bowl, in units of iris radii.
-// The maximum slope after refraction is 1/sqrt(ior^2 - 1). Limiting the depth
-// to 0.42 radii keeps the displacement below (1 - r), even at grazing angles.
+// Compute orbital-space eyelid shadow visibility in [0, 1] (1 = fully unshadowed).
+// Offsetting by gazeYaw keeps the arched lid shadow anchored to the orbital aperture
+// when the eyeball rotates horizontally; calibrated pitch avoids lower-iris overshadowing.
+function orbitalLidVisibility(point, blink, upperClearance, lowerClearance, upperShadow, lowerShadow, gazePitch, gazeYaw) {
+    const pitch = gazePitch.clamp(-0.65, 0.65).sin();
+    const yaw = gazeYaw.clamp(-0.7, 0.7).sin();
+    const orbitalX = point.x.add(yaw.mul(ORBITAL_YAW_SCALE));
+    const curve = orbitalX.pow2().min(3.2);
+    const lower = lowerClearance.clamp(0, 1.25).mul(0.88).sub(curve.mul(0.11)).add(pitch.mul(0.62));
+    const upper = curve.mul(0.26).sub(0.46).add(pitch.mul(0.82));
+    const open = upperClearance.clamp(0, 1.25).mul(blink.clamp().oneMinus());
+    const margin = mix(lower, upper.min(lower), open);
+    const top = smoothstep(-0.34, 0.56, point.y.sub(margin)).oneMinus().mul(upperShadow.clamp());
+    const bottom = smoothstep(-0.18, 0.22, point.y.sub(lower)).mul(lowerShadow.clamp());
+    return top.max(bottom).oneMinus();
+}
+// Trace the refracted view ray onto a nearly planar central iris bowl so oblique
+// views shift the pupil cleanly without egg-shaped distortion, then dilate/constrict
+// strictly around the physical pupil edge while pinning the limbus at r = 1.
 function irisCoordinates(eye) {
     const radius = eye.uIrisUvRadius.max(1e-5);
-    const point = uv().sub(eye.uIrisUvCenter).div(radius);
-    const r = point.length();
-    // Three supplies a skinned tangent frame or reconstructs it from UV derivatives.
+    const uvPoint = uv().sub(eye.uIrisUvCenter).div(radius);
+    const rUv = uvPoint.length();
+    const iris = smoothstep(0.975, 1, rUv).oneMinus();
+    // Optional compact fallback radial remap for older nonuniform GNM polar eye UVs.
+    const linearR = eye.irisUvLinear ? rUv : rUv.max(1e-5).pow(LEGACY_UV_EXPONENT);
+    const point = eye.irisUvLinear ? uvPoint : uvPoint.mul(linearR.div(rUv.max(1e-5)));
+    const r = eye.irisUvLinear ? rUv : linearR;
     const view = parallaxDirection;
     const xy = view.xy.div(dot(view, view).max(1e-12).sqrt());
     const slope = xy.div(float(CORNEA_IOR ** 2).sub(dot(xy, xy)).max(1e-12).sqrt());
-    const depth = eye.uIrisParallaxDepth.div(radius).clamp(0, 0.42);
-    const bowl = r.mul(r).oneMinus().clamp().mul(smoothstep(0.76, 1, r).oneMinus());
+    const depth = eye.uIrisParallaxDepth.div(radius).clamp(0, 0.30);
+    // Flat across pupil & inner stroma, tapering smoothly to zero at the limbus.
+    const bowl = smoothstep(0.65, 0.98, r).oneMinus();
     const recessed = point.sub(slope.mul(depth).mul(bowl));
-    // Map the dilated pupil back to the source disk. Pin the outer iris fibers
-    // and limbus so pupil changes cannot stretch the sclera or the eyelid shadow.
+    const rr = recessed.length();
     const pupil = eye.uPupilScale.clamp(0.65, 1.45);
-    const pin = smoothstep(pupil.mul(0.3), 0.96, recessed.length());
-    const dilated = recessed.mul(mix(pupil.reciprocal(), float(1), pin));
-    const iris = smoothstep(0.975, 1, r).oneMinus();
-    const sampleUV = uv().add(dilated.sub(point).mul(radius).mul(iris));
-    return { point, r, iris, dilated, sampleUV };
+    const targetPupil = pupil.mul(PUPIL_BASE_RADIUS);
+    const inPupil = rr.div(pupil);
+    const stromaT = rr.sub(targetPupil).div(float(1).sub(targetPupil).max(0.05)).clamp();
+    const inStroma = float(PUPIL_BASE_RADIUS).add(float(1 - PUPIL_BASE_RADIUS).mul(stromaT));
+    const rSrc = rr.lessThanEqual(targetPupil).select(inPupil, inStroma).min(1);
+    const dilated = recessed.mul(rSrc.div(rr.max(1e-5)));
+    const mappedPoint = eye.irisUvLinear
+        ? dilated
+        : dilated.mul(rSrc.max(1e-5).pow(1 / LEGACY_UV_EXPONENT - 1));
+    const sampleUV = uv().add(mappedPoint.sub(uvPoint).mul(radius).mul(iris));
+    return { uvPoint, point, r, rSrc, iris, dilated, sampleUV };
 }
 // Pale blue-gray stroma with radial fibers, a warm inner collarette and a
-// dark pupil. Catchlights belong to the independently lit wet surface.
+// dark pupil. Catchlights belong to the independently lit wet cornea.
 function proceduralIris(point) {
     const r = point.length();
     const angle = atan(point.y, point.x.add(1e-6));
@@ -43,194 +76,363 @@ function proceduralIris(point) {
     const inner = smoothstep(0.31, 0.52, r.add(strands.mul(0.18)));
     const stroma = mix(vec3(0.36, 0.29, 0.17), blue, inner);
     const edge = footprint.mul(0.48).clamp(0.008, 0.05);
-    return mix(vec3(0.003, 0.006, 0.011), stroma, smoothstep(float(0.3).sub(edge), edge.add(0.3), r));
+    return mix(vec3(0.003, 0.006, 0.011), stroma, smoothstep(float(PUPIL_BASE_RADIUS).sub(edge), edge.add(PUPIL_BASE_RADIUS), r));
 }
-// Differentiate signed distances before taking abs, even at the centerline.
-// Below a pixel, share coverage between adjacent samples and conserve width.
-function scleraVessels(point, r) {
-    const x = point.x.abs(), y = point.y;
-    const corner = smoothstep(1.05, 1.34, r).mul(smoothstep(1.12, 1.84, x));
-    const line = (d, width) => {
-        const pixels = d.fwidth().max(0.0001).reciprocal();
-        const radius = pixels.mul(width);
-        const edge = d.abs().mul(pixels).sub(radius.max(0.5));
-        return smoothstep(-0.5, 0.5, edge).oneMinus().mul(radius.mul(2).min(1));
-    };
-    const vein = (offset, phase, branch) => {
-        const t = x.mul(8 + phase).add(point.x.mul(2.7)).add(phase);
-        const wander = t.sin().mul(0.036).add(t.mul(2.73).sin().mul(0.011));
-        const path = y.sub(wander).sub(offset).sub(x.sub(1.9).mul(offset * -0.37));
-        const fork = float(branch).sub(x).max(0);
-        const child = path.add(fork.mul(t.sin().mul(0.09).add(offset > 0 ? 0.38 : -0.46)));
-        return line(path, 0.007).max(line(child, 0.004).mul(smoothstep(0, 0.065, fork)).mul(0.74));
-    };
-    return corner.mul(vein(-0.23, 1.4, 1.81).max(vein(0.12, 3.8, 1.7)).max(vein(0.38, 6.1, 1.94)));
+/**
+ * Dedicated ocular lighting model for `Eye_Interior`:
+ * - Concave refracted iris caustic / opposite-side translucent SSS glow across stroma
+ * - Matte iris stroma (`F0 ~ 0.008`, `roughness ~ 0.44`) separated from moist sclera
+ * - Proper orbital-space eyelid cast shadow on direct & indirect lighting
+ */
+export class RealisticEyeLightingModel extends PhysicalLightingModel {
+    eye;
+    ctx;
+    constructor(eye, ctx) {
+        super();
+        this.eye = eye;
+        this.ctx = ctx;
+    }
+    direct(input, builder) {
+        const { irisMask, stromaRing, point, lidShadow, socketShade } = this.ctx;
+        const directDiffuse = input.reflectedLight.directDiffuse;
+        const directSpecular = input.reflectedLight.directSpecular;
+        const beforeDiff = directDiffuse.toVar();
+        const beforeSpec = directSpecular.toVar();
+        super.direct(input, builder);
+        const addedDiff = directDiffuse.sub(beforeDiff);
+        const addedSpec = directSpecular.sub(beforeSpec);
+        // Refract light through the corneal dome onto the opposite side of the concave iris.
+        const l = input.lightDirection;
+        const light = input.lightColor;
+        const tView = tangentView;
+        const bView = bitangentView;
+        const radial = tView.mul(point.x).add(bView.mul(point.y));
+        const concaveNormal = normalViewGeometry.sub(radial.mul(0.42)).normalize();
+        const concaveNL = dot(concaveNormal, l).clamp();
+        const irisDiffuse = diffuseContribution.mul(concaveNL).mul(light).mul(1 / Math.PI);
+        // Opposite-side focused translucent caustic across iris stroma (never inside the black pupil).
+        const lPlane = vec2(dot(l, tView), dot(l, bView));
+        const opposite = dot(point.negate(), lPlane).clamp();
+        const frontLit = smoothstep(-0.15, 0.45, dot(normalViewGeometry, l));
+        const caustic = diffuseContribution.mul(vec3(1.16, 1.01, 0.84)).mul(light)
+            .mul(opposite.mul(opposite.sqrt())).mul(frontLit).mul(stromaRing)
+            .mul(this.eye.uIrisSssStrength.clamp()).mul(1 / Math.PI);
+        const finalDiff = mix(addedDiff, irisDiffuse.add(caustic), irisMask).mul(lidShadow).mul(socketShade);
+        // Suppress plastic F0 specular haze over iris/pupil behind the cornea (F0 ~ 0.008).
+        const specScale = mix(float(0.65), float(0.14), irisMask).mul(lidShadow).mul(socketShade);
+        directDiffuse.assign(beforeDiff.add(finalDiff));
+        directSpecular.assign(beforeSpec.add(addedSpec.mul(specScale)));
+    }
+    indirect(builder) {
+        const { irisMask, lidShadow, socketShade } = this.ctx;
+        const { reflectedLight } = builder.context;
+        const beforeSpec = reflectedLight.indirectSpecular.toVar();
+        super.indirect(builder);
+        const addedSpec = reflectedLight.indirectSpecular.sub(beforeSpec);
+        const specScale = mix(float(0.55), float(0.14), irisMask).mul(lidShadow).mul(socketShade);
+        reflectedLight.indirectSpecular.assign(beforeSpec.add(addedSpec.mul(specScale)));
+    }
 }
-function lidVisibility(eye, point) {
-    // In globe UVs the lids travel down when looking up. The lower margin
-    // follows less of the globe rotation. Both meet on the same arc at closure.
-    const pitch = eye.uGazePitch.clamp(-0.7, 0.7).sin();
-    const curve = point.x.pow2().min(4);
-    const lower = eye.uLowerLidClearance.clamp(0, 1.25).mul(0.84).sub(curve.mul(0.10)).add(pitch.mul(1.26));
-    const upper = curve.mul(0.14).sub(0.62).add(pitch.mul(0.85));
-    const open = eye.uUpperLidClearance.clamp(0, 1.25).mul(eye.uBlinkAmount.clamp().oneMinus());
-    const margin = mix(lower, upper.min(lower), open);
-    const top = smoothstep(-0.22, 0.26, point.y.sub(margin)).oneMinus().mul(eye.uUpperLidShadow.clamp());
-    const bottom = smoothstep(-0.19, 0.12, point.y.sub(lower)).mul(eye.uLowerLidShadow.clamp());
-    return top.max(bottom).oneMinus();
-}
-/** One instance per eye, so a wink can shadow either lash line independently. */
+/** One instance per eye, so a wink or gaze can shadow either lash line independently. */
 export class RealisticEyeMaterial extends MeshStandardNodeMaterial {
-    uIrisParallaxDepth = uniform(0.045).setName('uIrisParallaxDepth');
+    uIrisParallaxDepth = uniform(0.036).setName('uIrisParallaxDepth');
     uIrisUvCenter = uniform(new Vector2(0.5, 0.5)).setName('uIrisUvCenter');
     uIrisUvRadius = uniform(0.24).setName('uIrisUvRadius');
-    uPupilScale = uniform(1).setName('uPupilScale');
-    uLimbalDarken = uniform(0.35).setName('uLimbalDarken');
-    uScleraTint = uniform(new Color('#f6f0ea')).setName('uScleraTint');
-    uScleraVesselStrength = uniform(0.18).setName('uScleraVesselStrength');
-    uScleraVesselColor = uniform(new Color('#c76d6a')).setName('uScleraVesselColor');
-    uUpperLidShadow = uniform(0.42).setName('uUpperLidShadow');
-    uLowerLidShadow = uniform(0.16).setName('uLowerLidShadow');
+    uPupilScale = uniform(1.08).setName('uPupilScale');
+    uLimbalDarken = uniform(0.38).setName('uLimbalDarken');
+    uScleraTint = uniform(new Color('#ebe0d6')).setName('uScleraTint');
+    uIrisSssStrength = uniform(0.48).setName('uIrisSssStrength');
+    uUpperLidShadow = uniform(0.78).setName('uUpperLidShadow');
+    uLowerLidShadow = uniform(0.24).setName('uLowerLidShadow');
     uUpperLidClearance = uniform(1).setName('uUpperLidClearance');
     uLowerLidClearance = uniform(1).setName('uLowerLidClearance');
     uGazePitch = uniform(0).setName('uGazePitch');
+    uGazeYaw = uniform(0).setName('uGazeYaw');
     uBlinkAmount = uniform(0).setName('uBlinkAmount');
-    uEyeRoughness = uniform(0.18).setName('uEyeRoughness');
-    bakedLidShadow;
+    uEyeRoughness = uniform(0.16).setName('uEyeRoughness');
+    irisUvLinear;
+    lightingCtx;
     constructor(options = {}) {
         super();
         this.name = 'RealisticEyeInterior';
         this.map = options.map ?? null;
         assertTextureFormat(this.map, 'Eye albedo', { ldr: true });
+        this.irisUvLinear = options.irisUvLinear ?? true;
         this.uIrisParallaxDepth.value = options.irisParallaxDepth ?? this.uIrisParallaxDepth.value;
         if (options.irisUvCenter)
             this.uIrisUvCenter.value.copy(options.irisUvCenter);
         this.uIrisUvRadius.value = options.irisUvRadius ?? this.uIrisUvRadius.value;
-        this.uPupilScale.value = Math.max(0.65, Math.min(1.45, options.pupilScale ?? 1));
+        this.setPupilScale(options.pupilScale ?? this.uPupilScale.value);
         this.uLimbalDarken.value = options.limbalDarken ?? this.uLimbalDarken.value;
         if (options.scleraTint !== undefined)
             this.uScleraTint.value.set(options.scleraTint);
-        this.uScleraVesselStrength.value = clamp01(options.scleraVesselStrength ?? this.uScleraVesselStrength.value);
-        if (options.scleraVesselColor !== undefined)
-            this.uScleraVesselColor.value.set(options.scleraVesselColor);
-        this.bakedLidShadow = options.bakedLidShadow ?? isPortraitTile(this.map);
+        this.uIrisSssStrength.value = clamp01(options.irisSssStrength ?? this.uIrisSssStrength.value);
         this.uUpperLidShadow.value = options.upperLidShadow ?? this.uUpperLidShadow.value;
         this.uLowerLidShadow.value = options.lowerLidShadow ?? this.uLowerLidShadow.value;
         this.uUpperLidClearance.value = options.upperLidClearance ?? 1;
         this.uLowerLidClearance.value = options.lowerLidClearance ?? 1;
         this.uGazePitch.value = options.gazePitch ?? 0;
+        this.uGazeYaw.value = options.gazeYaw ?? 0;
         this.uBlinkAmount.value = clamp01(options.blinkAmount ?? 0);
         this.uEyeRoughness.value = options.eyeRoughness ?? this.uEyeRoughness.value;
         this.setupEyeNodes();
     }
-    /** Clearances describe the pre-blink aperture. A legacy driver can still
-     * update just the blink without leaving a stale, twice-applied closure. */
-    setLidState({ blink = 0, wide = 0, squint = 0, gazePitch = 0 }) {
+    setPupilScale(scale) {
+        this.uPupilScale.value = Number.isFinite(scale) ? Math.max(0.65, Math.min(1.45, scale)) : 1;
+    }
+    /** Clearances describe the pre-blink aperture. Supports both pitch and yaw for orbital-space lid occlusion. */
+    setLidState({ blink = 0, wide = 0, squint = 0, gazePitch = 0, gazeYaw = 0 }) {
         this.uBlinkAmount.value = clamp01(blink);
-        this.uUpperLidClearance.value = 1 + 0.22 * clamp01(wide) - 0.2 * clamp01(squint);
-        this.uLowerLidClearance.value = 1 + 0.06 * clamp01(wide) - 0.72 * clamp01(squint);
+        const { upper, lower } = lidClearances(wide, squint);
+        this.uUpperLidClearance.value = upper;
+        this.uLowerLidClearance.value = lower;
         this.uGazePitch.value = Number.isFinite(gazePitch) ? gazePitch : 0;
+        this.uGazeYaw.value = Number.isFinite(gazeYaw) ? gazeYaw : 0;
     }
     copy(source) {
-        const controls = ['uIrisParallaxDepth', 'uIrisUvCenter', 'uIrisUvRadius', 'uPupilScale',
-            'uLimbalDarken', 'uScleraTint', 'uScleraVesselStrength', 'uScleraVesselColor',
+        if (!(source instanceof RealisticEyeMaterial))
+            return super.copy(source);
+        MeshStandardMaterial.prototype.copy.call(this, source);
+        this.irisUvLinear = source.irisUvLinear;
+        for (const key of [
+            'uIrisParallaxDepth', 'uIrisUvRadius', 'uPupilScale', 'uLimbalDarken', 'uIrisSssStrength',
             'uUpperLidShadow', 'uLowerLidShadow', 'uUpperLidClearance', 'uLowerLidClearance',
-            'uGazePitch', 'uBlinkAmount', 'uEyeRoughness']
-            .map(key => ({ key, node: this[key] }));
-        super.copy(source);
-        if (source instanceof RealisticEyeMaterial) {
-            this.bakedLidShadow = source.bakedLidShadow;
-            // NodeMaterial.copy shares nodes. A cloned fellow eye needs its own
-            // blink, pupil and calibration, while retaining the same texture.
-            for (const { key, node } of controls) {
-                const value = source[key].value;
-                node.value = typeof value === 'number' ? value : value.clone();
-                Object.assign(this, { [key]: node });
-            }
-            this.setupEyeNodes();
-        }
+            'uGazePitch', 'uGazeYaw', 'uBlinkAmount', 'uEyeRoughness',
+        ])
+            this[key].value = source[key].value;
+        this.uIrisUvCenter.value.copy(source.uIrisUvCenter.value);
+        this.uScleraTint.value.copy(source.uScleraTint.value);
+        this.setupEyeNodes();
+        this.needsUpdate = true;
         return this;
     }
     setupEyeNodes() {
-        const { point, r, iris, dilated, sampleUV } = irisCoordinates(this);
+        const { uvPoint, point, r, rSrc, iris, dilated, sampleUV } = irisCoordinates(this);
         const sclera = this.uScleraTint.rgb;
-        const stroma = smoothstep(0.966, 1.05, r).oneMinus();
-        let base;
-        if (this.map) {
-            let tile = texture(this.map, sampleUV).rgb;
-            if (this.bakedLidShadow) {
-                // Invert only the exported sclera ramp, in the baker's color space.
-                const lid = smoothstep(0.25, 1.15, point.y.negate()).mul(stroma.oneMinus());
-                const srgb = sRGBTransferOETF(tile);
-                const restored = srgb.add(vec3(26, 28, 24).mul(lid.div(255)));
-                tile = sRGBTransferEOTF(restored.clamp());
-            }
-            base = tile.mul(mix(sclera, vec3(1), iris));
-        }
-        else {
-            base = mix(sclera, proceduralIris(dilated), stroma);
-        }
-        // The portrait tile falls to ~30% of mid-iris luminance before shading.
-        // Bring its outer band to the procedural base (~70%) before darkening
-        // once. Keep unknown tiles on the gentler, uncalibrated response.
-        const portrait = isPortraitTile(this.map);
-        const limbus = smoothstep(portrait ? 0.75 : 0.8, 0.965, r).mul(stroma);
-        const darken = this.uLimbalDarken.clamp();
-        const edge = portrait ? darken.oneMinus().mul(0.7 / 0.3) : darken.mul(this.map ? 0.5 : 1).oneMinus();
-        const ring = mix(float(1), edge, limbus);
-        const corner = smoothstep(1.03, 2.03, r);
+        const stroma = smoothstep(0.96, 1.04, r).oneMinus();
+        const base = this.map
+            ? texture(this.map, sampleUV).rgb.mul(mix(sclera, vec3(1), iris))
+            : mix(sclera, proceduralIris(dilated), stroma);
+        // Subtle tonal depth inside the iris preserves rich blue-slate fiber contrast under AgX.
+        const deepBase = mix(base, base.max(0).pow(vec3(1.24)), stroma);
+        // Strictly darken the outer limbal band [0.76..1.00] fading cleanly to 1.0 in the sclera.
+        const limbalBand = smoothstep(0.76, 0.98, r).mul(smoothstep(0.98, 1.08, r).oneMinus());
+        const ring = float(1).sub(this.uLimbalDarken.clamp().mul(limbalBand));
+        const corner = smoothstep(1.02, 2.02, r);
         const warmth = mix(vec3(1), vec3(1, 0.89, 0.84), corner);
-        const vessels = scleraVessels(point, r).mul(this.uScleraVesselStrength.clamp());
-        const tissue = mix(base.mul(ring).mul(warmth), this.uScleraVesselColor.rgb, vessels);
-        this.colorNode = tissue.mul(lidVisibility(this, point));
+        const tissue = deepBase.mul(ring).mul(warmth);
+        const lidShadow = orbitalLidVisibility(uvPoint, this.uBlinkAmount, this.uUpperLidClearance, this.uLowerLidClearance, this.uUpperLidShadow, this.uLowerLidShadow, this.uGazePitch, this.uGazeYaw);
+        const socketShade = corner.mul(0.28).oneMinus();
+        const stromaRing = smoothstep(0.28, 0.42, rSrc).mul(smoothstep(0.98, 0.78, r));
+        const irisPoint = point.div(r.max(1));
+        this.lightingCtx = { point: irisPoint, irisMask: stroma, stromaRing, lidShadow, socketShade };
+        this.colorNode = tissue;
         this.normalNode = materialNormal;
-        this.aoNode = corner.mul(0.23).oneMinus();
+        this.aoNode = corner.mul(0.42).oneMinus().mul(lidShadow);
         this.roughness = this.uEyeRoughness.value;
-        this.roughnessNode = this.uEyeRoughness.clamp();
+        this.roughnessNode = mix(this.uEyeRoughness.clamp(0.06, 0.8), float(0.44), stroma);
         this.metalness = 0;
+    }
+    setupLightingModel() {
+        return new RealisticEyeLightingModel(this, this.lightingCtx);
     }
 }
 export function createRealisticEyeInteriorMaterial(options = {}) {
     return new RealisticEyeMaterial(options);
 }
-function wetSurface(name, options, rimGain) {
-    const material = new MeshPhysicalNodeMaterial({
-        ...options, metalness: 0, transparent: true, depthWrite: false, depthTest: true,
-    });
-    material.name = name;
-    // Refraction is handled by the iris. No screen-space transmission buffer
-    // or opaque white diffuse layer is needed for the wet catchlight.
-    const fresnel = dot(normalView, positionViewDirection).abs().clamp().oneMinus().pow(5);
-    material.opacityNode = materialOpacity.mul(fresnel.mul(rimGain).add(1)).clamp();
-    return material;
-}
-/** Transparent outer dome, with a dark diffuse base to preserve iris contrast. */
+/**
+ * Additive single-lobe corneal specular dome (`color = 0`, pure Fresnel reflection).
+ * Avoids RenderOutputNode's premultipliedAlpha zero-alpha wipeout so studio lights and
+ * PMREM softboxes produce crisp, wet catchlights without darkening the underlying iris,
+ * while upper-lid overhang naturally masks reflections at the very top of the eye.
+ */
 export function createRealisticCorneaMaterial(options = {}) {
-    return wetSurface('RealisticCornea', {
-        color: 0x080c10, opacity: 0.055, roughness: 0.02, clearcoat: 1, clearcoatRoughness: 0.015,
-        ior: CORNEA_IOR, specularIntensity: 1, ...options,
-    }, 3.5);
+    const { irisUvCenter, irisUvRadius = 0.24, upperLidShadow = 0.82, upperLidClearance = 1, gazePitch = 0, gazeYaw = 0, blinkAmount = 0, color = 0x000000, opacity = 1, roughness = 0.018, ior = CORNEA_IOR, specularIntensity = 1, } = options;
+    const material = new MeshPhysicalNodeMaterial({
+        color, opacity, roughness, ior, specularIntensity, clearcoat: 0, metalness: 0,
+        transparent: true, blending: AdditiveBlending, premultipliedAlpha: false, depthWrite: false, depthTest: true,
+    });
+    material.name = 'RealisticCornea';
+    const uIrisUvCenter = uniform(irisUvCenter ? irisUvCenter.clone() : new Vector2(0.5, 0.5)).setName('uIrisUvCenter');
+    const uIrisUvRadius = uniform(irisUvRadius).setName('uIrisUvRadius');
+    const uUpperLidShadow = uniform(clamp01(upperLidShadow)).setName('uUpperLidShadow');
+    const uUpperLidClearance = uniform(upperLidClearance).setName('uUpperLidClearance');
+    const uGazePitch = uniform(gazePitch).setName('uGazePitch');
+    const uGazeYaw = uniform(gazeYaw).setName('uGazeYaw');
+    const uBlinkAmount = uniform(clamp01(blinkAmount)).setName('uBlinkAmount');
+    // Use bind-space eyeball normal rather than cornea UV radius so lid occlusion
+    // matches physical corneal elevation regardless of the cornea mesh UV chart.
+    const bindNormal = attribute('normal', 'vec3');
+    const point = vec2(bindNormal.x, bindNormal.y.negate()).mul(1.75);
+    const pitch = uGazePitch.clamp(-0.65, 0.65).sin();
+    const yaw = uGazeYaw.clamp(-0.7, 0.7).sin();
+    const orbitalX = point.x.add(yaw.mul(ORBITAL_YAW_SCALE));
+    const curve = orbitalX.pow2().min(3.2);
+    const lower = float(0.88).sub(curve.mul(0.11)).add(pitch.mul(0.62));
+    const upper = curve.mul(0.24).sub(0.68).add(pitch.mul(0.82));
+    const open = uUpperLidClearance.clamp(0, 1.25).mul(uBlinkAmount.clamp().oneMinus());
+    const margin = mix(lower, upper.min(lower), open);
+    const lidMask = smoothstep(-0.22, 0.24, point.y.sub(margin)).oneMinus().mul(uUpperLidShadow.clamp()).oneMinus();
+    // Soften extreme grazing-angle Fresnel rim on the sclera periphery behind the lids
+    // while preserving 100% full catchlight strength across the front corneal dome.
+    const frontDome = smoothstep(0.18, 0.58, dot(normalView, positionViewDirection).abs().clamp());
+    // Apply lidMask once in linear space on specularIntensityNode so Standard and Desktop Ultra
+    // attenuate upper-lid reflections identically without squaring lidMask.
+    material.opacityNode = materialOpacity.clamp();
+    material.specularIntensityNode = float(specularIntensity).mul(lidMask).mul(frontDome);
+    return Object.assign(material, {
+        uIrisUvCenter, uIrisUvRadius, uUpperLidShadow, uUpperLidClearance, uGazePitch, uGazeYaw, uBlinkAmount,
+        setLidState({ blink = 0, wide = 0, squint = 0, gazePitch: gp = 0, gazeYaw: gy = 0 }) {
+            uBlinkAmount.value = clamp01(blink);
+            uUpperLidClearance.value = lidClearances(wide, squint).upper;
+            uGazePitch.value = Number.isFinite(gp) ? gp : 0;
+            uGazeYaw.value = Number.isFinite(gy) ? gy : 0;
+        },
+    });
 }
-/** Lower-lid meniscus and warm inner caruncle. V runs across the wet strip. */
+/**
+ * Premultiplied-alpha single-lobe lower-lid capillary meniscus.
+ * Concave perturbation `-(2v - 1)` tilts lower-lid side (`v < 0.5`) up `+Y` and
+ * globe side (`v > 0.5`) down `-Y` to reinforce the baked meniscus cleanly.
+ */
 export function createRealisticTearLineMaterial(options = {}) {
-    const { meniscusStrength = 0.65, ...wet } = options;
-    const material = wetSurface('RealisticTearLine', {
-        color: 0xcb8179, opacity: 0.16, roughness: 0.03, clearcoat: 1, clearcoatRoughness: 0.02,
-        ior: 1.336, specularIntensity: 1, ...wet,
-    }, 1.65);
+    const { meniscusStrength = 0.65, color = 0x000000, opacity = 0.88, roughness = 0.025, ior = 1.336, specularIntensity = 1.15, } = options;
+    const material = new MeshPhysicalNodeMaterial({
+        color, opacity, roughness, ior, specularIntensity, clearcoat: 0, metalness: 0,
+        transparent: true, blending: AdditiveBlending, premultipliedAlpha: false, depthWrite: false, depthTest: true,
+    });
+    material.name = 'RealisticTearLine';
     const uMeniscusStrength = uniform(clamp01(meniscusStrength)).setName('uMeniscusStrength');
-    const slope = uv().y.mul(2).sub(1).mul(uMeniscusStrength.clamp()).mul(0.95);
+    const slope = float(1).sub(uv().y.mul(2)).mul(uMeniscusStrength.clamp()).mul(0.95);
     const arc = slope.pow2().oneMinus().max(0.001).sqrt();
     // r187 exposes the UV-derived view bitangent as an untyped MathNode.
     const across = bitangentView;
     const curved = normalViewGeometry.mul(arc).add(across.mul(slope)).normalize();
     material.normalNode = curved;
-    material.clearcoatNormalNode = curved;
-    // Three filters geometric normals only. Spread the GGX lobe over roughly
-    // one pixel of the meniscus arc so a subpixel glint survives camera motion.
-    // GGX alpha is perceptual roughness squared.
+    // Spread the GGX lobe over roughly one pixel of the meniscus arc so subpixel glints remain stable.
     const filtered = slope.fwidth().mul(0.6).min(0.2).sqrt();
     material.roughnessNode = materialRoughness.max(filtered);
-    material.clearcoatRoughnessNode = materialClearcoatRoughness.max(filtered);
+    material.opacityNode = materialOpacity.clamp();
     return Object.assign(material, { uMeniscusStrength });
+}
+/** Moist pinkish fleshy medial canthus caruncle with subtle wet specular and blink darkening. */
+export function createRealisticCaruncleMaterial(options = {}) {
+    const { color = '#ba746f', roughness = 0.24, clearcoat = 0.28, clearcoatRoughness = 0.14, ior = 1.37, blinkAmount = 0, } = options;
+    const material = new MeshPhysicalNodeMaterial({
+        color, roughness, clearcoat, clearcoatRoughness, ior, metalness: 0,
+        transparent: false, depthWrite: true,
+    });
+    material.name = 'RealisticCaruncle';
+    const uBlinkAmount = uniform(clamp01(blinkAmount)).setName('uBlinkAmount');
+    const uBlinkAmountRight = uniform(clamp01(blinkAmount)).setName('uBlinkAmountRight');
+    const isLeft = positionGeometry.x.greaterThanEqual(0);
+    const blink = isLeft.select(uBlinkAmount, uBlinkAmountRight).clamp();
+    // Caruncle UV.y runs from medial duct (0) toward the recessed conjunctival fold (1).
+    const recess = smoothstep(0.05, 0.35, uv().y).mul(smoothstep(0.95, 0.60, uv().y));
+    const lidShade = mix(float(0.84), float(0.32), blink);
+    const base = uniform(material.color).rgb;
+    material.colorNode = base.mul(mix(float(0.76), float(1), recess)).mul(lidShade);
+    material.aoNode = mix(float(0.54), float(0.86), recess).mul(lidShade);
+    return Object.assign(material, {
+        uBlinkAmount, uBlinkAmountRight,
+        setLidState(left, right = left) {
+            uBlinkAmount.value = clamp01(left.blink ?? 0);
+            uBlinkAmountRight.value = clamp01(right.blink ?? 0);
+        },
+    });
+}
+class RealisticConjunctivaLightingModel extends PhysicalLightingModel {
+    ctx;
+    constructor(ctx) {
+        super();
+        this.ctx = ctx;
+    }
+    direct(input, builder) {
+        const { lidVis, cornerShade } = this.ctx;
+        const directDiffuse = input.reflectedLight.directDiffuse;
+        const directSpecular = input.reflectedLight.directSpecular;
+        const beforeDiff = directDiffuse.toVar();
+        const beforeSpec = directSpecular.toVar();
+        super.direct(input, builder);
+        const addedDiff = directDiffuse.sub(beforeDiff);
+        const addedSpec = directSpecular.sub(beforeSpec);
+        // Match Cycles' ScleralDiffusion wrap so grazing shadow-side eye corners stay
+        // softly illuminated instead of dropping into dark crevices under off-axis keys.
+        const l = input.lightDirection;
+        const light = input.lightColor;
+        const wrapNL = dot(normalViewGeometry, l).add(0.45).div(1.45).clamp();
+        const wrapDiff = diffuseContribution.mul(wrapNL).mul(light).mul(1 / Math.PI);
+        const blendedDiff = mix(addedDiff, wrapDiff, float(0.28)).mul(lidVis).mul(cornerShade);
+        directDiffuse.assign(beforeDiff.add(blendedDiff));
+        directSpecular.assign(beforeSpec.add(addedSpec.mul(float(0.45)).mul(lidVis).mul(cornerShade)));
+    }
+    indirect(builder) {
+        const { lidVis, cornerShade } = this.ctx;
+        const { reflectedLight } = builder.context;
+        const beforeSpec = reflectedLight.indirectSpecular.toVar();
+        super.indirect(builder);
+        const addedSpec = reflectedLight.indirectSpecular.sub(beforeSpec);
+        reflectedLight.indirectSpecular.assign(beforeSpec.add(addedSpec.mul(float(0.45)).mul(lidVis).mul(cornerShade)));
+    }
+}
+/**
+ * Warm-ivory-to-soft-pink orbital socket lining (`Eye_Conjunctiva`) with continuous
+ * peripheral sclera brightness at the eyeball edge, subtle warm-pink canthal depth,
+ * and single-applied live orbital lid occlusion (no double-darkening or cast-shadow cliff).
+ */
+export function createRealisticConjunctivaMaterial(options = {}) {
+    const { ivoryColor = '#c3a89c', recessColor = '#b8857d', roughness = 0.34, upperLidShadow = 0.78, lowerLidShadow = 0.28, upperLidClearance = 1, lowerLidClearance = 1, blinkAmount = 0, } = options;
+    const material = new MeshStandardNodeMaterial({
+        color: ivoryColor, roughness, metalness: 0, transparent: false, depthWrite: true,
+    });
+    material.name = 'RealisticConjunctiva';
+    const uBlinkAmount = uniform(clamp01(blinkAmount)).setName('uBlinkAmount');
+    const uUpperLidClearance = uniform(upperLidClearance).setName('uUpperLidClearance');
+    const uLowerLidClearance = uniform(lowerLidClearance).setName('uLowerLidClearance');
+    const uBlinkAmountRight = uniform(clamp01(blinkAmount)).setName('uBlinkAmountRight');
+    const uUpperLidClearanceRight = uniform(upperLidClearance).setName('uUpperLidClearanceRight');
+    const uLowerLidClearanceRight = uniform(lowerLidClearance).setName('uLowerLidClearanceRight');
+    const uUpperLidShadow = uniform(clamp01(upperLidShadow)).setName('uUpperLidShadow');
+    const uLowerLidShadow = uniform(clamp01(lowerLidShadow)).setName('uLowerLidShadow');
+    const isLeft = positionGeometry.x.greaterThanEqual(0);
+    const blink = isLeft.select(uBlinkAmount, uBlinkAmountRight);
+    const upperC = isLeft.select(uUpperLidClearance, uUpperLidClearanceRight);
+    const lowerC = isLeft.select(uLowerLidClearance, uLowerLidClearanceRight);
+    // Eye_Conjunctiva UVs map orbital XY linearly at 20 UV/m (1 mm = 0.02 UV, +v = down).
+    // Match Eye_Interior's compressed peripheral scale (~0.118 per mm -> 1.35 at 11.45 mm)
+    // so lid occlusion and color transition seamlessly across the globe silhouette.
+    const relMm = uv().sub(vec2(0.5, 0.5)).mul(vec2(50, 50));
+    const rMm = relMm.length();
+    const canthusDepth = smoothstep(11.3, 15.2, rMm);
+    const lidPoint = vec2(relMm.x.mul(0.118).clamp(-1.55, 1.55), relMm.y.mul(0.118));
+    const rawLidVis = orbitalLidVisibility(lidPoint, blink, upperC, lowerC, uUpperLidShadow, uLowerLidShadow, float(0), float(0));
+    // Keep open-eye canthal penumbra soft like Cycles (>= 0.56) while still darkening cleanly on blink.
+    const minOpenVis = mix(float(0.56), float(0.08), blink.clamp());
+    const lidVis = rawLidVis.max(minOpenVis);
+    const cornerShade = mix(float(0.93), float(0.76), canthusDepth);
+    const socketAO = mix(float(0.90), float(0.74), canthusDepth).mul(lidVis);
+    const ivory = uniform(new Color(ivoryColor)).rgb;
+    const pink = uniform(new Color(recessColor)).rgb;
+    // Pure surface reflectance: seamless peripheral sclera match at the globe edge
+    // warming gently into moist pinkish-ivory toward the lateral canthus and medial plica.
+    material.colorNode = mix(ivory, pink, canthusDepth.mul(0.58));
+    material.aoNode = socketAO;
+    material.roughnessNode = float(roughness);
+    const lightingCtx = { lidVis, cornerShade };
+    material.setupLightingModel = () => new RealisticConjunctivaLightingModel(lightingCtx);
+    return Object.assign(material, {
+        uBlinkAmount, uUpperLidClearance, uLowerLidClearance,
+        uBlinkAmountRight, uUpperLidClearanceRight, uLowerLidClearanceRight,
+        uUpperLidShadow, uLowerLidShadow,
+        setLidState(left, right = left) {
+            const l = lidClearances(left.wide, left.squint);
+            const rState = lidClearances(right.wide, right.squint);
+            uBlinkAmount.value = clamp01(left.blink ?? 0);
+            uUpperLidClearance.value = l.upper;
+            uLowerLidClearance.value = l.lower;
+            uBlinkAmountRight.value = clamp01(right.blink ?? 0);
+            uUpperLidClearanceRight.value = rState.upper;
+            uLowerLidClearanceRight.value = rState.lower;
+        },
+    });
 }

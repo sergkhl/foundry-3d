@@ -187,6 +187,71 @@ describe('validateCatalogShape', () => {
     }
   });
 
+  it('rejects private tutor reference media paths (tutors/<id>/reference/...)', () => {
+    const forbiddenPaths = [
+      'tutors/realistic-female-v1/reference/foo.jpg',
+      'tutors/realistic-female-v1/reference/nested/front.png',
+      'tutors/realistic-female-v1/reference',
+      'Tutors/realistic-female-v1/Reference/foo.jpg',
+    ];
+
+    for (const badPath of forbiddenPaths) {
+      expect(() =>
+        validateCatalogShape({
+          schemaVersion: '1.0.0',
+          updatedAt: '2026-12-26T09:00:00Z',
+          assets: {
+            'realistic-female-v1': {
+              id: 'realistic-female-v1',
+              category: 'tutor',
+              version: '1.0.0',
+              license: 'Proprietary',
+              description: 'Tutor bust',
+              files: [
+                {
+                  role: 'reference_image',
+                  path: badPath,
+                  sha256: 'a'.repeat(64),
+                  sizeBytes: 128,
+                },
+              ],
+            },
+          },
+        }),
+      ).toThrow(/reference/i);
+    }
+
+    // Non-reference tutor assets remain valid.
+    const valid = validateCatalogShape({
+      schemaVersion: '1.0.0',
+      updatedAt: '2026-12-26T09:00:00Z',
+      assets: {
+        'realistic-female-v1': {
+          id: 'realistic-female-v1',
+          category: 'tutor',
+          version: '1.0.0',
+          license: 'MIT',
+          description: 'Tutor bust',
+          files: [
+            {
+              role: 'bust_glb',
+              path: 'tutors/realistic-female-v1/bust.v1.0.glb',
+              sha256: 'b'.repeat(64),
+              sizeBytes: 512,
+            },
+            {
+              role: 'notes',
+              path: 'tutors/realistic-female-v1/reference-notes.json',
+              sha256: 'c'.repeat(64),
+              sizeBytes: 64,
+            },
+          ],
+        },
+      },
+    });
+    expect(valid.assets['realistic-female-v1']?.files).toHaveLength(2);
+  });
+
   it('rejects invalid sha256, mismatched asset id, unknown fields, and empty files', () => {
     const baseAsset = {
       id: 'test-asset',

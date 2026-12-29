@@ -1,5 +1,7 @@
 import { DataTexture, LinearFilter, NoColorSpace, RGBAFormat, UnsignedByteType, Vector3, } from 'three/webgpu';
 import { clamp01 } from '../arkitNames.js';
+const SEAM_WELD_EPS = 1e-5;
+const SEAM_CELL_SCALE = 1 / SEAM_WELD_EPS;
 function finiteWeight(weights, i) {
     const value = weights[i] ?? 0;
     return Number.isFinite(value) ? value : 0;
@@ -45,36 +47,132 @@ function sparseMorph(target, rest, relative, frames) {
         deltas.push(x, y, z);
         membership[i >>> 5] |= 1 << (i & 31);
         membership[words + (i >>> 5)] |= 1 << (i & 31);
-        for (let k = frames.offsets[i]; k < frames.offsets[i + 1]; k++) {
+        const g = frames.weldGroup[i];
+        for (let k = frames.offsets[g]; k < frames.offsets[g + 1]; k++) {
             const other = frames.ends[k];
             membership[words + (other >>> 5)] |= 1 << (other & 31);
+        }
+    }
+    // Ensure every welded UV-seam twin of an affected vertex is also marked dirty.
+    const { weldGroup, weldMembers } = frames;
+    for (let i = 0; i < target.count; i++) {
+        if (!(membership[words + (i >>> 5)] & (1 << (i & 31))))
+            continue;
+        const members = weldMembers[weldGroup[i]];
+        if (!members)
+            continue;
+        for (let m = 0; m < members.length; m++) {
+            const twin = members[m];
+            membership[words + (twin >>> 5)] |= 1 << (twin & 31);
         }
     }
     const Index = target.count <= 65536 ? Uint16Array : Uint32Array;
     return { membership, vertices: new Index(vertices), deltas: new Float32Array(deltas) };
 }
 /**
- * The two other vertices of each incident triangle, in winding order. Each
- * vertex owns a contiguous range of pairs in [offsets[i], offsets[i + 1]).
+ * Weld coincident UV-seam vertices (within 1e-5 m) that move together across all
+ * morph targets so split boundaries (such as exterior lip / wet mucosa seams) share
+ * one continuous smooth normal frame, while sealed opposing surfaces (upper vs lower
+ * lip that separate under jawOpen) stay strictly independent.
  */
-function incidentEdges(geometry, count) {
+function buildSeamWelds(rest, targets, relative) {
+    const count = rest.length / 3;
+    const weldGroup = new Uint32Array(count);
+    const weldMembers = new Array(count);
+    const buckets = new Map();
+    const morphsMatch = (a, b) => {
+        if (!targets?.length)
+            return true;
+        const pa = 3 * a, pb = 3 * b;
+        for (let m = 0; m < targets.length; m++) {
+            const target = targets[m];
+            const dax = target.getX(a) - (relative ? 0 : rest[pa]);
+            const dbx = target.getX(b) - (relative ? 0 : rest[pb]);
+            if (Math.abs(dax - dbx) > SEAM_WELD_EPS)
+                return false;
+            const day = target.getY(a) - (relative ? 0 : rest[pa + 1]);
+            const dby = target.getY(b) - (relative ? 0 : rest[pb + 1]);
+            if (Math.abs(day - dby) > SEAM_WELD_EPS)
+                return false;
+            const daz = target.getZ(a) - (relative ? 0 : rest[pa + 2]);
+            const dbz = target.getZ(b) - (relative ? 0 : rest[pb + 2]);
+            if (Math.abs(daz - dbz) > SEAM_WELD_EPS)
+                return false;
+        }
+        return true;
+    };
+    const epsSq = SEAM_WELD_EPS * SEAM_WELD_EPS;
+    for (let i = 0; i < count; i++) {
+        weldGroup[i] = i;
+        const x = rest[3 * i], y = rest[3 * i + 1], z = rest[3 * i + 2];
+        const cx = Math.floor(x * SEAM_CELL_SCALE);
+        const cy = Math.floor(y * SEAM_CELL_SCALE);
+        const cz = Math.floor(z * SEAM_CELL_SCALE);
+        let matched = -1;
+        // Check 3x3x3 neighbor cells so points straddling a grid boundary still weld cleanly.
+        search: for (let dx = -1; dx <= 1; dx++) {
+            for (let dy = -1; dy <= 1; dy++) {
+                for (let dz = -1; dz <= 1; dz++) {
+                    const list = buckets.get(`${cx + dx},${cy + dy},${cz + dz}`);
+                    if (!list)
+                        continue;
+                    for (let k = 0; k < list.length; k++) {
+                        const rep = list[k];
+                        const rx = rest[3 * rep] - x, ry = rest[3 * rep + 1] - y, rz = rest[3 * rep + 2] - z;
+                        if (rx * rx + ry * ry + rz * rz <= epsSq && morphsMatch(rep, i)) {
+                            matched = rep;
+                            break search;
+                        }
+                    }
+                }
+            }
+        }
+        if (matched >= 0) {
+            weldGroup[i] = matched;
+            let group = weldMembers[matched];
+            if (!group) {
+                group = [matched];
+                weldMembers[matched] = group;
+            }
+            group.push(i);
+        }
+        else {
+            const key = `${cx},${cy},${cz}`;
+            let list = buckets.get(key);
+            if (!list) {
+                list = [];
+                buckets.set(key, list);
+            }
+            list.push(i);
+        }
+    }
+    return { weldGroup, weldMembers };
+}
+/**
+ * The two other vertices of each incident triangle, in winding order, keyed by
+ * welded representative `g = weldGroup[v]`. Every seam twin shares the exact same
+ * one-ring and surface rotation frame so split UV boundaries never diverge.
+ */
+function incidentEdges(geometry, count, weldGroup) {
     const index = geometry.index;
     const length = index?.count ?? count;
     const offsets = new Uint32Array(count + 1);
-    const Index = count <= 65536 ? Uint16Array : Uint32Array;
-    const ends = new Index(length * 2);
     for (let i = 0; i + 2 < length; i += 3) {
-        for (let k = i; k < i + 3; k++)
-            offsets[(index?.getX(k) ?? k) + 1] += 2;
+        offsets[weldGroup[index?.getX(i) ?? i] + 1] += 2;
+        offsets[weldGroup[index?.getX(i + 1) ?? i + 1] + 1] += 2;
+        offsets[weldGroup[index?.getX(i + 2) ?? i + 2] + 1] += 2;
     }
     for (let i = 0; i < count; i++)
         offsets[i + 1] += offsets[i];
+    const Index = count <= 65536 ? Uint16Array : Uint32Array;
+    const ends = new Index(offsets[count]);
     const cursor = offsets.slice();
-    function add(i, a, b) {
-        const j = cursor[i];
+    function add(v, a, b) {
+        const g = weldGroup[v];
+        const j = cursor[g];
         ends[j] = a;
         ends[j + 1] = b;
-        cursor[i] = j + 2;
+        cursor[g] = j + 2;
     }
     for (let i = 0; i + 2 < length; i += 3) {
         const a = index?.getX(i) ?? i, b = index?.getX(i + 1) ?? i + 1, c = index?.getX(i + 2) ?? i + 2;
@@ -85,20 +183,25 @@ function incidentEdges(geometry, count) {
     return { offsets, ends };
 }
 /**
- * Store F_rest^T times each authored vector. At runtime we only have to
- * multiply by F_pose to get the rotation F_pose * F_rest^T. A vertex split
- * at a UV seam keeps its own normal and tangent, including any artist edits.
+ * Store F_rest(g)^T times each authored vector using angle-weighted vertex normals
+ * (matching Cycles `_portrait.py:27-36`) over welded UV-seam one-rings. Welded twins
+ * share the exact same orthonormal frame F(g) while keeping their own authored UV tangents.
  */
 function restFrames(geometry, rest, normals, tangents) {
     const count = rest.length / 3;
-    const { offsets, ends } = incidentEdges(geometry, count);
+    const { weldGroup, weldMembers } = buildSeamWelds(rest, geometry.morphAttributes.position, geometry.morphTargetsRelative);
+    const { offsets, ends } = incidentEdges(geometry, count, weldGroup);
     const coefficients = new Float32Array(ends.length);
     const localNormal = new Float32Array(normals.length);
     const localTangent = tangents && new Float32Array(normals.length);
+    const basis = new Float32Array(count * 9);
+    const valid = new Uint8Array(count);
     const center = new Vector3(), a = new Vector3(), b = new Vector3(), cross = new Vector3();
     const authored = new Vector3(), direction = new Vector3();
     const n = new Vector3(), t = new Vector3(), bitangent = new Vector3();
     for (let i = 0; i < count; i++) {
+        if (weldGroup[i] !== i)
+            continue;
         center.fromArray(rest, 3 * i);
         n.setScalar(0);
         t.setScalar(0);
@@ -110,9 +213,12 @@ function restFrames(geometry, rest, normals, tangents) {
             b.fromArray(rest, 3 * ends[j + 1]).sub(center);
             cross.crossVectors(a, b);
             const area = cross.length();
-            if (area === 0)
+            const denom = a.lengthSq() * b.lengthSq();
+            if (area === 0 || denom === 0)
                 continue;
-            n.add(cross);
+            const cos = a.dot(b) / Math.sqrt(denom);
+            const angle = cos <= -1 ? Math.PI : cos >= 1 ? 0 : Math.acos(cos);
+            n.addScaledVector(cross, angle / area);
             if (direction.lengthSq() === 0)
                 direction.copy(a).normalize();
             // Project the rest tangent onto each triangle using the inverse edge
@@ -127,18 +233,38 @@ function restFrames(geometry, rest, normals, tangents) {
         if (bitangent.lengthSq() === 0)
             continue;
         t.crossVectors(bitangent, n);
+        const o = 9 * i;
+        basis[o] = t.x;
+        basis[o + 1] = t.y;
+        basis[o + 2] = t.z;
+        basis[o + 3] = bitangent.x;
+        basis[o + 4] = bitangent.y;
+        basis[o + 5] = bitangent.z;
+        basis[o + 6] = n.x;
+        basis[o + 7] = n.y;
+        basis[o + 8] = n.z;
+        valid[i] = 1;
+    }
+    for (let i = 0; i < count; i++) {
+        const g = weldGroup[i];
+        if (!valid[g])
+            continue;
+        const o = 9 * g;
+        t.set(basis[o], basis[o + 1], basis[o + 2]);
+        bitangent.set(basis[o + 3], basis[o + 4], basis[o + 5]);
+        n.set(basis[o + 6], basis[o + 7], basis[o + 8]);
         authored.fromArray(normals, 3 * i).normalize();
         localNormal[3 * i] = authored.dot(t);
         localNormal[3 * i + 1] = authored.dot(bitangent);
         localNormal[3 * i + 2] = authored.dot(n);
         if (localTangent) {
-            direction.normalize();
+            direction.fromArray(tangents, 4 * i).normalize();
             localTangent[3 * i] = direction.dot(t);
             localTangent[3 * i + 1] = direction.dot(bitangent);
             localTangent[3 * i + 2] = direction.dot(n);
         }
     }
-    return { offsets, ends, coefficients, localNormal, localTangent };
+    return { offsets, ends, coefficients, localNormal, localTangent, weldGroup, weldMembers };
 }
 /**
  * CPU-only bind-space surface frames for POSITION-only morphs. The position
@@ -205,10 +331,12 @@ export class PoseCorrectNormalsUpdater {
             // A primitive can expose all 52 channels with only a few live shapes.
             if (next === prior || !this.morphs[i].vertices.length)
                 continue;
-            if (Math.abs(next - prior) > epsilon)
-                changed = true;
             if ((next === 0) !== (prior === 0))
                 rebuild = true;
+            // Always honor a previously active channel returning to exact zero so small
+            // weights (<= epsilon) never stay latched after the morph turns off.
+            if (Math.abs(next - prior) > epsilon || (prior !== 0 && next === 0))
+                changed = true;
         }
         if (!changed)
             return false;
@@ -278,17 +406,41 @@ export class PoseCorrectNormalsUpdater {
             this.tangent.setXYZW(v, t[q], t[q + 1], t[q + 2], t[q + 3]);
     }
     rotate(v) {
-        const { offsets, ends, coefficients, localNormal, localTangent } = this.frames;
-        const posed = this.posed, p = 3 * v;
-        const x = posed[p], y = posed[p + 1], z = posed[p + 2];
+        const { offsets, ends, coefficients, localNormal, localTangent, weldGroup } = this.frames;
+        const g = weldGroup[v];
+        const posed = this.posed, p = 3 * v, gp = 3 * g;
+        const x = posed[gp], y = posed[gp + 1], z = posed[gp + 2];
         let nx = 0, ny = 0, nz = 0, tx = 0, ty = 0, tz = 0;
-        for (let j = offsets[v]; j < offsets[v + 1]; j += 2) {
+        for (let j = offsets[g]; j < offsets[g + 1]; j += 2) {
             const a = 3 * ends[j], b = 3 * ends[j + 1];
             const ax = posed[a] - x, ay = posed[a + 1] - y, az = posed[a + 2] - z;
             const bx = posed[b] - x, by = posed[b + 1] - y, bz = posed[b + 2] - z;
-            nx += ay * bz - az * by;
-            ny += az * bx - ax * bz;
-            nz += ax * by - ay * bx;
+            const cx = ay * bz - az * by;
+            const cy = az * bx - ax * bz;
+            const cz = ax * by - ay * bx;
+            const c2 = cx * cx + cy * cy + cz * cz;
+            const denom = (ax * ax + ay * ay + az * az) * (bx * bx + by * by + bz * bz);
+            if (c2 > 0 && denom > 0) {
+                const dotAB = ax * bx + ay * by + az * bz;
+                const invLen = 1 / Math.sqrt(denom);
+                const cos = dotAB * invLen;
+                let scale;
+                if (cos >= 0) {
+                    // For acute/right corners, sqrt(1 - cos) cancels between acos(cos) and sin(acos(cos))
+                    // (Abramowitz & Stegun 4.4.45, < 6.7e-5 rad error), avoiding Math.acos and a second sqrt(c2).
+                    const a = cos > 1 ? 1 : cos;
+                    const poly = ((-0.0187293 * a + 0.0742610) * a - 0.2121144) * a + 1.5707288;
+                    scale = (poly * invLen) / Math.sqrt(1 + a);
+                }
+                else {
+                    const a = cos < -1 ? 1 : -cos;
+                    const poly = ((-0.0187293 * a + 0.0742610) * a - 0.2121144) * a + 1.5707288;
+                    scale = (Math.PI - poly * Math.sqrt(1 - a)) / Math.sqrt(c2);
+                }
+                nx += cx * scale;
+                ny += cy * scale;
+                nz += cz * scale;
+            }
             const u = coefficients[j], w = coefficients[j + 1];
             tx += u * ax + w * bx;
             ty += u * ay + w * by;
@@ -336,15 +488,31 @@ export function createPoseCorrectNormalsUpdater(mesh) {
 function channel(values, index) {
     return clamp01(index === undefined ? 0 : values?.[index] ?? 0);
 }
-/** Use a caller-owned result for allocation-free sampling in the frame loop. */
-export function computeArkitWrinkleWeights(influences, dictionary, out = { nasolabial: 0, glabella: 0, forehead: 0, crowsFeet: 0, jawOpen: 0 }) {
+/** Use caller-owned buffers for allocation-free sampling. The optional
+ * asymmetry is the signed half-difference in RGBA mask order. */
+export function computeArkitWrinkleWeights(influences, dictionary, out = { nasolabial: 0, glabella: 0, forehead: 0, crowsFeet: 0, jawOpen: 0 }, asymmetry) {
     const d = dictionary, w = influences;
-    const smile = Math.max(channel(w, d?.mouthSmileLeft), channel(w, d?.mouthSmileRight));
-    const cheek = Math.max(channel(w, d?.cheekSquintLeft), channel(w, d?.cheekSquintRight));
-    out.nasolabial = Math.max(smile, cheek, channel(w, d?.noseSneerLeft), channel(w, d?.noseSneerRight));
-    out.glabella = Math.max(channel(w, d?.browDownLeft), channel(w, d?.browDownRight));
-    out.forehead = Math.max(channel(w, d?.browInnerUp), channel(w, d?.browOuterUpLeft), channel(w, d?.browOuterUpRight));
-    out.crowsFeet = Math.max(cheek, channel(w, d?.eyeSquintLeft), channel(w, d?.eyeSquintRight), smile * 0.5);
+    const smileL = channel(w, d?.mouthSmileLeft), smileR = channel(w, d?.mouthSmileRight);
+    const cheekL = channel(w, d?.cheekSquintLeft), cheekR = channel(w, d?.cheekSquintRight);
+    const nasoL = Math.max(smileL, cheekL, channel(w, d?.noseSneerLeft));
+    const nasoR = Math.max(smileR, cheekR, channel(w, d?.noseSneerRight));
+    const downL = channel(w, d?.browDownLeft), downR = channel(w, d?.browDownRight);
+    const inner = channel(w, d?.browInnerUp);
+    const upL = Math.max(inner, channel(w, d?.browOuterUpLeft)), upR = Math.max(inner, channel(w, d?.browOuterUpRight));
+    const eyeL = Math.max(cheekL, channel(w, d?.eyeSquintLeft), smileL * 0.5, 0.08 * channel(w, d?.eyeBlinkLeft));
+    const eyeR = Math.max(cheekR, channel(w, d?.eyeSquintRight), smileR * 0.5, 0.08 * channel(w, d?.eyeBlinkRight));
+    // Keep the public peak values. The shader reconstructs each side from
+    // peak and signed difference so a wink doesn't crease the opposite eye.
+    out.nasolabial = Math.max(nasoL, nasoR);
+    out.glabella = Math.max(downL, downR);
+    out.forehead = Math.max(upL, upR);
+    out.crowsFeet = Math.max(eyeL, eyeR);
+    if (asymmetry) {
+        asymmetry[0] = (nasoL - nasoR) / 2;
+        asymmetry[1] = (downL - downR) / 2;
+        asymmetry[2] = (upL - upR) / 2;
+        asymmetry[3] = (eyeL - eyeR) / 2;
+    }
     out.jawOpen = channel(w, d?.jawOpen);
     return out;
 }

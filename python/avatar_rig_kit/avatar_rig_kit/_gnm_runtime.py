@@ -231,7 +231,7 @@ def three_playback(memory):
             str(engine),
             "--bundle",
             "--format=esm",
-            "--packages=external",
+            "--external:three",
             "--platform=node",
             "--target=node26",
             "--loader=ts",

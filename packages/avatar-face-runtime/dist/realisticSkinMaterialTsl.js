@@ -1,5 +1,5 @@
 import { ClampToEdgeWrapping, Color, DataTexture, LinearFilter, LinearSRGBColorSpace, Matrix4, MeshStandardMaterial, MeshStandardNodeMaterial, PhysicalLightingModel, RGBAFormat, UnsignedByteType, Vector2, Vector3, Vector4, } from 'three/webgpu';
-import { D_GGX, F_Schlick, Fn, V_GGX_SmithCorrelated, ambientOcclusion, cameraViewMatrix, diffuseContribution, dot, float, ivec2, materialNormal, mix, normalMap, normalView, normalViewGeometry, normalWorld, overrideNode, positionView, positionViewDirection, positionWorld, roughness, smoothstep, specularColorBlended, specularF90, texture, textureLoad, textureSize, uniform, uv, vec2, vec3, vec4, } from 'three/tsl';
+import { D_GGX, F_Schlick, Fn, V_GGX_SmithCorrelated, ambientOcclusion, cameraViewMatrix, diffuseContribution, dot, float, ivec2, materialNormal, mix, normalMap, normalView, normalViewGeometry, normalWorld, overrideNode, positionGeometry, positionView, positionViewDirection, positionWorld, roughness, smoothstep, specularColorBlended, specularF90, texture, textureLoad, textureSize, uniform, uv, vec2, vec3, vec4, } from 'three/tsl';
 import { assertTextureFormat } from './avatarMaterialNodes.js';
 function validateMaps(options) {
     // KTX2Loader exposes the transcoded GPU format. Reject HDR transcodes as
@@ -125,7 +125,11 @@ function detailNodes(skin, packed, lips) {
     let tangent = vec3(base.xy.mul(scale), base.z.max(1e-4)).normalize();
     let creaseShade;
     if (skin.wrinkleMap) {
-        const weights = skin.uWrinkleWeights.clamp();
+        // Character-left is +X in bind space. Blend through the nose bridge
+        // to keep the central brow and forehead continuous on asymmetric poses.
+        const side = smoothstep(-0.018, 0.018, positionGeometry.x).mul(2).sub(1);
+        const bias = skin.uWrinkleAsymmetry;
+        const weights = skin.uWrinkleWeights.sub(bias.abs()).add(bias.mul(side)).clamp();
         const mask = texture(skin.wrinkleMap, uv());
         const center = dot(mask, weights);
         const dx = dot(texture(skin.wrinkleMap, uv().add(vec2(1 / 128, 0))), weights).sub(center);
@@ -201,9 +205,9 @@ function rimTransmission(skin, map, thickness) {
     // Peak at 5-8 mm. Fade near the entry surface to avoid amplifying
     // quantization, then roll off to zero before a ray can cross the skull.
     const thin = smoothstep(0.0014, 0.004, distance).mul(smoothstep(0.008, 0.026, distance).oneMinus());
-    // Vermilion already contributes strong red pigment. Limit the added
-    // warmth there so the outer lip does not develop a saturated seam.
-    const warmth = vec3(4.45, 0.79, 0.16).mul(thin).mul(skin.lipZone.mul(0.65).oneMinus());
+    // Vermilion already contributes strong red pigment. Limit the added warmth
+    // there and keep thin ear/lid glow natural under warm studio rim lighting + AgX Medium-High.
+    const warmth = vec3(2.35, 0.64, 0.16).mul(thin).mul(skin.lipZone.mul(0.65).oneMinus());
     const tint = vec3(1).add(warmth).mul(smoothstep(0.026, 0.042, distance).oneMinus());
     const scattered = transmission.mul(tint).mul(skin.uRimLightColor).mul(diffuseContribution)
         .mul(thickness).mul(alignment).mul(skin.uRimTransmissionStrength.clamp()).mul(1 / Math.PI);
@@ -234,7 +238,7 @@ function skinSurface(skin, packed) {
     const velvet = skin.uPeachFuzzColor.rgb.mul(nv.oneMinus().pow(4))
         .mul(skin.uPeachFuzzStrength.clamp()).mul(ambientOcclusion).mul(skin.lipZone.oneMinus());
     const rim = skin.rimDepthNode && rimTransmission(skin, skin.rimDepthNode, packed.b);
-    return { tint, wrap, curvature, weight, oil: mix(oil, float(1), wet), secondary, innerLip, nv, specVisibility, velvet, rim };
+    return { tint, wrap, curvature, weight, oil: mix(oil, float(1), wet), secondary, wet, innerLip, nv, specVisibility, velvet, rim };
 }
 export class RealisticSkinLightingModel extends PhysicalLightingModel {
     skin;
@@ -263,9 +267,12 @@ export class RealisticSkinLightingModel extends PhysicalLightingModel {
         const cosine = mix(vec3(nl.clamp()), lut.rgb, s.weight);
         let rim = nl.negate().clamp().mul(dot(l.negate(), v).clamp().pow(3));
         if (s.rim) {
-            // The measured rim replaces the matching light's approximate backscatter.
+            // The measured rim replaces the matching light's approximate backscatter, and
+            // suppresses unoccluded analytic backscatter from high hair-rim kickers behind the groom.
             const aligned = smoothstep(0.96, 0.999, dot(l, s.rim.lightView));
-            rim = rim.mul(aligned.mul(skin.uRimTransmissionStrength.greaterThan(0).select(1, 0)).oneMinus());
+            const highHairRim = smoothstep(0.20, 0.50, l.y).mul(smoothstep(-0.20, -0.50, l.z));
+            const suppress = aligned.max(highHairRim);
+            rim = rim.mul(suppress.mul(skin.uRimTransmissionStrength.greaterThan(0).select(1, 0)).oneMinus());
         }
         // Light through thin tissue crosses two dielectric boundaries. Using the
         // reflection half-vector here would extinguish an exactly opposing light.
@@ -274,10 +281,15 @@ export class RealisticSkinLightingModel extends PhysicalLightingModel {
         const fuzz = s.velvet.mul(nl.add(s.wrap).div(s.wrap.add(1)).clamp());
         const directDiffuse = input.reflectedLight.directDiffuse;
         directDiffuse.addAssign(diffuse.add(fuzz).mul(light).mul(1 / Math.PI));
-        // Partition the reflected energy between the two microfacet populations.
+        // Partition the reflected energy between the two microfacet populations, applying
+        // subtle sphere-area roughness broadening on dry/satin skin so directional studio
+        // lights read like a soft ~30 deg octabox while wet lip meniscus stays crisp.
         // PhysicalLightingModel.start supplies r187's multi-scattering compensation.
-        const broad = ggx(roughness, dotNH, dotNL, s.nv);
-        const oil = ggx(s.secondary, dotNH, dotNL, s.nv);
+        const dryMask = s.wet.oneMinus();
+        const areaBroad = roughness.mul(roughness).add(dryMask.mul(0.010)).sqrt().min(1);
+        const areaOil = s.secondary.mul(s.secondary).add(dryMask.mul(0.014)).sqrt().min(1);
+        const broad = ggx(areaBroad, dotNH, dotNL, s.nv);
+        const oil = ggx(areaOil, dotNH, dotNL, s.nv);
         const specular = fresnel.mul(mix(broad, oil, s.oil)).mul(this.multiScatteringCompensation);
         const directSpecular = input.reflectedLight.directSpecular;
         directSpecular.addAssign(specular.mul(light).mul(dotNL).mul(s.specVisibility));
@@ -317,6 +329,7 @@ export class RealisticSkinMaterial extends MeshStandardNodeMaterial {
     uMicroPoreTiling = uniform(18).setName('uMicroPoreTiling');
     uMicroPoreStrength = uniform(0).setName('uMicroPoreStrength');
     uWrinkleWeights = uniform(new Vector4(0, 0, 0, 0)).setName('uWrinkleWeights');
+    uWrinkleAsymmetry = uniform(new Vector4(0, 0, 0, 0)).setName('uWrinkleAsymmetry');
     uWrinkleStrength = uniform(0.62).setName('uWrinkleStrength');
     uLipWetStrength = uniform(FULL_LIP_GLOSS).setName('uLipWetStrength');
     uLipWetRoughness = uniform(0.14).setName('uLipWetRoughness');
@@ -429,6 +442,7 @@ export class RealisticSkinMaterial extends MeshStandardNodeMaterial {
         this.uSssTint.value.copy(source.uSssTint.value);
         this.uPeachFuzzColor.value.copy(source.uPeachFuzzColor.value);
         this.uWrinkleWeights.value.copy(source.uWrinkleWeights.value);
+        this.uWrinkleAsymmetry.value.copy(source.uWrinkleAsymmetry.value);
         this.uRimSigmaRgb.value.copy(source.uRimSigmaRgb.value);
         this.uRimLightPos.value.copy(source.uRimLightPos.value);
         this.uRimLightColor.value.copy(source.uRimLightColor.value);
@@ -441,6 +455,7 @@ export class RealisticSkinMaterial extends MeshStandardNodeMaterial {
         return this;
     }
     setWrinkleWeights(nasolabial, glabella, forehead, crowsFeet) {
+        this.uWrinkleAsymmetry.value.setScalar(0);
         this.uWrinkleWeights.value.set(unit(nasolabial), unit(glabella), unit(forehead), unit(crowsFeet));
     }
     setJawOpen(v) {

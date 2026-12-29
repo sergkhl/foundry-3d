@@ -6,6 +6,8 @@ const ASSET_ID_RE = /^[a-z0-9][a-z0-9-]*$/;
 const SEMVER_RE = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const ISO_DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+// Matches Python's asset_library.py invariant: private tutor reference media is local-only.
+const PRIVATE_TUTOR_REFERENCE_RE = /^tutors\/[^/]+\/reference(?:\/|$)/i;
 const VALID_CATEGORIES = new Set([
     'base',
     'wearable',
@@ -51,7 +53,7 @@ function assertRelativePosixPath(filePath, context) {
     if (typeof filePath !== 'string' || filePath.length === 0) {
         throw new Error(`${context}.path must be a non-empty string`);
     }
-    if (filePath.startsWith('/') || isAbsolute(filePath)) {
+    if (filePath.startsWith('/') || isAbsolute(filePath) || /^[A-Za-z]:/.test(filePath)) {
         throw new Error(`${context}.path must be a relative POSIX path, got "${filePath}"`);
     }
     if (filePath.includes('\\') || filePath.includes('\0') || /[\r\n]/.test(filePath)) {
@@ -63,6 +65,9 @@ function assertRelativePosixPath(filePath, context) {
             throw new Error(`${context}.path must not contain traversal or empty segments: "${filePath}"`);
         }
     }
+    if (PRIVATE_TUTOR_REFERENCE_RE.test(filePath)) {
+        throw new Error(`${context}.path "${filePath}" points inside private tutor reference media (tutors/<id>/reference/) and cannot be cataloged`);
+    }
     return filePath;
 }
 function resolveSafeChildPath(baseDir, relativePosixPath) {
@@ -71,6 +76,10 @@ function resolveSafeChildPath(baseDir, relativePosixPath) {
     const rel = relative(normalizedBase, candidate);
     if (rel.length === 0 || rel === '..' || rel.startsWith(`..${'/'.repeat(1)}`) || rel.startsWith('..\\') || isAbsolute(rel)) {
         throw new Error(`Resolved asset path "${relativePosixPath}" escapes assets directory "${normalizedBase}"`);
+    }
+    const normalizedRel = rel.split('\\').join('/');
+    if (PRIVATE_TUTOR_REFERENCE_RE.test(normalizedRel)) {
+        throw new Error(`Resolved asset path "${relativePosixPath}" points inside private tutor reference media (tutors/<id>/reference/)`);
     }
     return candidate;
 }

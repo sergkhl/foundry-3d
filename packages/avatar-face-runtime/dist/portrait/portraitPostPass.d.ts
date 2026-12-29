@@ -28,8 +28,9 @@ export interface PortraitUltraPass {
 }
 /**
  * Build the Desktop Ultra portrait post-processing pass: forward beauty + velocity MRT,
- * TRAA temporal reprojection, adaptive RCAS sharpening, and a silhouette disocclusion clamp
- * that suppresses single-pixel hair fireflies while preserving eye catchlights and skin detail.
+ * TRAA temporal reprojection, tone-mapped LDR conversion before adaptive RCAS sharpening
+ * (preventing FSR1 RCAS limiter inversion on HDR studio highlights), and a silhouette
+ * disocclusion clamp that suppresses single-pixel hair fireflies while preserving eye catchlights.
  */
 export declare function createPortraitUltraPass(renderer: WebGPURenderer, rig: PortraitStudioRig): PortraitUltraPass;
 export interface PortraitGpuTimingMetrics {

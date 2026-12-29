@@ -1,6 +1,6 @@
 import { type UnifiedFaceFrame } from '@foundry-3d/avatar-mocap-sdk';
 import { type AvatarMorphWeights, type PartialMorphWeights } from './arkitNames.js';
-import type { AudioFaceFrame } from './audioFaceDsp.js';
+import { type AudioFaceFrame } from './audioFaceFrame.js';
 export type { UnifiedFaceFrame };
 export declare const OPENXR_COUNT: 63;
 /**
@@ -22,6 +22,8 @@ export interface AvatarFaceInput {
     gazeX?: number;
     gazeY?: number;
     overrides?: Readonly<PartialMorphWeights>;
+    /** Internal flag for callers (e.g. TutorFaceDriver) that apply a single final constrainMouth after dynamics. */
+    skipMouthConstraint?: boolean;
 }
 /** Compose named morphs. Angular gaze and head transforms remain available for bone rigs. */
 export declare function composeAvatarFaceFrame(input: AvatarFaceInput, out?: AvatarMorphWeights): AvatarMorphWeights;

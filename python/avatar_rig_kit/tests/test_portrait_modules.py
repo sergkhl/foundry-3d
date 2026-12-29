@@ -136,8 +136,10 @@ assert not {'bpy', 'jax', 'gnm', 'cv2', 'scipy', 'trimesh'}.intersection(sys.mod
         "study_check",
         "portraits",
         "expressions",
+        "visemes",
         "portrait_sheet",
         "expression_sheet",
+        "viseme_sheet",
         "publish",
     ]
     assert proc.stdout.split("{", 1)[1].split("}", 1)[0].split(",") == steps

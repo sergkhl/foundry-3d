@@ -1,12 +1,14 @@
 import {
-  OPENXR63_COUNT, openxr63ToArkit52, type UnifiedFaceFrame,
+  MAX_EYE_PITCH_RAD, MAX_EYE_YAW_RAD, OPENXR63_COUNT, openxr63ToArkit52, type UnifiedFaceFrame,
 } from '@foundry-3d/avatar-mocap-sdk';
 import {
   ALL_AVATAR_MORPHS, ARKIT_COUNT, ARKIT_INDEX as I, ARKIT_NAMES, clamp01,
   SPEECH_MOUTH_CHANNELS, STYLIZED_EXTRA_MORPHS,
   type AvatarMorphWeights, type PartialMorphWeights,
 } from './arkitNames.js';
-import type { AudioFaceFrame } from './audioFaceDsp.js';
+import { isArticulating, type AudioFaceFrame } from './audioFaceFrame.js';
+import { smooth } from './motionMath.js';
+import { constrainMouth, lipOpeningLimit } from './speechCalibration.js';
 
 export type { UnifiedFaceFrame };
 
@@ -37,17 +39,25 @@ export interface AvatarFaceInput {
   gazeX?: number;
   gazeY?: number;
   overrides?: Readonly<PartialMorphWeights>;
+  /** Internal flag for callers (e.g. TutorFaceDriver) that apply a single final constrainMouth after dynamics. */
+  skipMouthConstraint?: boolean;
 }
 
-function applySpeech(w: AvatarMorphWeights, speech: Readonly<AudioFaceFrame>): void {
+function applySpeech(w: AvatarMorphWeights, speech: Readonly<AudioFaceFrame>, calibrated: boolean): void {
   const s = speech.weights;
   const jaw = clamp01(s[I.jawOpen]!);
+  const seal = Math.max(w.mouthClose, clamp01(s[I.mouthClose]!));
+  // Preserve a smile's asymmetry, but let a calibrated rounded vowel
+  // release the corners even during a large positive reaction.
+  const round = Math.max(s[I.mouthPucker]!, s[I.mouthFunnel]!);
+  const corners = calibrated ? (1 - smooth((round - 0.10) / 0.16)) * lipOpeningLimit(seal) : 1;
   if (jaw > 0.14) w.cheekPuff *= clamp01(1 - jaw * 1.4);
   for (const name of SPEECH_MOUTH_CHANNELS) {
     let spoken = clamp01(s[I[name]]!);
-    // Preserve the asymmetry of a held smile or frown while vowels open the jaw.
-    if (name === 'mouthSmileLeft' || name === 'mouthSmileRight') {
-      spoken = Math.max(spoken, w[name] * (1 - jaw * 0.35));
+    if (name === 'mouthClose') {
+      spoken = seal;
+    } else if (name === 'mouthSmileLeft' || name === 'mouthSmileRight') {
+      spoken = Math.max(spoken, w[name] * (1 - jaw * 0.35) * corners);
     } else if (name === 'mouthFrownLeft' || name === 'mouthFrownRight') {
       spoken = Math.max(spoken, w[name] * (1 - jaw * 0.45));
     } else if (name === 'tongueOut') {
@@ -66,7 +76,7 @@ function applySpeech(w: AvatarMorphWeights, speech: Readonly<AudioFaceFrame>): v
 // Invert the SDK's gaze calibration only for axes with no explicit morph
 // signal. An ARKit lift can carry both representations of the same gaze.
 function fillAngularGaze(w: AvatarMorphWeights, gaze: UnifiedFaceFrame['gaze']): void {
-  const yaw = 0.55, pitch = 0.45;
+  const yaw = MAX_EYE_YAW_RAD, pitch = MAX_EYE_PITCH_RAD;
   if (!w.eyeLookInLeft && !w.eyeLookOutLeft) {
     w.eyeLookOutLeft = clamp01(gaze.leftYawRad / yaw);
     w.eyeLookInLeft = clamp01(-gaze.leftYawRad / yaw);
@@ -108,8 +118,10 @@ export function composeAvatarFaceFrame(
     out.eyeLookUpLeft = out.eyeLookUpRight = clamp01(gazeY);
     out.eyeLookDownLeft = out.eyeLookDownRight = clamp01(-gazeY);
   }
-  if (speech && speech.source !== 'none' && (speech.speaking || speech.energy > 0.01)) {
-    applySpeech(out, speech);
+  let calibrated = false;
+  if (isArticulating(speech)) {
+    calibrated = speech.calibration === 'full-scale' || speech.source !== 'neural';
+    applySpeech(out, speech, calibrated);
   }
   if (overrides) {
     for (const name of ALL_AVATAR_MORPHS) {
@@ -117,6 +129,7 @@ export function composeAvatarFaceFrame(
       if (value !== undefined) out[name] = clamp01(value);
     }
   }
+  if (!input.skipMouthConstraint) constrainMouth(out, calibrated);
   // Apply once, after every additive layer and override, so a closed lid seals.
   out.eyeLookUpLeft *= 1 - out.eyeBlinkLeft;
   out.eyeLookDownLeft *= 1 - out.eyeBlinkLeft;

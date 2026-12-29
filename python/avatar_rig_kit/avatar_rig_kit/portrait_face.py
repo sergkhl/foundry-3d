@@ -14,6 +14,28 @@ from dataclasses import dataclass
 import numpy as np
 
 from avatar_rig_kit._face3d import ARKIT_NAMES as CHANNELS
+from avatar_rig_kit._gnm_eyes import (
+    APEX_MM,
+    IRIS_UV_CENTER,
+    IRIS_UV_RADIUS,
+    globe_geometry,
+    iris_texture,
+    ocular_frame,
+)
+from avatar_rig_kit._gnm_lips import (
+    _SEAL_SLOPE,
+    ORAL_CENTER,
+    WET_RADII,
+    _fit_lip_returns,
+    _lip_rings,
+    _stations,
+    articulate_lips,
+    condition_cheeks,
+    lip_contact_rows,
+    lip_faces,
+    lip_loops,
+    triangulate_corners,
+)
 from avatar_rig_kit._portrait import (
     OrthographicCamera,
     Part,
@@ -24,7 +46,6 @@ from avatar_rig_kit._portrait import (
     grid_faces,
     mix,
     normals,
-    polar,
     require,
     smooth,
     split_uv,
@@ -34,6 +55,8 @@ from avatar_rig_kit._portrait import (
 )
 
 __all__ = [
+    "CONJUNCTIVA_COLOR",
+    "CONJUNCTIVA_ROUGHNESS",
     "CREPE_NORMAL_SCALE",
     "CREPE_ROUGHNESS",
     "FIBER_ROUGHNESS",
@@ -57,6 +80,7 @@ __all__ = [
     "floor_tongue",
     "gaze_rotation",
     "jaw_silhouette_constraints",
+    "lip_contact_rows",
     "lip_faces",
     "lip_margin",
     "mouth_maps",
@@ -183,9 +207,7 @@ def feature_loops(h):
                 inside, outside = (a, b) if h.g["eye_sockets"][a] else (b, a)
                 crest[inside] = outside
     margin = np.vectorize(crest.__getitem__)(eye)
-    lips = boundaries(h.faces[h.g["skin_exterior"][h.faces].all(1)])[1]
-    lip = loop_pair(lips, 4567)[::-1]
-    return eye, margin, lip
+    return eye, margin, lip_loops(h)
 
 
 def lash_loops(h):
@@ -211,30 +233,22 @@ def lash_loops(h):
     return second, third
 
 
-def seat_lids(shell, center, side):
-    """A convex clearance envelope for the actual rotating corneal mesh, in mm.
+def seat_lids(shell, center):
+    """Support the lid against every rotation of the dome, including delayed gaze.
 
-    The supporting planes rotate about the eye joint. Intersect each
-    vertical sightline with the front half of the envelope, allowing for
-    the thickness of each row of the lid. No assumption of a circular
-    cornea, interpupillary distance, or pose-specific cap offsets.
+    Continue the sphere by its tangent near the temporal corner. Lifting
+    against a vertical wall at the equator would introduce a sharp fold.
+    The clearance is measured perpendicular to the sphere, in mm.
     """
-    from scipy.spatial import ConvexHull
+    outer = np.linalg.norm(shell - center, axis=1).max()
 
-    planes = ConvexHull(shell - center).equations
-    index = ("Left", "Right").index(side)
-
-    def lift(points, clearance, action=None, weight=1.0):
-        normal = planes[:, :3]
-        if action:
-            weights = action if isinstance(action, dict) else {action + side: weight}
-            rotation = gaze_rotation(np.eye(3), index, weights)
-            normal = normal @ rotation.T
-        front = normal[:, 2] > 1.0e-4
-        n = normal[front]
-        xy = (points - center)[..., :2]
-        depth = np.asarray(clearance)[..., None] - planes[front, 3] - xy @ n[:, :2].T
-        gap = (depth / n[:, 2]).min(axis=-1) + center[2] - points[..., 2]
+    def lift(points, clearance):
+        v = points - center
+        r = outer + np.asarray(clearance)
+        span = np.linalg.norm(v[..., :2], axis=-1)
+        x = np.minimum(span, 0.975 * r)
+        z = np.sqrt(r**2 - x**2)
+        gap = z - (span - x) * x / z - v[..., 2]
         return 0.5 * (gap + np.hypot(gap, 0.12))
 
     return lift
@@ -316,8 +330,9 @@ def _neutral_surfaces(h, xyz, frame):
     """
     p = _recess_nostrils(h, concha_fit(h, xyz), frame)
     local = frame.local(p) * 1000
-    lip = feature_loops(h)[2]
-    seam = local[lip].mean(0)
+    loops = lip_loops(h)
+    lip = loops.perimeter()
+    seam = local[loops.lower]
     seam = seam[np.argsort(seam[:, 0])]
     x, y, z = local.T
     height = y - np.interp(x, seam[:, 0], seam[:, 1])
@@ -368,112 +383,6 @@ def _neutral_surfaces(h, xyz, frame):
     return offset(dy, dz), reduction
 
 
-_OPENING_ACTIONS = ("jawOpen", "mouthLowerDown", "mouthUpperUp", "mouthFunnel", "tongueOut")
-
-
-def _lip_rings(h):
-    """Trace the four concentric GNM quad strips outside the wet edge."""
-    lip = h.g["upper_lip"] | h.g["lower_lip"]
-    quads = h.model["quads"]
-    quads = quads[lip[quads].all(1)]
-    sides = np.stack((quads, np.roll(quads, 1, axis=1)), axis=2).reshape(-1, 2)
-    edges = np.unique(np.sort(sides, axis=1), axis=0)
-    rings = [feature_loops(h)[2]]
-    outside = lip.copy()
-    for _ in range(4):
-        outside[rings[-1]] = False
-        a, b = edges[np.logical_xor(*outside[edges].T)].T
-        inner, outer = np.where(outside[a], b, a), np.where(outside[a], a, b)
-        require(len(np.unique(inner)) == len(np.unique(outer)) == 58, "Broken vermilion strip")
-        neighbor = np.full(len(lip), -1)
-        neighbor[inner] = outer
-        rings.append(neighbor[rings[-1]])
-        require((rings[-1] >= 0).all(), "Missing vermilion column")
-    return np.array(rings)
-
-
-def _fit_lip_returns(h, fitted, frame, skin=None):
-    """Keep the opposing folds ordered behind the visible vermilion.
-
-    Work in eye-relative millimeters. Apply the same constraints to rest
-    and to every unit action, using the reduced adjacency for motion. The
-    closed edge may coincide. The next four strips must turn away from it.
-    """
-    from scipy.sparse import csr_matrix
-
-    rings = _lip_rings(h)
-    if skin is None:
-        src, faces = np.arange(len(fitted)), h.faces
-    else:
-        src, faces, rings = skin.source, skin.faces, anchors(skin, rings)
-    exterior = h.g["skin_exterior"][src]
-    x, y, z = (h.xyz[src] * 1000).T
-    x = abs(x)
-    # Diffuse the pull at the corners along the mesh only. Euclidean
-    # neighbors would couple the two independent sides of the mouth.
-    support = smooth(10, 20, x) * smooth(33, 27, x) * smooth(222, 228, y)
-    support *= smooth(241, 234, y) * smooth(105, 114, z)
-    corner = np.flatnonzero((support > 0) & exterior)
-    faces = faces[exterior[faces].all(1)]
-    edges = np.vstack([faces[:, [k, (k + 1) % 3]] for k in range(3)])
-    i, j = np.unique(np.vstack((edges, edges[:, ::-1])), axis=0).T
-    graph = csr_matrix((np.ones(len(i)), (i, j)), shape=(len(src), len(src)))[corner]
-    average = graph.multiply(1 / np.asarray(graph.sum(1)).clip(1))
-
-    def relax(points, weight, steps):
-        rows = points.reshape(len(src), -1)
-        for _ in range(steps):
-            rows[corner] += weight[corner, None] * (average @ rows - rows[corner])
-
-    rest = frame.local(fitted[src]) * 1000
-    poses = rest[:, None].copy()
-    if skin is not None:
-        motion = (skin.morph.transpose(1, 0, 2) @ frame.rotation.T * 1000).copy()
-        relax(motion, 0.70 * support, 8)
-        poses = np.concatenate((poses, poses + motion), axis=1)
-    # Merge a closed column before smoothing so even the small tangential
-    # motion of a funnel cannot push an edge through its opposite fold.
-    v = poses[rings]
-    gap = v[0, 0, :, :, 1] - v[0, 1, :, :, 1]
-    if skin is not None:
-        closed = [i + 1 for i, name in enumerate(CHANNELS) if not name.startswith(_OPENING_ACTIONS)]
-        gap[:, closed] = 0
-    v[0] = mix(v[0], v[0].mean(0), smooth(0.70, 0.12, gap)[None, :, :, None])
-    column = np.arange(v.shape[2])
-    end = np.minimum(column, column[::-1])
-    taper = smooth(6, 0, end)
-    v[4, :, :, :, 0] -= (0.35 * np.sign(column.mean() - column) * taper)[None, :, None]
-    weight = (0.65 * taper * (end > 0))[None, :, None, None]
-    # Two extra passes on the seal remove corner kinks without rounding
-    # away the photographed contour on the outer strips.
-    for strip in (v[0], v[0], v):
-        adjacent = 0.5 * (np.roll(strip, 1, axis=-3) + np.roll(strip, -1, axis=-3))
-        strip += weight * (adjacent - strip)
-    poses[rings] = v
-    fold = smooth(18, 24, x) * smooth(30, 26, x) * smooth(224, 229, y) * smooth(238, 232, y)
-    fold *= smooth(109, 116, z)
-    fold[rings[:4]] = 0
-    relax(poses, 0.35 * fold, 3)
-    v = poses[rings]
-    # Ease the pinched ends into the skin and keep a thin wedge of air
-    # outside the seal. The taper reaches zero at both shared vertices.
-    side = np.array([1, -1])[:, None, None]
-    seam = v[0, :, :, :, 1]
-    for k, separation in enumerate((0.28, 0.67, 1.10, 1.55), start=1):
-        v[k] = mix(v[k], mix(v[0], v[4], k / 4), smooth(6, 1, end)[None, :, None, None])
-        limit = separation * np.minimum(1, end / (3.8 + k * 0.4))
-        height = v[k, :, :, :, 1]
-        height[:] = seam + side * np.maximum(side * (height - seam), limit[None, :, None])
-    poses[rings] = v
-    if skin is None:
-        return fitted + (poses[:, 0] - rest) * 0.001 @ frame.rotation
-    # Store differences only where adjusted, retaining the original
-    # precision and sparse supports of all unrelated expressions.
-    changed = np.union1d(corner, rings)
-    shift = poses[changed, 1:] - poses[changed, :1]
-    skin.morph[:, changed] = shift.transpose(1, 0, 2) * 0.001 @ frame.rotation
-
-
 def neutral_surface(h, xyz, frame):
     """Return the detailed sculpt used for projection and articulation."""
     return _fit_lip_returns(h, _neutral_surfaces(h, xyz, frame)[0], frame)
@@ -489,7 +398,16 @@ def face_normals(h, p):
     # roll into the lash-bearing row rather than shading a cut edge.
     rim, crest, _ = feature_loops(h)
     strips = np.stack((rim, crest, *lash_loops(h)), axis=2)
-    exterior = normals(p, h.faces[skin_mask(h)])
+    faces = h.faces[skin_mask(h)]
+    mouth = _lip_rings(h)
+    triangulate_corners(mouth, faces)
+    exterior = normals(p, faces)
+    # The old pharynx is cut away at this boundary. Its incident
+    # triangles must not contribute to the visible wet-edge tangent.
+    margin = mouth.row(0).perimeter()
+    # Both sides of the new corner diagonal need the same face fan.
+    contact = mouth.perimeter()[:2]
+    n[contact] = exterior[contact]
     for rows in (strips, h.mirror[strips]):
         along = exterior[rows]
         # A short return beside the duct can have a normal opposed to
@@ -527,15 +445,13 @@ def face_normals(h, p):
     n[:, 0] = mix(n[:, 0], x * n[:, 2] / 75, vault)
     # Only the wet return needs glint control. The outer upper lip must
     # retain its downward normals and the soft shadow over the parting.
-    margin = feature_loops(h)[2].ravel()
     span = cKDTree(h.xyz[margin] * 1000).query(h.xyz * 1000)[0]
     wet = smooth(2.5, 0.65, span) * h.g["skin_exterior"]
     outward = unit(np.column_stack((x * 0.032, np.zeros(len(x)), np.ones(len(x)))))
-    # At the pinched commissure, a medial-facing sliver can catch the
-    # key from the opposite cheek. Only soften those reversed tangents.
-    corner = smooth(19, 23, abs(x)) * smooth(2.5, 1.8, span) * h.g["skin_exterior"]
-    corner *= smooth(0, 0.55, -np.sign(x) * n[:, 0])
-    n = unit(mix(n, outward, np.maximum(0.32 * wet, 0.54 * corner)[:, None]))
+    # Ease the tangent continuously through the shared end columns.
+    # A hard normal change here splits a highlight across the two lips.
+    corner = smooth(18, 23, abs(x)) * smooth(3.0, 1.0, span) * h.g["skin_exterior"]
+    n = unit(mix(n, outward, np.maximum(0.32 * wet, 0.62 * corner)[:, None]))
     mirror = n[h.mirror] * [-1, 1, 1]
     return unit(mix(n, mirror, center[:, None] * 0.5))
 
@@ -616,7 +532,7 @@ def skin_part(h, p, delta, count=None, *, reduction=None):
     canthus = h.xyz[eye[0, 0]] + [-0.002, 0, 0.001]
     pivot = np.linalg.norm(h.xyz - canthus, axis=1).argmin()
     lock[pivot] = lock[h.mirror[pivot]] = True
-    lock[lip] = True
+    lock[lip.perimeter()] = True
     # Keep the short turns into the philtrum and chin on either side of
     # the midline. A chord across these rows hardens the profile and makes
     # the lower lip cast a straight shadow at high magnification.
@@ -653,6 +569,9 @@ def skin_part(h, p, delta, count=None, *, reduction=None):
         basis = p if reduction is None else reduction
         keep, f = simplify(basis[src], f, uv, lock[src], importance[src], count, edge_limit_mm=edge_limit)
         src, uv = src[keep], uv[keep]
+        cheek = g["skin_exterior"] & ~(g["upper_lip"] | g["lower_lip"])
+        cheek[lip.perimeter()] = False
+        condition_cheeks(p[src], f, uv, cheek[src], p[lip.upper[[0, -1]]])
     # Average over incident triangles before UV duplication, including the
     # triangles transferred to Body_Bust. Duplicates share identical normals.
     full = face_normals(h, p)
@@ -667,84 +586,37 @@ def skin_part(h, p, delta, count=None, *, reduction=None):
     trust = 1 - np.maximum(mid, concha_weight(*(h.xyz * 1000).T) * g["ears"])
     trust[g["upper_lip"] | g["lower_lip"]] = 0
     n = unit(mix(full[src], reduced[src], 0.18 * trust[src, None]))
+    # At the labiomental fold the reduced and template fans diverge.
+    # Follow the actual moving surface here, easing back into the chin.
+    fold = smooth(0.204, 0.213, y) * smooth(0.225, 0.218, y)
+    fold *= smooth(0.020, 0.011, abs(x)) * smooth(0.110, 0.123, z)
+    fold *= g["skin_exterior"] & ~(g["upper_lip"] | g["lower_lip"])
+    n = unit(mix(n, reduced[src], (0.62 * fold[src])[:, None]))
     n[h.xyz[src, 1] < 0.184] = full[src[h.xyz[src, 1] < 0.184]]
     motion = delta[:, src]
     if count is not None:
         mobile = orbit & ~(g["left_brow_region"] | g["right_brow_region"] | g["nose_region"])
         _condition_lid_motion(p[src], f[mobile[src[f]].all(1)], lids[src], motion)
-    return Part("Head", "Skin", p[src], f, uv, n, skin_weights(h, src), motion, source=src)
+    skin = Part("Head", "Skin", p[src], f, uv, n, skin_weights(h, src), motion, source=src)
+    triangulate_corners(_lip_rings(h).anchored(skin), skin.faces)
+    return skin
 
 
 def eye_parts(h, p, frame):
     for side, initial in (("left", "L"), ("right", "R")):
-        for k, label in (("eye_interiors", "Interior"), ("eye_exteriors", "Cornea")):
-            # Preserve the entire iris and sclera. Omit only the posterior
-            # cap of the transparent shell, buried behind the orbit.
-            keep = h.g[k] & h.g[side + "_eye"]
+        for label, ids, surface in globe_geometry(h, side):
+            # Omit only the posterior cap of the transparent shell.
+            keep = np.zeros(len(p), bool)
+            keep[ids] = True
             if label == "Cornea":
                 keep &= h.xyz[:, 2] > 0.095
             src, uv, f = split_uv(h, keep[h.faces].all(1))
             name = "Eye_" + label + "_" + initial
-            n = normals(p, src[f])[src]
-            if label == "Interior":
-                # The pupil looks straight ahead despite the cant of the
-                # limbus. Ease its optical tangent toward the visual axis
-                # without rotating the globe or sliding the limbal UVs.
-                r = np.linalg.norm(uv - IRIS_UV_CENTER, axis=1) / IRIS_UV_RADIUS
-                slope = n[r.argmin()] @ frame.rotation[0]
-                n = unit(n - 0.62 * slope * smooth(0.88, 0.32, r[:, None]) * frame.rotation[0])
-            yield Part(name, name, p[src], f, uv, n, {side + "Eye": 1.0}, source=src)
-
-
-def articulate_lips(h, skin, frame):
-    """Calibrate oral action units in the frontal bind frame, in millimeters."""
-    from scipy.sparse import csr_matrix
-    from scipy.sparse.csgraph import dijkstra
-
-    lip = anchors(skin, feature_loops(h)[2])
-    p = frame.local(skin.xyz) * 1000
-    d = skin.morph.astype(float) @ frame.rotation.T * 1000
-    # Keep the two boundaries independent even though they share their
-    # location at rest. Distances through the air would collapse the aperture.
-    edges = np.vstack([skin.faces[:, [k, (k + 1) % 3]] for k in range(3)])
-    i, j = np.unique(np.sort(edges, axis=1), axis=0).T
-    graph = csr_matrix((np.linalg.norm(p[i] - p[j], axis=1), (i, j)), shape=(len(p),) * 2)
-    distance = dijkstra(graph, directed=False, indices=lip.ravel(), limit=28)
-    near = distance.min(0)
-    zone = np.flatnonzero(near < 27)
-    dist = distance[:, zone]
-    influence = np.exp(-0.5 * (dist / 4.7) ** 2) / dist.clip(0.15)
-    influence /= influence.sum(0).clip(1e-20)
-    influence *= smooth(27, 2, near[zone])
-    x = p[lip[0], 0] - p[lip[0, 14:16], 0].mean()
-    # Leave the commissures together. The full jaw aperture includes a
-    # little upper lip lift so that the incisors show on open vowels.
-    jaw = CHANNELS.index("jawOpen")
-    funnel = CHANNELS.index("mouthFunnel")
-    pucker = CHANNELS.index("mouthPucker")
-    d[jaw] *= 0.825
-    for side in ("Left", "Right"):
-        d[CHANNELS.index("mouthSmile" + side)] *= 0.82
-    target = d[:, lip].copy()
-    target[jaw, 0, :, 1] += 2.78 * smooth(22.4, 4, abs(x))
-    for i, strength, narrow in ((funnel, 0.80, 0.177), (pucker, 0.79, 0.115)):
-        target[i, :, :, 0] -= narrow * x
-        target[i, :, :, 2] *= strength
-        target[i, :, :, 1] *= 0.73
-    # Pressors, a held smile, lip rolling and prosody must never pry the
-    # wet edges apart when the audio requests a full labial closure.
-    for i, name in enumerate(CHANNELS):
-        if not name.startswith(_OPENING_ACTIONS):
-            target[i] = target[i].mean(0)
-        else:
-            # Resolve negative apertures at the commissures of asymmetric shapes.
-            crossed = (target[i, 1, :, 1] - target[i, 0, :, 1]).clip(0) / 2
-            target[i, 0, :, 1] += crossed
-            target[i, 1, :, 1] -= crossed
-    delta = (target - d[:, lip]).reshape(len(CHANNELS), -1, 3)
-    d[:, zone] += np.einsum("nz,cnk->czk", influence, delta)
-    d[:, lip] = target
-    skin.morph = d * 0.001 @ frame.rotation
+            n, chart = ocular_frame(surface, label)
+            lookup = np.searchsorted(ids, src)
+            if chart is not None:
+                uv = chart[lookup]
+            yield Part(name, name, p[src], f, uv, n[lookup] @ frame.rotation, {side + "Eye": 1.0}, source=src)
 
 
 def mandible_motion(xyz, *, lining=False):
@@ -755,7 +627,9 @@ def mandible_motion(xyz, *, lining=False):
         # Incisors travel about 18 mm at full gape. The additional
         # aperture comes from the lips lifting and depressing.
         ("jawOpen", 0.180, [0, 0, -4.21 if lining else -3.41]),
-        ("tongueOut", 0.177, [0, -0.45, -1.50]),
+        # Only the incisors need the last half millimeter of tip
+        # clearance. Pulling the vestibule with them pinches the rear fold.
+        ("tongueOut", 0.059, [0, -0.14 if lining else -0.69, -0.52]),
         ("jawForward", 0.033, [0, -0.2, 3.25]),
         ("jawLeft", 0.042, [3.1, -0.55, -1.25]),
         ("jawRight", 0.042, [-3.1, -0.55, -1.25]),
@@ -775,8 +649,8 @@ def dental_arch(h, p, upper, frame):
     """
     side = "Upper" if upper else "Lower"
     sign = 1 if upper else -1
-    lip = frame.local(p[feature_loops(h)[2]]) * 1000
-    center = lip[:, 14:16].mean((0, 1))
+    lower = lip_loops(h).lower
+    center = frame.local(p[lower[len(lower) // 2]]) * 1000
     source = frame.local(p[h.g[side.lower() + "_teeth_and_gums"]]) * 1000
     front = source[:, 2].max() - (1.65 if upper else 2.20)
     # Tooth widths follow angular arc length. The lower incisors are
@@ -812,6 +686,8 @@ def dental_arch(h, p, upper, frame):
         gum = center[1] - 3.05 - 0.47 * height - 1.04 * smooth(1, 3.35, lateral)
         gum += 0.12 * np.sin(u * 2.65) - (0.32 + 0.16 * smooth(1, 3, lateral)) * edge**3
         cut = center[1] - 3.17 - 0.23 * height - 1.20 * smooth(0.52, 3.45, lateral)
+        # Narrow the visible incisal gap in sibilants without raising the molars.
+        cut += 1.35 * smooth(3.85, 1.4, lateral)
         cut += 0.034 * np.sin(u * 2.65) - 0.11 * edge**3 - 2.5 * smooth(2.5, 5, lateral)
     # From the root through the cervical ridge to a softly beveled edge
     # and then back up the lingual side. The gum line has its own UV band.
@@ -906,65 +782,131 @@ def line_mouth(h, skin, rear, frame, p, bindings):
     from scipy.optimize import linear_sum_assignment
     from scipy.spatial.distance import cdist
 
-    lip = anchors(skin, feature_loops(h)[2])
-    edge = np.r_[lip[0, :-1], lip[1, :0:-1]]
-    require(len(edge) == 58 and len(np.unique(edge)) == 58, "Unexpected mouth perimeter")
+    lip = lip_loops(h).anchored(skin)
+    edge = lip.perimeter()
     i = np.arange(len(edge))
-    k = np.minimum(i % 29, 29 - i % 29)
-    side = np.where((i < 15) | (i >= 44), 1.0, -1.0)
-    # Section from each corner to the center, fitted in millimeters just
-    # beyond the gingival ridge. A soft fold carries the moving lower lip.
+    top = slice(0, len(lip.upper))
+    bottom = slice(len(lip.upper), None)
+    tip = len(lip.upper) - 1
+    upper = i <= tip
+    seam = frame.local(skin.xyz[edge]) * 1000
+    su, sl = _stations(seam[top]), _stations(frame.local(skin.xyz[lip.lower]))
+    s = np.r_[su, sl[-2:0:-1]]
+    span = np.minimum(s, 1 - s)
+    side = np.sign(0.5 - s)
+    # Follow the arc around the arch rather than reusing the upper tooth
+    # stations on the less densely sampled lower half.
+    k = np.interp(span, [0, 0.05, 0.105, 0.152, 0.32, 0.5], [0, 3, 5, 6, 10, 14.5])
     x = np.interp(
-        k, np.arange(15), [26.6, 26.4, 26.0, 25.1, 24.0, 22.7, 21, 19.1, 17.2, 15.2, 13, 10.2, 7.5, 4.6, 1.6]
+        k,
+        np.r_[0:14, 14.5],
+        [26.6, 26.4, 26.0, 25.1, 24.0, 22.7, 21, 19.1, 17.2, 15.2, 13, 10.2, 7.5, 4.6, 0],
     )
     y = np.where(
-        i < 29,
+        upper,
         np.interp(k, np.arange(8), [-69.9, -66.1, -62.8, -59.7, -57.2, -55.6, -54.1, -53.5]),
         np.interp(k, np.arange(8), [-70, -73.5, -76.5, -79.2, -81.5, -83.3, -85, -86.7]),
     )
-    z = np.where(i < 29, 33.88 - 0.033 * x**2, 30.8 - 0.034 * x**2)
+    z = np.where(upper, 33.88 - 0.033 * x**2, 30.8 - 0.034 * x**2)
     z = np.where(k < 4, np.interp(k, np.arange(4), [12, 11, 11, 11.6]), z)
     ring = np.stack((side * x, y, z), -1)
     lower = smooth(-58, -78, y)[:, None]
     motion = mandible_motion(ring, lining=True) * lower
-    # At the canines the edge of the vestibule follows the lower arch
-    # more closely than the flexible pocket beneath the lower incisors.
     canine = smooth(-66, -84, y) * smooth(25, 19, x) * smooth(7, 14, x)
     maxilla = smooth(-60, -55, y) * smooth(7, 14, x) * smooth(23, 19, x)
-    for key in ("jawOpen", "tongueOut"):
-        motion[CHANNELS.index(key)] += lower * [0, 0.7, -2.1]
-        motion[CHANNELS.index(key), :, 2] += 1.72 * canine - 0.37 * maxilla
+    for key, weight in (("jawOpen", 1.0), ("tongueOut", 0.33)):
+        motion[CHANNELS.index(key)] += weight * lower * [0, 0.7, -2.1]
+        motion[CHANNELS.index(key), :, 2] += weight * (1.72 * canine - 0.37 * maxilla)
     ring[:, 2] -= 0.90 * smooth(7, 25, x)
     ring[:, 0] *= 1 - 0.040 * smooth(18, 26, x)
-    # Follow the retraction of the commissure at the outer buccal fold.
-    fold = smooth(17, 25, abs(ring[:, 0])) * smooth(-90, -65, y)
-    for suffix, sign in (("Left", 1), ("Right", -1)):
-        motion[CHANNELS.index("mouthSmile" + suffix)] = (3.1 * (side == sign) * fold)[:, None] * [
-            0.25 * sign,
-            -0.25,
-            -1.0,
-        ]
+    jaw, close = (CHANNELS.index(name) for name in ("jawOpen", "mouthClose"))
+    rim = skin.morph[:, edge] @ frame.rotation.T * 1000
+    # The upper wall is parallel to the sliding wet return. It clears
+    # the entire travel of the opposing lip, including partial presses.
+    weight = smooth(0.0, 0.015, span[top])
+    height = np.minimum(15.0, ring[top, 1] - seam[top, 1])
+
+    def wall(dy):
+        return seam[top] + np.c_[np.zeros_like(dy), dy, 0.34 - _SEAL_SLOPE * dy]
+
+    ring[top] = mix(ring[top], wall(height), weight[:, None])
+    ring[[0, tip]] = seam[[0, tip]] + np.array([[0.42, 0.62, -0.40], [-0.42, 0.62, -0.40]])
+    lower_jaw = skin.morph[jaw, lip.lower] @ frame.rotation.T * 1000
+    gap = rim[jaw, top, 1] - np.interp(su, sl, lower_jaw[:, 1])
+    travel = np.maximum(height, gap + 1.15)
+    motion[close, top] = weight[:, None] * (wall(travel) + rim[close, top] - ring[top])
+    # Carry the central wall back with the opening jaw. Otherwise the
+    # forward pull of both rounding actions can push the mucosa through
+    # the philtrum halfway between a pressed seal and an open vowel.
+    setback = 0.35 + 0.55 * smooth(0.22, 0.36, span[top])
+    motion[jaw, top, 2] += weight * setback * rim[jaw, top, 2]
+    motion[close, bottom, 2] = 1.70 * smooth(6, 11, k[bottom])
+    # Give both halves one continuous buccal fold. At the commissure
+    # its movement is the actual rim trajectory, including vertical lift.
+    corner = smooth(0.28, 0.035, span)
+    for channel, name in enumerate(CHANNELS):
+        if not name.startswith(("mouth", "jaw", "cheekPuff", "tongueOut")) or name in (
+            "mouthClose",
+            "mouthRollLower",
+        ):
+            continue
+        if name in ("mouthPucker", "mouthFunnel"):
+            gain = 0.95 if name == "mouthPucker" else 0.675
+            motion[channel, top] = rim[channel, top] * [gain, gain * 0.5, gain]
+        elif not name.startswith(("mouthLowerDown", "mouthUpperUp", "jawOpen", "tongueOut")):
+            motion[channel, top] = rim[channel, top]
+        if name.startswith(
+            (
+                "mouthSmile",
+                "mouthFunnel",
+                "mouthPucker",
+                "mouthStretch",
+                "mouthLeft",
+                "mouthRight",
+                "mouthDimple",
+                "mouthFrown",
+                "jaw",
+                "tongueOut",
+            )
+        ):
+            follow = rim[channel].copy()
+            if name.startswith("mouthSmile"):
+                follow[~upper] *= [0.62, 0.84, 0.58]
+            motion[channel] = mix(motion[channel], follow, corner[:, None])
     wet = i + len(skin.xyz)
     inner = wet + len(i)
+    # Join the lower vestibule at the two posterior palate cuts. Sending
+    # a long diagonal from the canine to either cut folds the lining back
+    # through itself as the mandibular floor descends.
+    upper_mid, lower_mid = tip // 2, tip + (len(lip.lower) - 1) // 2
     seams = [
         (0, 0),
         (5, 7),
         (6, 9),
-        (14.5, 17),
-        (23, 25),
-        (24, 27),
-        (29, 34),
-        (34, 37),
-        (43.5, 47),
-        (53, 57),
-        (58, 60),
+        (upper_mid, 17),
+        (tip - 6, 25),
+        (tip - 5, 27),
+        (tip, 34),
+        (tip + 1, 37),
+        (lower_mid, 47),
+        (len(edge) - 1, 57),
+        (len(edge), 60),
     ]
-    faces = stitch_rings(wet, inner, [(0, 0), (58, 58)]) + stitch_rings(inner, rear, seams)
+    # Mirror the diagonals as well as the curves. Both lower returns
+    # must leave their tip on the posterior side of the closing plane.
+    faces = []
+    for a, b in zip(i, np.roll(i, -1), strict=True):
+        u, v, j, k = wet[a], wet[b], inner[a], inner[b]
+        if upper_mid <= a < lower_mid:
+            faces.extend(((u, v, k), (u, k, j)))
+        else:
+            faces.extend(((u, v, j), (v, k, j)))
+    faces += stitch_rings(inner, rear, seams)
     # Use a dedicated interior chart and copy the exact rest and animated
     # coordinates at its join. No filtering of skin pigment into the throat.
-    phase = i * (2 * np.pi / len(i))
+    phase = np.pi * np.where(upper, s, 2 - s)
     uv = np.c_[np.cos(phase), np.sin(phase)]
-    uv = [0.927, 0.034] + np.vstack((uv * [0.036, 0.012], uv * [0.021, 0.007]))
+    uv = ORAL_CENTER + np.vstack((uv * WET_RADII, uv * [0.021, 0.007]))
     xyz = frame.original(ring * 0.001)
     # Transfer distinct source labels from the replaced strip. The new
     # ring has its own normals, unlike actual coincident UV duplicates.
@@ -989,6 +931,7 @@ def line_mouth(h, skin, rear, frame, p, bindings):
         weights[inside] = float(bone == "head")
     front = np.array([0, -0.20, 1.0]) @ frame.rotation
     skin.normal[inside] = unit(mix(skin.normal[inside], front, 0.78))
+    skin.normal[wet] = skin.normal[edge]
     bindings["Mucosa"] = {"lip": edge, "wet": wet, "inner": inner, "rear": rear, "faces": np.asarray(faces)}
 
 
@@ -1012,20 +955,20 @@ def floor_tongue(h, skin, frame, bindings):
         [
             # y, z, half width, forward extension, vertical travel during tongueOut
             [-82, 3, 16, 0, 0],
-            [-79, 2, 15.5, 1, -9],
-            [-76, -5, 15.2, 3, -9],
-            [-71, -10, 15, 7, -8],
-            [-66, -9, 14.9, 11, -8],
-            [-64.5, -5, 14.6, 14, -9],
-            [-65, 0, 14.2, 18, -10],
-            [-66.2, 5, 13.6, 22, -11],
-            [-67.9, 9, 12.3, 27, -11],
-            [-69.2, 12.6, 10.7, 31, -11],
-            [-70.6, 14.8, 9.1, 32, -11],
-            [-72.4, 15.2, 8.2, 32, -11],
-            [-74.3, 13.3, 8.2, 29, -11],
-            [-76.4, 10.5, 9.4, 23, -11],
-            [-80.0, 6, 12, 9, -10],
+            [-79, 2, 15.5, 1, -4],
+            [-76, -5, 15.2, 3, -4],
+            [-71, -10, 15, 6, -3.5],
+            [-66, -9, 14.9, 9, -4],
+            [-64.5, -5, 14.6, 12, -5],
+            [-65, 0, 14.2, 15, -5],
+            [-66.2, 5, 13.6, 18.5, -5.7],
+            [-68.8, 9, 13.3, 20.5, -4.55],
+            [-71.1, 12.6, 12.5, 20.15, -2.1],
+            [-72.95, 14.8, 12.0, 21.65, 0.95],
+            [-74.13, 15.2, 11.8, 22.35, 1.18],
+            [-74.88, 13.3, 11.5, 22.8, -0.95],
+            [-76.4, 10.5, 11.9, 20.8, 0.65],
+            [-80.0, 6, 12, 9, -3.2],
         ]
     )
     y, z, width, extension, dy = section[:, :, None].transpose(1, 0, 2)
@@ -1034,18 +977,26 @@ def floor_tongue(h, skin, frame, bindings):
     top = smooth(0.17, 0.38, t) * smooth(0.91, 0.6, t)
     blade = smooth(0.36, 0.7, t)
     x = width * u
-    y = y - top * (2.0 * u**2 + 2.2 * u**6 + 0.61 * np.exp(-((u / 0.135) ** 2)))
-    z = z - (1.8 + 3.6 * blade) * u**2
-    pos = np.stack((x, y, z), -1)
+    sides = top * (2.0 * u**2 + 2.2 * u**6)
+    center = top * 0.61 * np.exp(-((u / 0.135) ** 2))
+    rest_y = y - center - sides * (1 - 0.80 * smooth(0.50, 0.74, t))
+    rest_z = z - (1.8 + 3.6 * blade - 1.6 * smooth(0.85, 1, t)) * u**2
+    pos = np.stack((x, rest_y, rest_z), -1)
     pos[0] = floor_mm
     tip = pos.copy()
-    tip[..., 0] *= 1 - 0.20 * blade
-    tip[..., 1] += dy + 1.0 * blade
-    tip[..., 2] += extension
+    # Curl the anterior blade over the lower incisors, flattening the
+    # central furrow and keeping the lateral margins behind the tip.
+    crown = smooth(0.57, 0.64, t) * smooth(0.86, 0.79, t)
+    tip[..., 1] = y + dy - center - sides + (3.6 * top * blade - 0.68 * crown) * u**2
+    tip[..., 1] += 0.12 * blade * np.exp(-((u / 0.12) ** 2))
+    tip[..., 2] = (
+        z + extension - (1.8 + 5.05 * blade + 2.7 * smooth(0.48, 0.78, t) * smooth(1, 0.87, t)) * u**2
+    )
+    turn = smooth(0.56, 0.84, t) * smooth(0.98, 0.86, t)
     follow = smooth(0, 0.38, t)[..., None]
     d = np.broadcast_to(support[:, None], (52, *pos.shape)).copy()
     for key, target in (
-        ("jawOpen", np.stack((0 * x, -14.6 - 4.2 * blade + 0 * x, -8.7 + 0 * x), -1)),
+        ("jawOpen", np.stack((0 * x, -13.4 - 4.2 * blade - 1.25 * turn + 0 * x, -8.7 + 0 * x), -1)),
         ("tongueOut", tip - pos),
     ):
         i = CHANNELS.index(key)
@@ -1068,7 +1019,28 @@ def floor_tongue(h, skin, frame, bindings):
     dorsal = np.zeros_like(xyz)
     dorsal[7 + 3 * len(origin) : 7 + 9 * len(origin), 1] = 1
     f = use_winding(xyz, f, dorsal)
-    uv = np.stack(np.broadcast_arrays(0.5 + 0.485 * u, 0.01 + 0.98 * t), -1)
+    # Close both lateral margins with the existing section vertices.
+    # Slightly bow the UV borders so these side triangles have area.
+    side = np.array(
+        [
+            [1, 2, 5],
+            [2, 3, 5],
+            [3, 4, 5],
+            [1, 5, 6],
+            [1, 6, 7],
+            [1, 7, 14],
+            [7, 8, 14],
+            [8, 13, 14],
+            [8, 9, 13],
+            [9, 12, 13],
+            [9, 10, 12],
+            [10, 11, 12],
+        ]
+    )
+    edge = 7 + np.arange(len(section) - 1) * len(origin)
+    border = edge[side - 1]
+    f = np.vstack((f, border[:, ::-1], border + len(origin) - 1))
+    uv = np.stack(np.broadcast_arrays(0.5 + (0.485 - 0.11 * t * (1 - t)) * u, 0.01 + 0.98 * t), -1)
     bindings["Tongue"] = {"idx": root}
     return frame.original_part(
         Part(
@@ -1084,125 +1056,31 @@ def floor_tongue(h, skin, frame, bindings):
     )
 
 
-def solve_oral_clearance(h, skin, arches, tongue, frame):
-    """Reserve a support plane outside the moving dentition for every lip face.
+def solve_oral_clearance(h, skin, arches, tongue, frame, fitted=None):
+    """Validate final articulation, including both sides of the vestibule.
 
-    For each triangle choose a separating direction with positive forward
-    component. Translation along the outward lip radius then improves all
-    its constraints. The sum of the inward excursions bounds every linear
-    mix inside the speech envelope, including poses between sampled frames.
-    Never move neutral landmarks or change the vertical aperture.
+    The former support-plane solve modified already authored keys. Here
+    the completed mesh is read-only. The decoded-asset audit additionally
+    checks in-between frames, combined expressions and transported normals.
     """
-    from scipy.sparse import csr_matrix
-    from scipy.sparse.csgraph import dijkstra
-
-    p = frame.local(skin.xyz) * 1000
-    d = skin.morph @ frame.rotation.T * 1000
-    lip = anchors(skin, feature_loops(h)[2])
     faces = lip_faces(h, skin)
-    ids, local = np.unique(faces, return_inverse=True)
-    local = local.reshape(faces.shape)
-    radial = unit(np.column_stack((p[:, 0] * 0.045, np.zeros(len(p)), np.ones(len(p)))))
-    az, el = np.meshgrid(np.arange(-76, 77, 4), np.arange(-68, 69, 4))
-    planes = polar(az.ravel(), el.ravel())
-    planes = planes[planes[:, 2] > 0.32]
-    slope = radial[ids] @ planes.T
-    correction = np.zeros(d.shape[:2])
-    reserve = 1.16
-    # Jaw, opposing smiles, lip elevation and depression can all coexist.
-    # Round and press controls compete for the same lip tissue. Also solve
-    # every isolated action at its entire unit excursion.
-    limits = np.array(
-        [
-            1.0
-            if k.startswith(("jawOpen", "mouthSmile", "mouthLowerDown", "mouthUpperUp"))
-            else 0.85
-            if k in ("mouthFunnel", "mouthPucker")
-            else 0.0
-            if k.startswith("jaw") or k == "tongueOut"
-            else 0.08
-            for k in CHANNELS
-        ]
-    )
-    for actor in (*arches, tongue):
-        q = frame.local(actor.xyz) * 1000
-        move = actor.morph @ frame.rotation.T * 1000
-        support = (q @ planes.T).max(0)
-        room = p[ids] @ planes.T - support - reserve
-
-        # For a linearly moving triangle the support along any fixed axis
-        # is convex, hence bounded above by the chord between endpoints.
-        def inward(i, q=q, move=move, support=support):
-            change = (q + move[i]) @ planes.T if move[i].any() else None
-            drift = change.max(0) - support if change is not None else 0.0
-            return np.maximum(0, drift - d[i, ids] @ planes.T)
-
-        single, joint = np.zeros_like(room), np.zeros_like(room)
-        for i, key in enumerate(CHANNELS):
-            # The extended blade travels through the open aperture. It is
-            # checked against the complete rolled rim in the tongue sweep.
-            if key == "tongueOut" and actor is tongue:
-                continue
-            loss = inward(i)
-            single = np.maximum(single, loss)
-            joint += loss * limits[i]
-        loss = np.maximum(single, joint)
-        deficit = np.where((room >= 0) & (slope > 0.25), (loss - room) / slope.clip(0.25), np.inf)
-        cost = deficit[local].max(1)
-        axis = cost.argmin(1)
-        require(np.isfinite(cost.min(1)).all(), "Cannot separate the resting lips from " + actor.name)
-        pair = local, axis[:, None]
-        share = np.maximum(0, 1 - room[pair] / loss[pair].clip(1e-12)) / slope[pair]
-        for i, key in enumerate(CHANNELS):
-            if key == "tongueOut" and actor is tongue:
-                continue
-            np.maximum.at(correction[i], faces, inward(i)[pair] * share)
-
-    # Extend the correction a short geodesic distance into each fold. The
-    # upper and lower margins remain separate, with matched press targets.
-    edges = np.vstack([skin.faces[:, [k, (k + 1) % 3]] for k in range(3)])
-    i, j = np.unique(np.sort(edges, axis=1), axis=0).T
-    graph = csr_matrix((np.linalg.norm(p[i] - p[j], axis=1), (i, j)), shape=(len(p),) * 2)
-    distances = dijkstra(graph, directed=False, indices=ids, limit=16)
-    region = np.flatnonzero(distances.min(0) < 16)
-    for i, key in enumerate(CHANNELS):
-        if not correction[i].any():
-            continue
-        shift = correction[i]
-        paired = not key.startswith(_OPENING_ACTIONS)
-        if paired:
-            # The shared edge must be part of the support field before
-            # dilation. Copying the larger shift only at the end can turn
-            # an adjacent 0.8 mm fold inside out during a broad smile.
-            shift[lip] = shift[lip].max(0)
-        span = distances[:, region]
-        fade = 0.12 * span + 0.26 * np.maximum(0, span - 3.0)
-        shift[region] = np.maximum(0, (shift[ids, None] - fade).max(0))
-        if paired:
-            shift[lip] = shift[lip].max(0)
-    extra = correction[..., None] * radial[None]
-    # Preserve tissue thickness over the labiomental fold. The generic
-    # jaw plus smile retracts the mentum through the fitted oral floor.
-    # Keep the wet edge and the entire resting surface fixed.
-    x, y, z = p.T
-    face = ~h.g["mouth_sock"][skin.source]
-    face[lip] = False
-    chin = smooth(-71, -86, y) * smooth(-126, -104, y) * smooth(32, 14, abs(x)) * smooth(4, 29, z) * face
-    extra[CHANNELS.index("jawOpen"), :, 2] += 3.0 * chin
-    extra[CHANNELS.index("tongueOut"), :, 2] += 2.45 * chin
-    fold = smooth(-68, -78, y) * smooth(-119, -92, y) * smooth(36, 16, abs(x)) * smooth(3, 26, z) * face
-    for suffix, sign in (("Left", 1), ("Right", -1)):
-        w = 1.9 * fold * smooth(-14, 14, x * sign)
-        extra[CHANNELS.index("mouthSmile" + suffix)] += np.c_[0.015 * x * w, -0.2 * w, w]
-    cheek = smooth(20, 30, abs(x)) * smooth(56, 39, abs(x)) * smooth(1, 12, z)
-    cheek *= smooth(-98, -76, y) * smooth(-37, -68, y) * face
-    # The moving commissure narrows by over 14 mm with a simultaneous
-    # full funnel and pucker. Maintain buccal thickness over the vestibule
-    # in that combination without altering the deliberately closed rim.
-    for name in ("mouthFunnel", "mouthPucker"):
-        extra[CHANNELS.index(name)] += 1.42 * np.c_[cheek * np.sign(x), np.zeros_like(x), 0.24 * cheek]
-    skin.morph += extra @ frame.rotation * 0.001
-    print("Oral support planes", len(faces), "max correction (mm)", correction.max())
+    exterior = faces[(skin.uv[faces, 1] > 0.10).all(1)]
+    rest = frame.local(skin.xyz) * 1000
+    a, b, c = rest[exterior].transpose(1, 0, 2)
+    bind = np.cross(b - a, c - a)
+    minimum = np.inf
+    for key in (None, *CHANNELS):
+        pose = {} if key is None else {key: 1.0}
+        xyz = frame.local(deform(skin, pose)) * 1000
+        a, b, c = xyz[exterior].transpose(1, 0, 2)
+        cross = np.cross(b - a, c - a)
+        require((cross[:, 2] > 0).all() and ((cross * bind).sum(1) > 0).all(), f"Lip reversal at {key}")
+        for actor in (*arches, tongue):
+            other = frame.local(deform(actor, pose)) * 1000
+            gap, contacts = surface_clearance(xyz[faces], other[actor.faces])
+            require(not contacts and gap >= 1.0, f"{actor.name} at {key} clears lip by {gap:.4f} mm")
+            minimum = min(gap, minimum)
+    print(f"Oral surface clearance {minimum:.3f} mm over {len(faces)} final triangles")
 
 
 def bound_to_surface(part, where, cam):
@@ -1262,11 +1140,7 @@ def tear_line(h, skin, bindings):
         blink = CHANNELS.index("eyeBlinkLeft" if not side else "eyeBlinkRight")
         displacements[blink] -= offset.reshape(-1, 3)
         ds.append(displacements)
-        # The shared eye material adds a UV-dependent slope designed for
-        # a flat strip. The physical meniscus already has a 90 degree arc.
-        # Reserve the middle fifth of V for a residual of at most 7.1
-        # degrees per edge while retaining the subpixel roughness filter.
-        maps.append(np.column_stack((np.repeat(u, 3), np.tile([0.4, 0.5, 0.6], len(u)))))
+        maps.append(np.column_stack((np.repeat(u, 3), np.tile([0.0, 0.5, 1.0], len(u)))))
     bindings["Eye_TearLine"] = {
         "idx": np.repeat(np.vstack(supports), 3, axis=0),
         "weights": np.tile([0.78, 0.22], (sum(map(len, strips)), 1)),
@@ -1319,12 +1193,11 @@ def fiber_parts(h, skin, cams, bindings):
             else:
                 row = third[0] if upper else third[1]
                 row = anchors(skin, row if sign == 1 else h.mirror[row])
-                # The nasal third of the lower lid is almost bare. Divide
-                # the wider central intervals instead of extending the fan
-                # all the way to the tear duct.
-                j = np.arange(5, 19) if upper else np.arange(7, 19)
+                # End the lower follicles before the rolling temporal fold.
+                # Split the widest central span to keep the density even.
+                j = np.arange(5, 19) if upper else np.arange(7, 18)
                 weights = np.tile([[1.0, 0.0], [0.0, 1.0]], (count, 1))
-                for k in (5, 8) if upper else ():
+                for k in (5, 8) if upper else (3,):
                     j = np.insert(j, k, j[k])
                     weights[2 * k + 1 : 2 * k + 3] = 0.5
                 idx = np.repeat(np.column_stack((row[j], row[j + 1])), 2, axis=0)
@@ -1349,11 +1222,11 @@ def fiber_parts(h, skin, cams, bindings):
                 y = t * up * variation + 0.00030 * np.sin(np.pi * t)
                 z = np.zeros_like(x)
             else:
-                length = (0.00825 if upper else 0.00425) * spread * variation
+                length = (0.00825 if upper else 0.00385) * spread * variation
                 if upper:
                     length *= 0.37 + 0.63 * smooth(0, 0.40, a)
                 else:
-                    length *= (0.40 + 0.60 * smooth(0, 0.39, a)) * (1 - 0.26 * smooth(0.81, 1, a))
+                    length *= (0.20 + 0.80 * smooth(0, 0.44, a)) * (1 - 0.29 * smooth(0.79, 1, a))
                 sweep = a - 0.29 + rng.uniform(-0.085, 0.085, a.shape)
                 x = sign * length * (1.03 if upper else 0.94) * sweep * t**1.17
                 if upper:
@@ -1384,6 +1257,9 @@ def fiber_parts(h, skin, cams, bindings):
             morph = np.repeat(dn[:, :, None], rows, axis=2)
             if brow:
                 morph[:, :, 1:] = bary(skin.morph[:, support], coeff).reshape(52, *ridge.shape)
+                # Distal samples can pick up a cheek triangle below the
+                # arch. Both fallback cards follow only the brow and lids.
+                morph[[not k.startswith(("brow", "eye")) for k in CHANNELS]] = 0
             if upper:
                 blink = CHANNELS.index("eyeBlink" + ("Left" if side == "L" else "Right"))
                 # Lash root stays on the rim, the distal arc follows lid roll.
@@ -1469,29 +1345,30 @@ def caruncles(h, skin):
     station = 3.0 * u[:, 0]
     station[: widths[0]] = 0.18
     theta = np.deg2rad(np.linspace(-120, 48, widths[-1]))
-    station[-widths[-1] :] = 2.65 + 0.8 * np.cos(theta)
+    station[-widths[-1] :] = 2.85 + 0.63 * np.cos(theta)
     i = station.astype(int)
     fraction = (station - i)[:, None]
     across = np.hstack((1 - t, t))
     blend = np.hstack(((1 - fraction) * across, fraction * across))
     cross = np.sin(np.pi * t)
-    dome = 0.00020 * cross * np.sin(0.95 * np.pi * u**1.58)
+    dome = 0.00014 * cross * np.sin(0.95 * np.pi * u**1.58)
     pp, mm, uv, normals_, faces = [], [], [], [], []
     for j, suffix in enumerate(("Left", "Right")):
         ids = anchors(skin, h.mirror[ring] if j else ring)
         span = np.hstack((ids.T[i], ids.T[i + 1]))
         p = bary(skin.xyz[span], blend)
         d = bary(skin.morph[:, span], blend)
-        # Round the papilla into the deeper, curved conjunctival fold.
+        # Lift the extending plica clear of the fold, then curl its free
+        # edge back into the tear lake. Keep the narrow duct anchored.
         offset = dome * np.array([0.12 if not j else -0.12, -0.16, 1.0])
-        offset[:, 2:] -= 0.00025 * u**4 * cross**0.62
+        offset[:, 2:] += 0.00016 * u**2 - 0.00032 * u**4 * cross**0.62
         q = p + offset
         blink = CHANNELS.index("eyeBlink" + suffix)
         # Retract the free edge behind the seam into the tear lake.
         # Preserve a small, finite surface at the end of the closure.
-        duct = ids[0, 2]
-        shut = skin.xyz[duct] + skin.morph[blink, duct] + [0, 0.00120, -0.00052]
-        d[blink] = shut + 0.10 * (q - q.mean(0)) - q
+        duct = ids[0, 3]
+        shut = skin.xyz[duct] + skin.morph[blink, duct] + [0, 0.00039, -0.00035]
+        d[blink] = shut + 0.08 * (q - q.mean(0)) - q
         # A smooth meniscus wraps the free edge, even across the few
         # triangles available for the papilla.
         slope = (0.63 - u**2) * (1.23 if j else -1.23)
@@ -1538,64 +1415,194 @@ def curved_clusters(base, morph, norm, idx, weights, sign):
     return base, morph, n, idx, weights, uv
 
 
-def socket_lining(h, head, centers, frame, eyes):
-    """Close each oblique sightline between the mobile globe and the lid.
+# Match the mean linear color of the decoded sclera at its visible return.
+CONJUNCTIVA_COLOR = (0.647, 0.545, 0.511, 1.0)
+CONJUNCTIVA_ROUGHNESS = 0.45
 
-    Use the 40 actual marginal vertices per eye. The recessed return is
-    independent of ocular rotation. The first row follows the lid exactly.
+
+def _socket_hoops(sign):
+    """Bulbar fold and fornix, in mm relative to the eye pivot.
+
+    The front lip overlaps the pigment disk in projection. Its depth
+    keeps the chords outside the swept cornea, even on a side glance.
     """
-    rim = feature_loops(h)[0]
-    rim = np.r_[rim[0], rim[1, -2:0:-1]]
+    t = np.arange(20) * np.pi / 10
+    u = np.sin(t)
+    x, y = -13.2 * np.cos(t), 10.1 * u - 0.52
+    r = APEX_MM + 0.61 + 0.50 * abs(u)
+    front = np.c_[x, y, np.sqrt(r**2 - x**2 - y**2)]
+    front[[18, 19, 0, 1, 2]] = [
+        [-10.40, -6.12, 6.68],
+        [-10.18, -4.98, 7.22],
+        [-10.69, -3.15, 7.25],
+        [-11.08, -0.72, 7.50],
+        [-10.75, 1.92, 8.20],
+    ]
+    front[8:14] = [
+        [10.82, 2.28, 7.74],
+        [12.50, 1.15, 4.12],
+        [11.10, -1.05, 7.40],
+        [12.66, -2.85, 3.20],
+        [10.13, -4.61, 7.48],
+        [7.78, -8.93, 7.52],
+    ]
+    # Spend fewer samples above and below the aperture. The six saved
+    # vertices support the temporal lid fan and both posterior returns.
+    fornix = [
+        [-14.29, -1.95, -0.40],
+        [-14.39, 6.65, -0.95],
+        [-14, 19, -5.75],
+        [0, 23, -6],
+        [13, 20, -5.75],
+        [14.48, 10.68, -5.48],
+        [14, 2.10, -3.48],
+        [13.21, -1.00, 0.40],
+        [13.55, -3.85, -3.50],
+        [13.70, -11, -6.40],
+        [11.76, -16.99, -9],
+        [0, -23, -6],
+        [-14, -19, -5.75],
+        [-12.60, -8.40, -1.20],
+    ]
+    canthus = [12.07, -1.05, 6.20]
+    # Turn back inside the projected silhouette before joining the pole.
+    y = np.array([-5.75, -1.05, 3.65])
+    medial = np.c_[-np.sqrt(11.12**2 - y**2), y, np.full(3, -7.70)]
+    temporal = [[10.96, 2.65, -7.86], [10.00, -5.10, -7.86]]
+    return np.vstack((front, fornix, canthus, medial, temporal, [0, 0, -24])) * [sign, 1, 1]
+
+
+def _socket_triangles():
+    """Join the 40 lid samples to the bulbar fold, fornix and rear cap."""
+    faces = []
+
+    def stitch(loop, tips, stops):
+        # Each tip fans over the loop up to its stop. A repeated stop
+        # advances along the inner contour without consuming a rim edge.
+        edges = iter(loop)
+        a = next(edges)
+        for j, (tip, stop) in enumerate(zip(tips, stops, strict=True)):
+            faces.append((a, tip, tips[j - 1]))
+            while a != stop:
+                b = next(edges)
+                faces.append((a, b, tip))
+                a = b
+
+    # The temporal rim (15..25) meets the canthus at 74. Split off
+    # this fan so that 50 can follow the globe independently on blink.
+    stitch(
+        [37, 38, 39, *range(38)],
+        [*range(40, 49), 50, 74, 50, *range(52, 60)],
+        [1, 3, 5, 7, 9, 11, 13, 14, 15, 15, 25, 25, 26, 27, 29, 31, 33, 35, 37, 37],
+    )
+    faces.extend(((48, 50, 49), (49, 50, 51), (50, 52, 51)))
+    stitch(
+        [*range(40, 50), *range(51, 60), 40],
+        range(60, 74),
+        [41, 43, 44, 46, 47, 49, 49, 51, 51, 53, 54, 56, 57, 40],
+    )
+    # Shield the pole with the two returns. A direct fan from the
+    # equator exposes the rear cap through the corners at oblique yaw.
+    faces.extend(((73, 60, 75), (60, 76, 75), (60, 61, 76), (61, 77, 76)))
+    faces.extend(((65, 66, 78), (66, 67, 68), (66, 68, 78), (68, 79, 78), (68, 69, 79)))
+    rear = [75, 76, 77, *range(61, 66), 78, 79, *range(69, 74), 75]
+    faces.extend((a, b, 80) for a, b in itertools.pairwise(rear))
+    return np.array(faces)
+
+
+def _socket_uv(rel, sign, inward):
+    """Unroll the canthal folds in the orbital chart (0.02 UV per mm)."""
+    x, y = rel[:, :2].T.copy()
+    x *= sign
+    # A planar projection doubles back at the equator. Give each turn
+    # its own U station, from the lid rim through the posterior return.
+    x[1:3] = [-14.30, -13.60]
+    x[3:11] = x[30:37] = -12.60
+    # The lower medial rim dips at 37. Keep U increasing on the narrow
+    # triangle from 36 to 58 that becomes visible near profile.
+    x[37] = -12.40
+    x[11:16] = x[25:30] = 11.75
+    x[40:46] = x[55:60] = -11.30
+    x[46:55] = 11.30
+    x[[49, 51]] = 11.20
+    x[60:63] = x[72:74] = -11.10
+    x[64:71] = 11.10
+    x[67] = 11.15
+    x[74] = 12.05
+    x[75:78], x[78:80] = -10.95, 10.95
+    # Follow the upper lid at its steepest inward glance. Route the
+    # top and bottom of the rim outside the fold, and the rear cap
+    # inside it, so even the triangles exposed in profile stay ordered.
+    y[:16] += inward[:16, 1]
+    y[10:12], y[29:31] = 11.0, -12.0
+    y[31:37] -= 0.50
+    y[62:65], y[65] = 8.50, 7.50
+    y[69], y[70:73] = -8.50, -9.40
+    return 0.5 + np.c_[x * sign, y] * [0.02, -0.02]
+
+
+def socket_lining(h, head, pivots, frame):
+    """Close the socket with an annulus sharing the exact skinned lid rim."""
+    margin = feature_loops(h)[0]
+    rim = np.r_[margin[0], margin[1, -2:0:-1]]
     verts, faces, ns, ds, maps = [], [], [], [], []
-    for i, s in enumerate((1, -1)):
-        ids = anchors(head, rim if i == 0 else h.mirror[rim])
-        center = centers[i]
-        eye = h.g["left_eye" if not i else "right_eye"]
-        axis = unit(eyes[eye & h.g["pupils"]].mean(0) - center)
-        side = unit(np.cross(frame.rotation[1], axis))
-        basis = np.stack((side, np.cross(axis, side), axis))
-        radius = 1000 * np.median(np.linalg.norm(eyes[eye & h.g["eye_exteriors"]] - center, axis=1))
-        t = np.arange(20) * np.pi / 10
-        u, v = np.sin(t), -s * np.cos(t)
-        # Sweep an elliptical return in the fitted optical frame. The short
-        # intermediate hoop stays between the wet shell and the mobile skin.
-        x, y = (radius + 0.65) * v, radius * 0.67 * u
-        z = np.sqrt((radius + 1.62) ** 2 - x * x - y * y)
-        z += 0.22 * u.clip(0)
-        # Recess both commissures so the two short spans into the
-        # tear duct cannot fold back on each other in diagonal gaze.
-        z -= 0.82 * smooth(0.32, 1, abs(v))
-        z -= 1.58 * smooth(0.32, 1, s * v) * smooth(0.45, -0.24, u)
-        x -= 0.66 * s * smooth(0.906, 1, s * v)
-        inner = np.column_stack((x, y, z))
-        back = np.column_stack((radius * 1.23 * v, radius * 1.62 * u, -8.0 * np.ones_like(t)))
-        interior = np.vstack((inner, back, [0.0, 0.0, -24.0])) @ basis
-        xyz = np.vstack((head.xyz[ids], center + interior * 0.001))
-        d = np.zeros((52, len(xyz), 3), np.float32)
+    for i, sign in enumerate((1, -1)):
+        ids = anchors(head, rim if not i else h.mirror[rim])
+        center = pivots[i]
+        interior = _socket_hoops(sign)
+        xyz = np.vstack((head.xyz[ids], center + interior @ frame.rotation * 0.001))
+        d = np.zeros((len(CHANNELS), len(xyz), 3), float)
         d[:, :40] = head.morph[:, ids]
-        blink = CHANNELS.index("eyeBlinkLeft" if i == 0 else "eyeBlinkRight")
-        up = u.clip(0)[:, None]
-        d[blink, 40:60] += 0.00135 * up * axis
-        suffix = "Left" if i == 0 else "Right"
-        d[CHANNELS.index("eyeLookDown" + suffix), 40:60] += (
-            0.00100 * up + 0.00071 * (-u).clip(0)[:, None] ** 4
-        ) * axis
-        d[CHANNELS.index("eyeLookUp" + suffix), 40:60] += 0.00115 * up**2 * axis
-        # As the cheek rises the lower return must recede. Use the signed
-        # latitude so both halves tilt together around the canthal axis.
-        d[CHANNELS.index("eyeSquint" + suffix), 40:60] += 0.00032 * u[:, None] * axis
-        # Three triangles per pair of rim segments. The cap beyond the
-        # equator never passes between the visible sclera and the camera.
-        f = []
-        for j in range(20):
-            a, b, c = j * 2, j * 2 + 1, (j * 2 + 2) % 40
-            e, k = 40 + j, 40 + (j + 1) % 20
-            f.extend(
-                ((a, b, e), (b, k, e), (b, c, k), (e, k, k + 20), (e, k + 20, e + 20), (e + 20, k + 20, 80))
-            )
-        n = unit(center - xyz)
-        f = use_winding(xyz, np.array(f), n)
-        uv = 0.5 + (xyz[:, :2] - center[:2]) * [20, -20]
+        suffix = ("Left", "Right")[i]
+        u = np.sin(np.arange(20) * np.pi / 10)
+        for name, gain in (
+            ("eyeBlink", 1.7),
+            ("eyeLookDown", 0.82),
+            ("eyeLookUp", -0.46),
+            ("browDown", -0.85),
+        ):
+            d[CHANNELS.index(name + suffix), 40:60] = gain * 0.001 * u.clip(0)[:, None] * frame.rotation[2]
+        d[CHANNELS.index("eyeSquint" + suffix), 40:60] = 0.0013 * u.clip(max=0)[:, None] * frame.rotation[2]
+        # The temporal fold retreats behind the narrowing aperture,
+        # keeping its free edge inside the paired lid trajectories.
+        blink = CHANNELS.index("eyeBlink" + suffix)
+        d[blink, 45] -= 0.00042 * frame.rotation[2]
+        d[CHANNELS.index("eyeLookDown" + suffix), 48:50] = 0
+        d[CHANNELS.index("eyeSquint" + suffix), 53] -= 0.00022 * frame.rotation[2]
+        look_in = CHANNELS.index("eyeLookIn" + suffix)
+        inward = np.array([[-0.07, 0, 0.02], [-0.045, -0.10, 0.08], [-0.087, 0, 0.055], [-0.08, -0.10, 0.04]])
+        d[look_in, [49, 50, 51, 74]] = (inward * [sign, 1, 1]) @ frame.rotation * 0.001
+        # Roll the leading lip a few degrees with the globe. This clears
+        # the oblique limbus without pulling a slit open in the front view.
+        for channel, edge, angles in (
+            (look_in, [40, 41], [-0.023, -0.020]),
+            (CHANNELS.index("eyeLookOut" + suffix), [48, 50, 52], [0.045, 0.027, 0.015]),
+        ):
+            rest = interior[np.array(edge) - 40]
+            x, y, z = rest.T
+            yaw = sign * np.array(angles)
+            c, s = np.cos(yaw), np.sin(yaw)
+            turned = np.c_[x * c + z * s, y, z * c - x * s]
+            d[channel, edge] = (turned - rest) @ frame.rotation * 0.001
+        fold = np.array([48, 49, 50, 51, 52, 74])
+        closed = np.array(
+            [
+                [11.67, 2.46, 7.38],
+                [12.52, 1.45, 4.05],
+                [12.10, -1.98, 5.97],
+                [12.63, -3.20, 3.30],
+                [11.47, -5.00, 6.15],
+                [13.18, -1.52, 1.20],
+            ]
+        )
+        d[blink, fold] = (closed * [sign, 1, 1] - interior[fold - 40]) @ frame.rotation * 0.001
+        f = use_winding(xyz, _socket_triangles(), unit(center - xyz))
+        rel = (xyz - center) @ frame.rotation.T * 1000
+        # Continue the scleral equator normal through the entire fold.
+        # Using the wall's depth here would turn the return away from light.
+        radius = np.linalg.norm(rel[:, :2], axis=1).clip(min=1.0)
+        n = unit(np.c_[rel[:, :2], 1.32 * radius]) @ frame.rotation
+        uv = _socket_uv(rel, sign, d[look_in, :40] @ frame.rotation.T * 1000)
         verts.append(xyz)
         ds.append(d)
         ns.append(n)
@@ -1690,16 +1697,14 @@ def triangle_distance_squared(a, b):
     return np.minimum(d2, np.where(inside, line, np.inf).min((1, 2)))
 
 
-def surface_clearance(a, b):
-    """Exact surface minimum in mm and number of touching triangle pairs.
+def _clearance_pairs(a, b):
+    # Direct evaluation is cheaper than constructing a spatial index for
+    # a handful of faces, and keeps the seam test usable with NumPy alone.
+    if len(a) * len(b) <= 256:
+        return np.indices((len(a), len(b))).reshape(2, -1)
 
-    A vertex pair gives an upper bound. Discard only boxes that cannot
-    improve it. All remaining pairs get the full bidirectional test.
-    """
     from scipy.spatial import cKDTree
 
-    a, b = np.asarray(a, float), np.asarray(b, float)
-    require(len(a) and len(b) and np.isfinite(a).all() and np.isfinite(b).all(), "Invalid surface")
     bound = cKDTree(a.reshape(-1, 3)).query(b.reshape(-1, 3))[0].min() + 1e-7
     lo, hi = a.min(1), a.max(1)
     low, high = b.min(1), b.max(1)
@@ -1710,15 +1715,28 @@ def surface_clearance(a, b):
     i, j = np.nonzero(overlap)
     gap = np.maximum(np.maximum(lo[i] - high[j], low[j] - hi[i]), 0)
     keep = np.sum(gap**2, axis=1) <= bound**2
-    d2 = triangle_distance_squared(a[i[keep]], b[j[keep]])
-    return float(np.sqrt(d2.min())), int((d2 <= 1e-12).sum())
+    return i[keep], j[keep]
 
 
-def lip_faces(h, head):
-    """Include both complete vermilion patches, wet margins and the adjacent skin ring."""
-    lip = h.g["upper_lip"] | h.g["lower_lip"]
-    lip[feature_loops(h)[2]] = True
-    return head.faces[lip[head.source[head.faces]].any(1)]
+def surface_clearance(a, b, *, topology=None):
+    """Exact surface minimum in mm and number of touching triangle pairs.
+
+    A vertex pair gives an upper bound. Discard only boxes that cannot
+    improve it. All remaining pairs get the full bidirectional test.
+    Optional welded indices exempt touches at a shared seam from the
+    contact count. The minimum still includes the shared boundary.
+    """
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    require(len(a) and len(b) and np.isfinite(a).all() and np.isfinite(b).all(), "Invalid surface")
+    i, j = _clearance_pairs(a, b)
+    d2 = triangle_distance_squared(a[i], b[j])
+    touches = d2 <= 1e-12
+    if topology is not None and touches.any():
+        left, right = topology
+        first = left[i[touches]]
+        second = right[j[touches]]
+        touches[touches] = ~(first[:, :, None] == second[:, None, :]).any((1, 2))
+    return float(np.sqrt(d2.min())), int(touches.sum())
 
 
 def aperture_mask(loop, shape):
@@ -1777,17 +1795,16 @@ def build_head(h, data, frame, cams, *, skin_vertices=3824):
     arches = [dental_arch(h, p, upper, frame) for upper in (True, False)]
     rear = bind_mouth_floor(h, skin, frame)
     tongue = floor_tongue(h, skin, frame, bindings)
-    solve_oral_clearance(h, skin, arches, tongue, frame)
-    _fit_lip_returns(h, fitted, frame, skin)
     line_mouth(h, skin, rear, frame, p, bindings)
     parts = [*eye_parts(h, p, frame), *arches, tongue]
     _close_lids(h, skin, frame)
+    solve_oral_clearance(h, skin, arches, tongue, frame)
     parts = [
         skin,
         *parts,
         tear_line(h, skin, bindings),
         caruncles(h, skin),
-        socket_lining(h, skin, data["joints"][2:], frame, p),
+        socket_lining(h, skin, data["joints"][2:], frame),
         *fiber_parts(h, skin, cams, bindings),
     ]
     count = sum(len(a.xyz) for a in parts)
@@ -1797,102 +1814,23 @@ def build_head(h, data, frame, cams, *, skin_vertices=3824):
     return parts, bindings
 
 
-IRIS_UV_CENTER = [0.5, 0.5]
-IRIS_UV_RADIUS = 0.19120844410828378
-
-
 def eye_map(h, front, side, mesh, glr):
-    """Photograph -> pupil-centered disk in the GNM nonuniform polar chart."""
-    import cv2
-
-    ids = mesh.source
-    uv = mesh.uv
-    r = np.linalg.norm(uv - IRIS_UV_CENTER, axis=1)
-    if abs(r[h.g["scleras"][ids]].min() - IRIS_UV_RADIUS) > 1e-5:
-        raise ValueError("Unexpected iris/sclera UV transition")
-    cy, cx = np.mgrid[:512, :512].astype(np.float32) + 0.5
-    x = (cx / 512 - 0.5) / IRIS_UV_RADIUS
-    y = (cy / 512 - 0.5) / IRIS_UV_RADIUS
-    radius = np.hypot(x, y)
-    angle = np.arctan2(y, x)
-    # The topology has closely spaced rings toward the limbus. Uniform
-    # scaling in UV space would produce an oversized pupil.
-    ref = h.xyz[ids]
-    center = ref[r.argmin()]
-    rr = np.linalg.norm(ref[:, :2] - center[:2], axis=1)
-    radial = np.unique(np.round(r, 4))
-    physical = np.array([np.median(rr[r.round(4) == a]) for a in radial])
-    radial = radial[:9]
-    lookup = np.interp(radius * IRIS_UV_RADIUS, radial, physical[: len(radial)])
-    l = lookup / np.interp(IRIS_UV_RADIUS, radial, physical[: len(radial)])
+    """Extract reference color in the frontal camera and synthesize a complete iris disk."""
+    sclera = h.g["scleras"][mesh.source]
+    radius = np.linalg.norm(mesh.uv - IRIS_UV_CENTER, axis=1)
+    require(abs(radius[sclera].min() - IRIS_UV_RADIUS) < 1e-5, "Unexpected iris/sclera UV transition")
     eye = h.g[("left" if side == "L" else "right") + "_eye"]
-    rim = glr["points"][0, eye[glr["ids"]]]
-    origin = rim.mean(0)
-    pixel_r = np.linalg.norm(rim - origin, axis=1).mean()
-    # Inpaint small blown reflectors in both pupil and stroma. Recover the
-    # lid-occluded cap from the lower hemisphere of the same iris.
-    dy, dx = np.mgrid[:1024, :768] - origin[::-1, None, None]
-    local = np.hypot(dx, dy) / pixel_r
-    glint = (local < 1) & ((front.max(2) > 168) | ((local < 0.36) & (front.max(2) > 100)))
-    mask = cv2.dilate(glint.astype(np.uint8), np.ones((3, 3), np.uint8))
-    clean = cv2.inpaint(front, mask, 3.0, cv2.INPAINT_NS).astype(np.float32)
-    # Continue the stroma behind a movable pupil. The photographed
-    # pupil itself is partly clipped by a reflector and is not concentric
-    # with the GLR disk to subpixel precision.
-    # Keep a 3% guard inside the observed limbus. Sampling the dark
-    # transition twice (photo and procedural ring) shrinks the stroma.
-    sample_r = pixel_r * np.maximum(0.97 * l, 0.405)
-    px = (origin[0] + sample_r * np.cos(angle)).astype(np.float32)
-    py = (origin[1] + sample_r * np.sin(angle)).astype(np.float32)
-    below = cv2.remap(clean, px, np.maximum(py, 2 * origin[1] - py).astype(np.float32), cv2.INTER_CUBIC)
-    observed = cv2.remap(clean, px, py, cv2.INTER_CUBIC)
-    pigment = mix(observed, below, smooth(-0.04, -0.47, y)[..., None])
-    # Restore attenuated stroma under the brow and interpolate small radial
-    # fiber detail between the source camera samples.
-    fine = (
-        np.sin(angle * 135 + np.cos(angle * 17) * 2 + l * 6)
-        + 0.75 * np.sin(angle * 201 + l * 7)
-        + 0.65 * np.cos(angle * 87 - l * 5)
-    )
-    pigment *= np.array([1.08, 1.13, 1.195])
-    pigment += (7.9 * fine + 3.8)[..., None]
-    gold = np.exp(-(((l - 0.45 - 0.035 * fine) / 0.119) ** 2))
-    pigment = mix(pigment, np.array([155.0, 136.0, 97.0]) + 10 * fine[..., None], 0.45 * gold[..., None])
-    # The GLR ring is the iris boundary. Preserve a soft, optically
-    # wider transition through the translucent peripheral cornea.
-    edge = radius + 0.0018 * fine
-    limbus = 0.38 * smooth(0.82, 0.95, l) + 0.62 * smooth(0.980, 1.063, edge)
-    pigment = mix(pigment, np.array([78.0, 86.0, 89.0]) + 3.4 * fine[..., None], limbus[..., None])
-    pigment = mix(np.array([7.0, 11.0, 15.0]), pigment, smooth(0.225, 0.31, l)[..., None])
-    pigment = np.minimum(pigment, [184, 196, 209])
-    tint = smooth(1.19, 2.28, abs(x))
-    lid = smooth(-0.25, -1.15, y)
-    # Break up fine capillaries toward both corners of the globe.
-    phase = 17 * angle + 1.7 * np.sin(x * 7 + 0.65 * np.sin(y * 12))
-    phase += 0.42 * np.sin(19 * x + 8 * y + (0.7 if side == "L" else 2.3))
-    vascular = np.exp(-(((np.sin(phase) + 0.3) * 10) ** 2)) * tint
-    sclera = (
-        np.array([207.0, 210.0, 213.0])
-        - np.array([18.0, 37.0, 40.0]) * tint[..., None]
-        # RealisticEyeMaterial restores these exact sRGB values before
-        # applying lid occlusion at the current gaze and blink.
-        - np.array([26.0, 28.0, 24.0]) * lid[..., None]
-        + np.array([6.0, -20.0, -11.0]) * vascular[..., None]
-    )
-    # The tear lake is attached to the lid. A nasal blotch painted on the
-    # rotating sclera would track the pupil through a horizontal gaze.
-    result = mix(pigment, sclera, smooth(1.053, 1.19, edge)[..., None])
-    return result
+    return iris_texture(front, glr["points"][0, eye[glr["ids"]]], side)
 
 
 def lip_margin(size, h, skin):
     """Trace both wet edges on the actual lip UV chart."""
     import cv2
 
-    ids = anchors(skin, feature_loops(h)[2])
-    uv = np.rint(skin.uv[ids] * size - 0.5).astype(np.int32)
+    ids = lip_loops(h).anchored(skin)
+    uv = [np.rint(skin.uv[row] * size - 0.5).astype(np.int32) for row in ids]
     outside = np.ones((size, size), np.uint8)
-    cv2.polylines(outside, list(uv), False, 0, 1)
+    cv2.polylines(outside, uv, False, 0, 1)
     distance = cv2.distanceTransform(outside, cv2.DIST_L2, 5) * (2048 / size)
     return smooth(17.4, 2.3, distance)
 
@@ -1939,9 +1877,9 @@ def mouth_maps():
     teeth = mix(gum, pearl, enamel[..., None]) * shade[..., None]
     y, x = (np.mgrid[:256, :256] + 0.5) / 256
     papilla = blur(rng.standard_normal(x.shape, dtype=np.float32), 0.6)
-    light = smooth(0.12, 0.74, y) * smooth(1.0, 0.73, y)
-    light *= 1 - 0.88 * smooth(0.22, 0.48, abs(x - 0.5))
-    hue = mix(np.array([61.0, 32.0, 33.0]), np.array([146.0, 76.0, 78.0]), light[..., None])
+    light = smooth(0.12, 0.69, y) * smooth(1.0, 0.84, y)
+    light *= 1 - 0.85 * smooth(0.26, 0.49, abs(x - 0.5))
+    hue = mix(np.array([65.0, 33.0, 34.0]), np.array([195.0, 115.0, 112.0]), light[..., None])
     groove = np.exp(-(((x - 0.5 + 0.004 * np.sin(19 * y)) / 0.029) ** 2))
     hue += ((7 + 8 * light) * papilla - 11 * groove * light)[..., None]
     return {"teeth_gums": teeth, "tongue": hue}

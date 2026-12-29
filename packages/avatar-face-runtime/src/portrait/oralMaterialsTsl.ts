@@ -1,8 +1,29 @@
 import {
-  Color, MeshPhysicalNodeMaterial, type ColorRepresentation, type Material, type Node, type Texture,
+  Color, MeshPhysicalNodeMaterial, PhysicalLightingModel,
+  type ColorRepresentation, type Material, type Node, type NodeBuilder, type Texture,
 } from 'three/webgpu';
 import { color, float, luminance, mix, smoothstep, texture, uniform, uv, vec3 } from 'three/tsl';
 import { clamp01 } from '../arkitNames.js';
+import { lipOpeningLimit } from '../speechCalibration.js';
+
+/** Visible oral aperture in rig units. The incisors and tongue receive light on
+ * parted, rounded (OW/UW), and dental (TH) shapes, but never through a sealed lip seam. */
+export function computeLipAperture(
+  values: ArrayLike<number> | undefined, dictionary: Readonly<Record<string, number>> | undefined,
+): number {
+  if (!values || !dictionary) return 0;
+  const read = (key: string) => clamp01(values[dictionary[key] ?? -1] ?? 0);
+  const jaw = read('jawOpen'), close = read('mouthClose');
+  const parted = Math.min(
+    1,
+    0.29 * (read('mouthUpperUpLeft') + read('mouthUpperUpRight'))
+      + 0.24 * (read('mouthLowerDownLeft') + read('mouthLowerDownRight'))
+      + 0.09 * (read('mouthStretchLeft') + read('mouthStretchRight'))
+      + 0.45 * read('mouthFunnel')
+      + 0.25 * read('tongueOut'),
+  );
+  return clamp01((jaw + (1 - jaw) * parted) * (1 - close) * lipOpeningLimit(close));
+}
 
 export type RealisticOralPart = 'enamel' | 'gum' | 'tongue' | 'teethGums';
 
@@ -43,14 +64,40 @@ function papillae() {
   return bump.sub(0.18).mul(smoothstep(0.24, 0.85, p.fwidth().length()).oneMinus());
 }
 
+/** Light-responsive oral cavity bounce: scales warm interreflection by received studio light. */
+export class RealisticOralLightingModel extends PhysicalLightingModel {
+  private readonly oral: RealisticOralMaterial;
+  private readonly bounceFactor: Node<'float'>;
+
+  constructor(oral: RealisticOralMaterial, bounceFactor: Node<'float'>) {
+    super(oral.clearcoat > 0);
+    this.oral = oral;
+    this.bounceFactor = bounceFactor;
+  }
+
+  override indirect(builder: NodeBuilder): void {
+    super.indirect(builder);
+    const { reflectedLight } = builder.context as {
+      reflectedLight: { directDiffuse: Node<'vec3'>; indirectDiffuse: Node<'vec3'> };
+    };
+    // Scale oral bounce strictly by received light so it vanishes in an unlit scene
+    // and adapts naturally to warm studio light color temperature and exposure.
+    const received = reflectedLight.directDiffuse.add(reflectedLight.indirectDiffuse);
+    const bounce = received.mul(this.oral.uOralBounceColor.rgb)
+      .mul(this.bounceFactor).mul(this.oral.uOralBounceStrength.max(0));
+    reflectedLight.indirectDiffuse.addAssign(bounce);
+  }
+}
+
 /** Shared, opaque oral shading. Moisture uses a narrow dielectric coat so
  * the incisal lift needs neither a second draw nor a transmission pass. */
 export class RealisticOralMaterial extends MeshPhysicalNodeMaterial {
   readonly part: RealisticOralPart;
   readonly upperArch: boolean;
   readonly uJawOpen = uniform(0).setName('uJawOpen');
-  readonly uOralBounceColor = uniform(new Color('#f58379')).setName('uOralBounceColor');
-  readonly uOralBounceStrength = uniform(0.085).setName('uOralBounceStrength');
+  readonly uOralBounceColor = uniform(new Color('#f2a08f')).setName('uOralBounceColor');
+  readonly uOralBounceStrength = uniform(0.22).setName('uOralBounceStrength');
+  private bounceFactor!: Node<'float'>;
 
   constructor(options: RealisticOralMaterialOptions = { part: 'teethGums' }) {
     super();
@@ -69,6 +116,7 @@ export class RealisticOralMaterial extends MeshPhysicalNodeMaterial {
     this.setupOralNodes();
   }
 
+  /** Accepts effective lip aperture. A jaw-only value remains valid. */
   setJawOpen(value: number): void {
     this.uJawOpen.value = clamp01(value);
   }
@@ -116,8 +164,9 @@ export class RealisticOralMaterial extends MeshPhysicalNodeMaterial {
       const pigment = sample ?? mix(gum, enamel, tooth);
       const tone = u.floor().mul(4.1).sin().mul(0.026).mul(tooth);
       const incisal = smoothstep(0.63, 0.87, uv().y).mul(smoothstep(0.9, 1, uv().y).oneMinus()).mul(tooth);
+      // Softened warm-neutral translucent incisal lift so enamel looks natural under warm studio light.
       tissue = pigment.mul(vec3(1).add(vec3(0.55, 0.15, -1).mul(tone)))
-        .add(vec3(0.022, 0.035, 0.052).mul(incisal));
+        .add(vec3(0.014, 0.017, 0.021).mul(incisal));
       this.roughnessNode = mix(float(0.30), float(0.16), tooth);
       this.iorNode = mix(float(1.37), float(1.54), tooth);
     }
@@ -128,7 +177,11 @@ export class RealisticOralMaterial extends MeshPhysicalNodeMaterial {
     this.colorNode = pigment.mul(visibility);
     this.specularIntensityNode = visibility;
     this.clearcoatNode = visibility.mul(this.clearcoat);
-    this.emissiveNode = pigment.mul(this.uOralBounceColor.rgb).mul(bounce).mul(this.uOralBounceStrength.max(0));
+    this.bounceFactor = bounce;
+  }
+
+  override setupLightingModel(): RealisticOralLightingModel {
+    return new RealisticOralLightingModel(this, this.bounceFactor);
   }
 }
 

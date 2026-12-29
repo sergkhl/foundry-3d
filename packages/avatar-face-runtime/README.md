@@ -16,13 +16,14 @@ import {
   ARKIT_COUNT, NeuralFaceClient, composeAvatarFaceFrame,
 } from '@foundry-3d/avatar-face-runtime'
 
-const client = new NeuralFaceClient()
+const client = new NeuralFaceClient({ speechProfile: 'realistic-female-v1/lam-int8' })
 const projectionScratch = new Float32Array(ARKIT_COUNT)
 const weights = composeAvatarFaceFrame({})
 
 client.beginTurn(turnId)
 client.pushPcm24k(turnId, pcm16Bytes)
-client.injectFrames(turnId, startFrame, rawFrameBytes, 30)
+client.injectFrames(turnId, startFrame, rawFrameBytes, { fps: 30, calibration: 'raw-lam-int8' })
+client.injectWords(turnId, [{ text: 'now', startSec: 0.15, endSec: 0.55 }])
 
 const speech = client.sampleAt(playedSamples24k)
 composeAvatarFaceFrame({ frame, projectionScratch, speech, expression }, weights)
@@ -35,16 +36,74 @@ composeAvatarFaceFrame({ frame, projectionScratch, speech, expression }, weights
   30 Hz. `injectFramedPacket(turnId, bytes, fps)` accepts the default ComputeFabric
   WebSocket packet with a little-endian uint32 frame index and 52 payload bytes.
   `injectFloatFrames` accepts flat, frame-major `Float32Array` data.
+- All three injection methods accept a numeric frame rate or an options object.
+  Untagged neural frames keep the legacy raw LAM scale. Mark server DSP packets
+  with `{ source: 'dsp' }` and pre-scaled neural packets with
+  `{ calibration: 'full-scale' }`. Tags belong to each packet, including corrections.
+- The client calibrates raw LAM before combining sources. It owns the single
+  250 ms handoff from live DSP to neural speech. Mixed frames are full-scale.
+  The default mixing profile is `realistic-female-v1/lam-int8`. Select
+  `stylized-neko/lam-int8` or `stylized-explorer/lam-int8` on the client when
+  mixing for those rigs. With no explicit profile, DSP or timed word to mix,
+  the client returns the original tagged track for caller-side calibration.
 - For the full WebAudio path, call `dsp.configureAnalyser(analyser)` once on an
   `AudioFaceDsp` instance. Pass `dsp.sampleAnalyser(analyser, sampleRate, dt)`
   as the second argument to `sampleAt` or supply a `sampleDsp` callback at
-  construction. PCM alone enables a playback-aligned RMS fallback.
-- The DSP runs during the 250 ms neural fade-in and takes over immediately on
-  an underrun. Without a DSP or PCM input, missing predictions yield `null`.
-  Sampling reuses buffers. Use `copyAudioFaceFrame` for retained frames.
-- `NeuralFaceClient` is a lightweight server-streamed ARKit-52 frame timeline
-  paired with `AudioFaceDsp` / PCM fallback (no browser ONNX worker or remote
-  model downloads).
+  construction. The PCM fallback uses the same six spectral bands, sampled
+  at the playback cursor. A prediction gap falls back to live audio immediately.
+  With no speech data available, sampling returns `null`. Use `copyAudioFaceFrame`
+  when retaining frames across calls since sampling reuses buffers.
+
+### Word alignment and motion
+
+Word times are in seconds relative to the start of the turn. `injectWords`
+accepts incremental updates and replaces words with matching start times.
+The English spelling rules estimate pronunciation and vowel stress. For
+known phoneme boundaries, supply sorted non-overlapping `VisemeCue` values
+to `sampleVisemeCues`. The standalone solver is available from both the
+package root and the driver entry point.
+
+```ts
+import { TutorFaceDriver, VisemeTimeline, fuseVisemeWithSpeech } from '@foundry-3d/avatar-face-runtime/driver'
+
+const timeline = new VisemeTimeline()
+const driver = new TutorFaceDriver({ speechProfile: 'realistic-female-v1/lam-int8' })
+timeline.beginTurn(turnId)
+timeline.pushWords(turnId, timedWords)
+const shape = timeline.sampleAt(playedSamples24k / 24000)
+const speech = fuseVisemeWithSpeech(shape, audioFrame)
+const pose = driver.update({ dt, speech })
+driver.applyToRig(targets)
+```
+
+Use the shape directly for text-only playback. Measured silence attenuates
+fused speech. The timeline, neural client and PCM analyzer mark eased samples
+as `timed` so the driver can follow brief consonants. A static target from
+`createVisemeFrame` uses the full spring response. Pass `dt: 0` for an immediate
+snapshot or `speech: null` for an eased release. Both `reducedMotion` and
+`paused` remove procedural offsets and return `pupilScale` to 1. Portrait
+controllers apply the signed eye pitch and pupil scale to both eye materials.
+
+### PCM16 on the server
+
+```ts
+import { DeterministicPcmA2F } from '@foundry-3d/avatar-face-runtime'
+
+const analyzer = new DeterministicPcmA2F({ sampleRate: 24000 })
+const bytes = analyzer.analyze(pcm16)
+client.injectFrames(turnId, 0, bytes, { source: 'dsp', fps: analyzer.fps })
+```
+
+Input is mono PCM16 in an `Int16Array` or little-endian bytes. Batch analysis
+starts a new stream. For arbitrary chunks, concatenate the results of `push`
+and a final `flush()`. Both accept an optional callback for the reused float
+frame and its index. For one 30 Hz block (800 samples at 24 kHz), use
+`inferFrame(pcm16)` or `inferQuantizedFrame(pcm16, outputBytes, byteOffset)`.
+Use one analyzer per stream and `reset()` before reusing it. Acoustic inference
+estimates vowel effort and friction. Word or phoneme timing supplies finer
+distinctions such as tongue placement.
+
+### Frame composition
 
 Frame composition fills untracked gaze axes from the binocular angles. Explicit
 gaze controls take precedence. Each eye's vertical gaze is multiplied by

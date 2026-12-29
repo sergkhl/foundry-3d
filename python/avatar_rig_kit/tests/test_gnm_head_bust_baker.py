@@ -23,6 +23,7 @@ from avatar_rig_kit._gnm_runtime import EXTRA_DEPENDENCIES, THREE_LOAD
 from avatar_rig_kit.cage_baker import verify_linear_uastc_tint_mask
 from avatar_rig_kit.hair_card_gen import Scalp, curves_groom
 from avatar_rig_kit.normalize_humanoid_rig import _audit_rig
+from avatar_rig_kit.portrait_face import IRIS_UV_CENTER, IRIS_UV_RADIUS, aperture_mask
 from jsonschema import Draft202012Validator
 from PIL import Image, ImageDraw
 
@@ -59,7 +60,10 @@ SHADERS = {
     "hairShader": "avatar-hair",
     "defaultHairAlphaMode": "mask",
 }
-PLATES = {"qa_likeness_overlay.png", "qa_arkit52_sheet.png", "qa_portrait_sheet.png"}
+PRIVATE_PLATES = {"qa_likeness_overlay.png", "qa_portrait_sheet.png"}
+SYNTHETIC_PLATES = {"qa_arkit52_sheet.png", "qa_viseme_syllables_sheet.png"}
+PLATES = PRIVATE_PLATES | SYNTHETIC_PLATES
+SOURCES = ROOT / "assets-sources/tutors" / FOLDER.name
 MESHOPT = "EXT_meshopt_compression"
 BASIS = "KHR_texture_basisu"
 
@@ -133,7 +137,7 @@ def manifest():
 
 @pytest.fixture(scope="module")
 def qa():
-    path = FOLDER / "qa_report.json"
+    path = PHOTO.parent / "qa_report.json"
     if not path.is_file():
         pytest.skip("Local diagnostic qa_report.json is not present")
     return json.loads(path.read_text(encoding="ascii"))
@@ -270,6 +274,7 @@ def test_no_upload_clients_or_photo_in_runtime(packed, manifest, qa):
         assert digest(photo).encode() not in raw
     assert str(ROOT).encode() not in raw
     assert "reference" not in json.dumps(manifest)
+    assert b"landmarkBinding" not in raw and "landmarkBinding" not in json.dumps(manifest)
     assert all(image["mimeType"] == "image/ktx2" for image in packed.data["images"])
 
 
@@ -289,6 +294,26 @@ def test_optional_crown_follows_framing_contract(monkeypatch, tmp_path, allowed)
     expected = {"crownHeightM": 1.7196} if allowed else {}
     assert export._framing(doc) == {**export.FRAMING, **expected}
     assert "crownHeightM" not in export.FRAMING
+
+
+def test_framing_uses_world_gaze_height_independently_of_crown(monkeypatch, tmp_path):
+    from avatar_rig_kit import _gnm_export as export
+
+    contract = tmp_path / "contracts/tutor-bust.schema.json"
+    contract.parent.mkdir()
+    contract.write_text(json.dumps({"properties": {"framing": {"properties": {}}}}))
+    monkeypatch.setattr(export, "ROOT", tmp_path)
+    bones = {"leftEye": {"node": 2}, "rightEye": {"node": 0}}
+    doc = {
+        "nodes": [
+            {"translation": [-0.032, 0.053, 0.066]},
+            {"translation": [0, 1.531, 0.018], "children": [2, 0]},
+            {"translation": [0.032, 0.051, 0.066]},
+        ],
+        "extensions": {"VRMC_vrm": {"humanoid": {"humanBones": bones}}},
+    }
+    assert export._framing(doc) == {**export.FRAMING, "eyeHeightM": 1.583}
+    assert export.FRAMING["eyeHeightM"] == baker.EYE_ANCHOR[1]
 
 
 @pytest.mark.parametrize("skip", [False, True])
@@ -314,9 +339,9 @@ def test_publish_catalog_is_optional(monkeypatch, tmp_path, skip):
     monkeypatch.setattr(baker, "record", lambda name: {"verification": {}, "memory": {}})
     monkeypatch.setattr(baker, "manifest_for", lambda *_: {"sha256": digest(packed_glb)})
     monkeypatch.setattr(baker, "release_report", lambda *_: {"qaSheets": sorted(PLATES)})
-    for name in PLATES:
-        (work / name).write_bytes(name.encode())
     baker.publish()
+    assert {p.name for p in out.iterdir()} == {GLB.name, "manifest.json", "reference"}
+    assert json.loads((out / "reference/qa_report.json").read_bytes())["qaSheets"] == sorted(PLATES)
     files = json.loads(pin.read_bytes())["assets"][FOLDER.name]["files"]
     assert {library / f["path"] for f in files} == {out / GLB.name, out / "manifest.json"}
     assert digest(out / GLB.name) == digest(packed_glb)
@@ -387,6 +412,16 @@ def test_published_bust_is_self_contained_and_catalogued():
         else:
             assert file.name == GLB.name
     assert not any(file.suffix in {".npz", ".ktx2"} for file in FOLDER.iterdir())
+    assert not list(FOLDER.glob("qa_*"))
+
+
+def test_photo_and_synthetic_plate_destinations_are_disjoint():
+    assert baker.QA_PLATES == {
+        **{name: PHOTO.parent / name for name in PRIVATE_PLATES},
+        **{name: SOURCES / name for name in SYNTHETIC_PLATES},
+    }
+    proofs = {name for outputs in baker.PROOFS.values() for name in outputs if name.endswith(".png")}
+    assert proofs == PLATES
 
 
 def test_embedded_data_textures_and_wound_skin_attachments(packed, decoded, qa):
@@ -549,6 +584,28 @@ def test_all_actual_position_targets_decode_and_move_their_support(decoded):
     assert np.abs(targets(decoded, primitives["Tongue"])[CHANNELS.index("tongueOut")]).max() > 0.020
     assert np.abs(targets(decoded, primitives["Teeth_Gums_Lower"])[CHANNELS.index("jawOpen")]).max() > 0.01
     assert np.abs(targets(decoded, primitives["Eye_TearLine"])[blink]).max() > 1.0e-5
+
+
+def test_ocular_draws_have_no_oral_motion_and_brow_support_is_paired(decoded):
+    primitives = draws(decoded, "Head")
+
+    def support(name):
+        d = targets(decoded, primitives[name])
+        return {k for k, m in zip(CHANNELS, d, strict=True) if np.any(m)}
+
+    for name in ("Eye_TearLine", "Eye_Caruncle", "Eye_Conjunctiva"):
+        active = support(name)
+        assert active and all(k.startswith(("eye", "brow", "cheekSquint", "noseSneer")) for k in active)
+    left, right = support("Eyebrow_L"), support("Eyebrow_R")
+    assert all(k.startswith(("eye", "brow")) for k in left | right)
+
+    def opposite(k):
+        for a, b in (("Left", "Right"), ("Right", "Left")):
+            if k.endswith(a):
+                return k.removesuffix(a) + b
+        return k
+
+    assert {opposite(k) for k in left} == right
 
 
 def texture_data(doc, image):
@@ -784,7 +841,10 @@ def test_runtime_bindings_and_eye_uv_rings(packed, decoded, qa):
         assert mat["pbrMetallicRoughness"]["roughnessFactor"] == pytest.approx(0.52)
         assert mat["normalTexture"]["scale"] == pytest.approx(0.57)
     eyes = qa["runtimeHints"]["eyes"]
-    assert eyes["irisUvCenter"] == [0.5, 0.5] and 0.15 < eyes["irisUvRadius"] < 0.25
+    assert qa["runtimeHints"]["skin"]["oralLiningUvRect"] == [0.866, 0, 1, 0.063]
+    assert eyes["irisUvCenter"] == [0.5, 0.5] and 0.34 < eyes["irisUvRadius"] < 0.38
+    assert eyes["irisUvLinear"] is True and eyes["bakedLidShadow"] is False
+    _, bind = hierarchy(decoded.data["nodes"])
     assert materials["Eye_TearLine"]["extras"]["shader"] == "createRealisticTearLineMaterial"
     assert materials["Eye_TearLine"]["alphaMode"] == "BLEND"
     assert materials["Eye_Caruncle"]["extras"]["binding"] == "lid margins"
@@ -799,11 +859,33 @@ def test_runtime_bindings_and_eye_uv_rings(packed, decoded, qa):
             cornea["alphaMode"] == "BLEND" and cornea["extras"]["shader"] == "createRealisticCorneaMaterial"
         )
         assert cornea["extras"]["ior"] == pytest.approx(1.376)
+        for k in ("irisUvLinear", "bakedLidShadow"):
+            assert iris["extras"][k] is eyes[k]
         for k in ("irisUvCenter", "irisUvRadius"):
             assert iris["extras"][k] == eyes[k] == data["meshes"][0]["extras"][k]
         interior = streams(decoded, draws(decoded, "Head")["Eye_Interior_" + s])
         r = np.linalg.norm(interior["TEXCOORD_0"] - eyes["irisUvCenter"], axis=1)
         assert r.min() < 1.0e-6 and np.sum(np.isclose(r, eyes["irisUvRadius"], atol=2.0e-5)) >= 16
+        joint = next(j for j, node in enumerate(decoded.data["nodes"]) if node["name"] == name)
+        pivot = bind[joint, :3, 3]
+        disk = r < eyes["irisUvRadius"] + 1.0e-5
+        xy = (interior["POSITION"][disk, :2] - pivot[:2]) * 1000
+        uv = (interior["TEXCOORD_0"][disk] - eyes["irisUvCenter"]) / eyes["irisUvRadius"]
+        assert len(xy) >= 128
+        np.testing.assert_allclose(xy, uv * [5.55, -5.55], atol=0.001)
+        shell = streams(decoded, draws(decoded, "Head")["Eye_Cornea_" + s])
+        points = (shell["POSITION"] - pivot) * 1000
+        apex = points[points[:, 2].argmax()]
+        np.testing.assert_allclose(apex[:2], 0, atol=0.001)
+        sphere = np.median(np.linalg.norm(points, axis=1))
+        assert 11.5 < sphere < 12.5 and 1.0 < apex[2] - sphere < 1.3
+        # Independent sagittal reconstruction of the cap from the pole
+        # and an annulus just inside the curvature transition.
+        rho = np.linalg.norm(points[:, :2], axis=1)
+        sel = (rho > 3) & (rho < 5.3) & (points[:, 2] > 0)
+        depth = apex[2] - points[sel, 2]
+        fitted = (rho[sel] ** 2 + depth**2) / (2 * depth)
+        assert len(fitted) >= 24 and 8 <= fitted.min() <= fitted.max() <= 8.5
     for k in FIBERS:
         assert materials[k]["doubleSided"] and materials[k]["alphaMode"] == "BLEND"
         assert materials[k]["extras"]["binding"] == "barycentric"
@@ -825,25 +907,27 @@ def test_runtime_bindings_and_eye_uv_rings(packed, decoded, qa):
         assert mat["normalTexture"]["scale"] == 0 and mat["extras"]["rootDirection"] == "+V"
 
 
-def test_curved_meniscus_retains_its_arc_with_the_runtime_slope(decoded):
+def test_meniscus_full_uv_span_and_concave_circular_normals(decoded):
     tear = streams(decoded, draws(decoded, "Head")["Eye_TearLine"])
     a, b, c = tear["POSITION"].reshape(-1, 3, 3).transpose(1, 0, 2)
     assert np.median(np.linalg.norm(b - 0.5 * (a + c), axis=1)) > 0.00005
     n = tear["NORMAL"].reshape(-1, 3, 3)
     arc = np.arccos(np.clip((n[:, 0] * n[:, 2]).sum(1), -1, 1))
-    # Three's eye material applies another sine slope along the bitangent.
-    # Bound both signs to cover mirrored eyes and either UV orientation.
     v = tear["TEXCOORD_0"][:, 1].reshape(-1, 3)
-    assert np.all(np.diff(v, axis=1) > 0) and np.all(v[:, 1] == 0.5)
-    slope = np.abs(v * 2 - 1) * 0.65 * 0.95
-    residual = np.arcsin(slope[:, [0, 2]]).sum(1)
-    assert np.degrees(arc - residual).min() > 70
-    assert np.degrees(arc + residual).max() < 110
+    np.testing.assert_array_equal(v, np.tile([0.0, 0.5, 1.0], (len(a), 1)))
+    assert 88 < np.degrees(arc).min() <= np.degrees(arc).max() < 94
+    inward = 0.5 * (a + c) - b
+    assert np.all((inward * n[:, 1]).sum(1) > 0)
+    # Normals of a circular capillary section meet at one center.
+    radius = np.linalg.norm(c - a, axis=1) / (2 * np.sin(arc / 2))
+    centers = tear["POSITION"].reshape(-1, 3, 3) + n * radius[:, None, None]
+    assert np.linalg.norm(centers - centers[:, 1:2], axis=2).max() < 0.000001
 
 
 def test_skinning_primitive_integrity_and_uv_seam(decoded, qa):
     joints = [decoded.data["nodes"][i]["name"] for i in decoded.data["skins"][0]["joints"]]
     by_name = {}
+    weighted = set()
     for mesh in decoded.data["meshes"]:
         for key, p in draws(decoded, mesh["name"]).items():
             by_name[key] = a = streams(decoded, p)
@@ -858,6 +942,7 @@ def test_skinning_primitive_integrity_and_uv_seam(decoded, qa):
             assert np.all(a["WEIGHTS_0"] >= 0)
             np.testing.assert_allclose(a["WEIGHTS_0"].sum(1), 1.0, atol=1.0e-6)
             assert a["JOINTS_0"].max() < len(joints)
+            weighted.update(joints[i] for i in np.unique(a["JOINTS_0"][a["WEIGHTS_0"] > 0]))
             np.testing.assert_allclose(np.linalg.norm(a["NORMAL"], axis=1), 1.0, atol=1.0e-4)
             if "TANGENT" in a:
                 t = a["TANGENT"][:, :3]
@@ -867,6 +952,16 @@ def test_skinning_primitive_integrity_and_uv_seam(decoded, qa):
             if key in EYES:
                 target = "leftEye" if key.endswith("_L") else "rightEye"
                 assert np.all(a["JOINTS_0"][a["WEIGHTS_0"] > 0] == joints.index(target))
+    # Preserve the parent chain and the VRM forearm/hand endpoints used by wave.
+    assert set(joints) - weighted == {
+        "root",
+        "hips",
+        "spine",
+        "leftLowerArm",
+        "leftHand",
+        "rightLowerArm",
+        "rightHand",
+    }
     skin = by_name["Head"]
     neck = by_name["Neck"]
     scalp = {}
@@ -1029,34 +1124,38 @@ def test_fitted_cards_clear_the_crown_and_use_one_spring_per_strip():
         np.testing.assert_allclose(strip[:, -3:].sum(0), 1)
 
 
-def test_shared_skeleton_gaze_twists_vrm_core_and_springs(packed, decoded, manifest, qa):
+def test_bust_skin_gaze_vrm_core_and_springs(packed, decoded, manifest, qa):
     d = packed.data
     assert len(d["skins"]) == 1
     assert all(n.get("skin") == 0 for n in d["nodes"] if "mesh" in n)
     s = d["skins"][0]
     names = [d["nodes"][i]["name"] for i in s["joints"]]
-    assert manifest["rig"]["bones"] == names and len(set(names)) == len(names) <= 96
-    assert manifest["rig"]["hasGazeJoints"] and UPPER | {"root", "hips"} <= set(names)
+    spring_joints = {joint for chain in _gnm_hair.SPRINGS for joint in chain["joints"]}
+    assert manifest["rig"]["bones"] == names and len(set(names)) == len(names) == 38
+    assert manifest["rig"]["hasGazeJoints"] and UPPER | {"root", "hips"} | spring_joints == set(names)
     assert d["nodes"][s["skeleton"]]["name"] == "root"
     assert s["name"] == manifest["rig"]["standard"] == "humanoid-rig-v1-bust"
-    ext = {"VRMC_vrm", "VRMC_springBone", "VRMC_node_constraint"}
+    ext = {"VRMC_vrm", "VRMC_springBone"}
     assert ext <= set(d["extensionsUsed"]) and set(qa["pack"]["vrmExtensionsPreserved"]) == ext
     errors = []
     parents, bind = hierarchy(d["nodes"])
-    audit = _audit_rig(d, parents, bind, errors)
+    audit = _audit_rig(d, parents, bind, errors, bust=True)
     assert not errors and audit["zero_roll"]
     assert audit["total_skin_joints"] == len(names)
     vrm = d["extensions"]["VRMC_vrm"]
     assert vrm["specVersion"] == "1.0"
     humanoid = vrm["humanoid"]["humanBones"]
-    assert UPPER <= set(humanoid) and len(humanoid) >= 54
+    legs = {side + bone for side in ("left", "right") for bone in ("UpperLeg", "LowerLeg", "Foot")}
+    assert set(humanoid) == UPPER | {"hips"} | legs
+    assert all(humanoid[bone]["node"] not in s["joints"] for bone in legs)
     for name, v in humanoid.items():
         assert d["nodes"][v["node"]]["name"] == name
     eyes = [humanoid[k]["node"] for k in ("leftEye", "rightEye")]
     assert all(parents[i] == humanoid["head"]["node"] for i in eyes)
     assert bind[eyes, 1, 3].mean() == pytest.approx(manifest["framing"]["eyeHeightM"], abs=1.0e-6)
     assert 0.05 < bind[eyes[0], 0, 3] - bind[eyes[1], 0, 3] < 0.08
-    assert sum("VRMC_node_constraint" in n.get("extensions", {}) for n in d["nodes"]) == 4
+    assert "VRMC_node_constraint" not in d["extensionsUsed"]
+    assert all("VRMC_node_constraint" not in n.get("extensions", {}) for n in d["nodes"])
     inverse = decoded.array(decoded.data["skins"][0]["inverseBindMatrices"])
     np.testing.assert_allclose(
         bind[s["joints"]] @ inverse, np.broadcast_to(np.eye(4), inverse.shape), atol=2.0e-6
@@ -1064,7 +1163,7 @@ def test_shared_skeleton_gaze_twists_vrm_core_and_springs(packed, decoded, manif
     sb = d["extensions"]["VRMC_springBone"]
     assert [s["name"] for s in sb["springs"]] == manifest["rig"]["springBoneChains"]
     names = manifest["rig"]["springBoneChains"]
-    assert 6 <= len(set(names)) == len(names) <= 8
+    assert len(set(names)) == len(names) == 7
     assert names == [chain["name"] for chain in _gnm_hair.SPRINGS]
     assert sb["specVersion"] == "1.0" and sb["colliderGroups"]
     assert {d["nodes"][collider["node"]]["name"] for collider in sb["colliders"]} == {
@@ -1097,6 +1196,7 @@ def test_only_upper_body_studies_have_finite_looping_rotations(decoded, manifest
         for entry in anim["channels"]:
             target = entry["target"]
             joint = data["nodes"][target["node"]]["name"]
+            assert target["node"] in data["skins"][0]["joints"]
             assert target["path"] == "rotation" and joint in UPPER and joint not in active
             assert not joint.endswith("Eye")
             active.add(joint)
@@ -1138,6 +1238,16 @@ def test_paired_triangle_distance_handles_skew_parallel_and_piercing_edges():
     a = np.array([[[-3, 0, 0], [3, 0, 0], [0, 3, -1]]])
     b = np.array([[[0, -3, 2], [0, 3, 2], [1, 0, 5]]])
     np.testing.assert_allclose(baker.triangle_distance_squared(a, b), [4.0])
+
+
+def test_seam_contact_excludes_only_the_joined_triangles():
+    from avatar_rig_kit.portrait_face import surface_clearance
+
+    a = np.array([[[0, 0, 0], [1, 0, 0], [0, 1, 0]]])
+    b = np.array([[[0, 0, 0], [0, 0, 1], [-1, 0, 0]], [[0.2, 0.2, 1], [0.2, 0.2, -1], [1, 0, 1]]])
+    indices = np.array([[0, 1, 2]]), np.array([[0, 3, 4], [5, 6, 7]])
+    assert surface_clearance(a, b) == (0, 2)
+    assert surface_clearance(a, b, topology=indices) == (0, 1)
 
 
 def test_continuous_incisal_edges_and_jaw_coupled_lower_arch(decoded):
@@ -1196,36 +1306,122 @@ def test_tongue_root_follows_the_floor_in_every_target_and_bone(decoded):
 
 
 def test_lip_piercing_probe_distinguishes_contact_from_crossings():
-    from avatar_rig_kit._gnm_qa import _lip_crossings
+    from avatar_rig_kit._gnm_qa import _self_crossings
 
     faces = np.array([[0, 1, 2], [3, 4, 5]])
     xyz = np.array([[0, 0, 0], [2, 0, 0], [0, 2, 0], [0, 0, 0], [2, 0, 0], [0.5, 0.5, 1.0]])
-    assert _lip_crossings(xyz, faces) == 0  # Two distinct loops share a closed edge.
+    assert _self_crossings(xyz, faces) == 0  # Two distinct loops share a closed edge.
     xyz[3] = [0.5, 0.5, -1.0]
-    assert _lip_crossings(xyz, faces) > 0
-    assert _lip_crossings(xyz, faces[::-1, ::-1]) > 0
+    assert _self_crossings(xyz, faces) > 0
+    assert _self_crossings(xyz, faces[::-1, ::-1]) > 0
 
 
-def test_blink_and_lip_contact_from_actual_vertices(decoded):
-    parts = draws(decoded, "Head")
-    skin = streams(decoded, parts["Head"])["POSITION"].astype(float)
-    delta = targets(decoded, parts["Head"]).astype(float)
+def test_reduced_cheek_diagonal_preserves_loop_and_uv_boundaries():
+    from avatar_rig_kit._gnm_lips import condition_cheeks
+
+    # A nearly straight turn at vertex 2 makes the broad cheek triangle
+    # collapse under pressure if the decimator's 0-1 edge survives.
+    uv = np.array([[0, 0.5], [1, 0.5], [0.5, 0.52], [0.5, 0.0]])
+    xyz = np.c_[uv, np.zeros(4)] * 0.01
+    faces = np.array([[0, 1, 2], [1, 0, 3]])
+    allowed = np.ones(4, bool)
+    for fixed, near, chart in (
+        (allowed & (np.arange(4) != 2), xyz[:1], uv),
+        (allowed, xyz[:1] + 0.04, uv),
+        (allowed, xyz[:1], uv[[0, 2, 1, 3]]),
+    ):
+        unchanged = faces.copy()
+        condition_cheeks(xyz, unchanged, chart, fixed, near)
+        np.testing.assert_array_equal(unchanged, faces)
+    condition_cheeks(xyz, faces, uv, allowed, xyz[:1])
+    assert set(faces[0]) & set(faces[1]) == {2, 3}
+    a, b, c = xyz[faces].transpose(1, 0, 2)
+    assert (np.cross(b - a, c - a)[:, 2] > 0).all()
+
+
+def test_lip_support_spreads_combined_load_without_moving_contact_knots():
+    from avatar_rig_kit._gnm_lips import _fit_support
+
+    # Two individually safe pulls invert a cheek triangle together.
+    # The first edge belongs to the fitted margin and stays constrained.
+    xyz = np.array([[0.0, 0, 0], [2.0, 0, 0], [1.0, 1, 0]])
+    fan = np.array([[0, 1, 2]])
+    fixed = np.array([0, 1])
+    motion = np.zeros((3, 3, 3))
+    motion[:2, 2, 1] = -0.65
+    motion[2, :, 2] = 0.4
+    original = motion.copy()
+    assert np.all(xyz[2, 1] + motion[:, 2, 1] > 0)
+    assert xyz[2, 1] + motion[:, 2, 1].sum() < 0
+    _fit_support(xyz, motion, fan, np.array([True]), fixed)
+    np.testing.assert_array_equal(motion[:, fixed], original[:, fixed])
+    np.testing.assert_array_equal(motion[2], original[2])
+    np.testing.assert_array_equal(motion[0], motion[1])
+    assert xyz[2, 1] + motion[:, 2, 1].sum() > 0
+    safe = motion.copy()
+    _fit_support(xyz, motion, fan, np.array([True]), fixed)
+    np.testing.assert_array_equal(motion, safe)
+
+
+def test_decoded_mouth_winding_through_articulation(decoded, qa):
+    """Use only exported positions and UVs to detect a reversed strip.
+
+    This volume caught all 46 lower-lip reversals in the original asset,
+    including the first two at 13% opening. Keep the same volume through
+    the entire motion by selecting the triangles once in bind space.
+    """
+    skin = draws(decoded, "Head")["Head"]
+    attrs = streams(decoded, skin)
+    p = attrs["POSITION"].astype(float) * 1000
+    delta = targets(decoded, skin).astype(float) * 1000
+    triangles = decoded.array(skin["indices"]).reshape(-1, 3)
+    x, y, z = p.T
+    outer = (abs(x) < 39) & (y > 1492) & (y < 1531) & (z > 93) & (attrs["TEXCOORD_0"][:, 1] > 0.1)
+    faces = triangles[outer[triangles].all(1)]
+    assert len(faces) >= 850
+
+    def cross(xyz):
+        a, b, c = xyz[faces].transpose(1, 0, 2)
+        return np.cross(b - a, c - a)
+
+    rest = cross(p)
+    assert (rest[:, 2] > 0).all()
+    jaw = delta[CHANNELS.index("jawOpen")]
+    press = delta[CHANNELS.index("mouthClose")]
+    poses = dict(zip(CHANNELS, delta, strict=True))
+    poses.update(
+        {
+            name: sum(w * delta[CHANNELS.index(k)] for k, w in expr.items())
+            for name, expr in qa["arkit"]["visemes"].items()
+        }
+    )
+    poses["matchedFull"] = jaw + press
+
+    def signed(area):
+        return np.stack([area[:, 2], (area * rest).sum(1)])
+
+    start = signed(rest)
+    for name, offset in poses.items():
+        # Each signed projection is quadratic along a linear morph.
+        # Check the endpoints and the stationary point of every face.
+        mid, end = signed(cross(p + 0.5 * offset)), signed(cross(p + offset))
+        a = 2 * (start + end - 2 * mid)
+        b = end - start - a
+        t = np.divide(-b, 2 * a, out=np.zeros_like(a), where=a > 0).clip(0, 1)
+        assert (end > 0).all() and (start + t * (b + t * a) > 0).all(), name
+
+
+def _lip_pairs(skin, delta):
+    """Recover the opposing wet edges from geometry and morphs alone."""
     unique, index, counts = np.unique(skin, axis=0, return_inverse=True, return_counts=True)
     # Two opposing edges times two UV copies. Check the complete trajectories
     # at the join before measuring the aperture at every physical pair.
     candidates = np.where(
         (counts == 4) & (unique[:, 2] > 0.080) & (unique[:, 1] > 1.496) & (unique[:, 1] < 1.531)
     )[0]
-    assert len(candidates) == 28
-    # Measure protrusion relative to the paired contact edge at the same
-    # lateral position. The corners naturally recede behind the center.
-    seam = unique[candidates] * 1000
-    x, y, z = skin.T * 1000
-    height = y - np.interp(x, seam[:, 0], seam[:, 1])
-    depth = z - np.interp(x, seam[:, 0], seam[:, 2])
-    center = (abs(x) < 7) & (z > 114)
-    assert 7.2 < depth[center & (height > 0) & (height < 12)].max() < 8.1
-    assert 5.6 < depth[center & (height < 0) & (height > -12)].max() < 6.6
+    # The native 30/28-edge split has 27 paired interior knots. Two
+    # additional upper samples sit halfway along lower segments.
+    assert len(candidates) == 27
     trajectories = []
     for k in candidates:
         ids = np.flatnonzero(index == k)
@@ -1233,15 +1429,179 @@ def test_blink_and_lip_contact_from_actual_vertices(decoded):
         np.testing.assert_array_equal(copies, [2, 2])
         trajectories.append(ids[idx])
     pairs = np.asarray(trajectories)
+    jaw = delta[CHANNELS.index("jawOpen")]
+    pair = np.arange(len(pairs))
+    top = jaw[pairs, 1].argmax(axis=1)
+    upper, lower = pairs[pair, top], pairs[pair, 1 - top]
+    return upper, lower
+
+
+def test_lower_lip_roll_from_decoded_skin(decoded):
+    """Check the visible folds and recover the pressed roll without GNM vertex IDs."""
+    from avatar_rig_kit._gnm_plates import EXPRESSIONS, VISEMES
+    from avatar_rig_kit._portrait import normals, transported_normals
+
+    prim = draws(decoded, "Head")["Head"]
+    attrs = streams(decoded, prim)
+    skin = attrs["POSITION"].astype(float)
+    x, y, z = skin.T * 1000
+    nx = attrs["NORMAL"][:, 0]
+    band = (y >= 1505) & (y <= 1513) & (z > 110)
+    central = band & (abs(x) <= 10)
+    assert np.count_nonzero(central & (abs(x) >= 5)) >= 12
+    assert abs(nx[central]).max() <= 0.68
+
+    # The third fold lands on the upper rim at full press. Pair its
+    # stations about the actual seam center, slightly off the world axis.
+    delta = targets(decoded, prim).astype(float)
+    upper, _ = _lip_pairs(skin, delta)
+    center = np.median(x[upper])
+    knots = upper[abs(x[upper] - center) <= 10]
     closed = skin + delta[CHANNELS.index("mouthClose")]
-    np.testing.assert_allclose(closed[pairs[:, 0]], closed[pairs[:, 1]], atol=1.0e-7)
+    candidates = np.flatnonzero(band)
+    gap = np.linalg.norm(closed[knots, None] - closed[candidates], axis=2)
+    roll = candidates[gap.argmin(1)]
+    assert len(roll) >= 7 and gap.min(1).max() < 1e-6
+    np.testing.assert_allclose(z[roll], z[roll[::-1]], atol=0.01)
+    n = attrs["NORMAL"][roll]
+    np.testing.assert_allclose(n, n[::-1] * [-1, 1, 1], atol=0.01)
+    assert (abs(np.diff(z[roll])) < 1.25 * np.diff(x[roll])).all()
+    steps = np.diff(nx[roll])
+    assert ((0 < steps) & (steps < 0.20)).all()
+
+    # Track the same tissue vertically as the jaw opens, including
+    # lateral stations that move into the central band during a pucker.
+    faces = decoded.array(prim["indices"]).reshape(-1, 3)
+    rest = normals(skin, faces)
+    for name, pose in (EXPRESSIONS | VISEMES).items():
+        posed = skin + sum(delta[CHANNELS.index(k)] * weight for k, weight in pose.items())
+        moved = transported_normals(rest, normals(posed, faces), attrs["NORMAL"])
+        assert abs(moved[band & (abs(posed[:, 0]) <= 0.010), 0]).max() <= 0.68, name
+
+
+def test_commissure_arcs_and_inner_wall_from_decoded_uvs(decoded, qa):
+    """Recover the two unequal arches and both returns without source vertex labels."""
+    prim = draws(decoded, "Head")["Head"]
+    attrs = streams(decoded, prim)
+    p = attrs["POSITION"].astype(float) * 1000
+    motion = targets(decoded, prim).astype(float) * 1000
+
+    def ring(radii):
+        q = (attrs["TEXCOORD_0"] - [0.927, 0.034]) / radii
+        ids = np.flatnonzero(abs(np.linalg.norm(q, axis=1) - 1) < 2.0e-5)
+        assert len(ids) == 58
+        phase = np.arctan2(q[ids, 1], q[ids, 0]) / np.pi % 2
+        phase[phase > 2 - 1.0e-5] = 0
+        order = phase.argsort()
+        return ids[order], phase[order]
+
+    wet, s = ring([0.036, 0.012])
+    wall, t = ring([0.021, 0.007])
+    np.testing.assert_allclose(t, s, atol=1.0e-6)
+    np.testing.assert_allclose(s[[0, 30]], [0, 1], atol=1.0e-6)
+    # At rest the opposing arches coincide. Distinguish the UV duplicates
+    # from genuine opposing contacts by their jaw trajectories.
+    jaw = motion[CHANNELS.index("jawOpen")]
+    dry = np.flatnonzero(attrs["TEXCOORD_0"][:, 1] > 0.1)
+    lookup = {(tuple(p[i]), tuple(jaw[i])): i for i in dry}
+    edge = [lookup[tuple(p[i]), tuple(jaw[i])] for i in wet]
+    np.testing.assert_array_equal(attrs["NORMAL"][edge], attrs["NORMAL"][wet])
+    np.testing.assert_array_equal(motion[:, edge], motion[:, wet])
+    for tip, side, sign in ((0, "Left", 1), (30, "Right", -1)):
+        near = np.array([tip - 1, tip, tip + 1])
+        for name in ("mouthPucker", "mouthFunnel", "mouthStretch" + side):
+            action = motion[CHANNELS.index(name)]
+            np.testing.assert_allclose(action[wall[near]], action[wet[near]], atol=0.001)
+        smile = motion[CHANNELS.index("mouthSmile" + side)]
+        np.testing.assert_allclose(smile[wall[tip]], smile[wet[tip]], atol=0.001)
+        assert (smile[wall[near], :2] * [sign, 1] > 0).all()  # both halves lift and pull outward
+
+    poses = [*qa["arkit"]["visemes"].values(), {"jawOpen": 1}]
+    poses += [
+        {"jawOpen": 1, "mouthSmileLeft": 1, "mouthSmileRight": 1},
+        {"jawOpen": 1, "mouthFunnel": 1, "mouthPucker": 1},
+    ]
+    for arc in (np.arange(31), np.r_[0, 57:29:-1]):
+        ids = wet[arc]
+        length = np.r_[0, np.cumsum(np.linalg.norm(np.diff(p[ids], axis=0), axis=1))]
+        np.testing.assert_allclose(length / length[-1], np.minimum(s, 2 - s)[arc], atol=1.0e-5)
+        for pose in poses:
+            q = p[ids] + sum(w * motion[CHANNELS.index(k), ids] for k, w in pose.items())
+            # The first four segments on either side used to form a sudden
+            # hook even when the aperture at the center was correct.
+            v = np.diff(q[:, :2], axis=0)
+            v /= np.linalg.norm(v, axis=1, keepdims=True)
+            turns = (v[1:] * v[:-1]).sum(1)
+            assert turns[np.r_[0:3, -3:0]].min() > math.cos(math.radians(20))
+
+
+def test_blink_and_lip_contact_from_actual_vertices(decoded):
+    parts = draws(decoded, "Head")
+    skin = streams(decoded, parts["Head"])["POSITION"].astype(float)
+    delta = targets(decoded, parts["Head"]).astype(float)
+    upper, lower = _lip_pairs(skin, delta)
+    unique, index = np.unique(skin, axis=0, return_inverse=True)
+    jaw = delta[CHANNELS.index("jawOpen")]
+    close = delta[CHANNELS.index("mouthClose")]
+    pairs = np.column_stack((upper, lower))
+    # Measure protrusion relative to the paired contact edge at the same
+    # lateral position. The corners naturally recede behind the center.
+    seam = skin[upper] * 1000
+    x, y, z = skin.T * 1000
+    height = y - np.interp(x, seam[:, 0], seam[:, 1])
+    depth = z - np.interp(x, seam[:, 0], seam[:, 2])
+    center = (abs(x) < 7) & (z > 114)
+    assert 7.2 < depth[center & (height > 0) & (height < 12)].max() < 8.1
+    assert 5.6 < depth[center & (height < 0) & (height > -12)].max() < 6.6
+    midpoints = (skin[upper[:-1]] + skin[upper[1:]]) * 0.5
+    distances = np.linalg.norm(midpoints[:, None] - unique[None, :], axis=2)
+    intervals = np.flatnonzero(distances.min(1) < 0.000001)
+    assert len(intervals) == 2 and intervals.sum() == len(midpoints) - 1
+    for k in intervals:
+        extra = np.flatnonzero(index == distances[k].argmin())
+        assert len(extra) == 2
+        np.testing.assert_array_equal(delta[:, extra[0]], delta[:, extra[1]])
+        reference = delta[:, upper[k : k + 2]].mean(1)
+        np.testing.assert_allclose(delta[:, extra[0]], reference, rtol=0, atol=1.0e-7)
+    assert -0.004 < close[upper, 1].min() < -0.001
+    assert 0.020 < close[lower, 1].max() < 0.024
+    # With no mandibular release the inner margin tucks behind the upper
+    # lip. Find the new contact independently, without the GNM strip IDs.
+    closed = skin + close
+    matches = np.linalg.norm(closed[upper, None] - closed[None], axis=2) < 1e-6
+    # Each upper rim has two UV copies. At least one other vertex touches it.
+    assert matches.sum(1).min() >= 3
+    for weight in (0.25, 0.5, 0.75, 1.0):
+        closed = skin + weight * (jaw + close)
+        np.testing.assert_allclose(closed[upper], closed[lower], rtol=0, atol=1.0e-10)
     for key in ("mouthPressLeft", "mouthPressRight", "mouthSmileLeft", "mouthSmileRight", "mouthPucker"):
         closed += delta[CHANNELS.index(key)] * 0.4
-        np.testing.assert_array_equal(closed[pairs[:, 0]], closed[pairs[:, 1]])
-    opened = skin + delta[CHANNELS.index("jawOpen")]
+        np.testing.assert_allclose(closed[upper], closed[lower], rtol=0, atol=1.0e-7)
+    opened = skin + jaw
     gaps = np.linalg.norm(opened[pairs[:, 0]] - opened[pairs[:, 1]], axis=1)
     assert 0.022 < gaps.max() < 0.026
     assert np.median(gaps) > 0.012
+    tongue = delta[CHANNELS.index("tongueOut")]
+    separation = tongue[upper, 1] - tongue[lower, 1]
+    assert 0.005 <= separation.max() <= 0.007
+    assert (separation + 0.7 * (jaw[upper, 1] - jaw[lower, 1])).max() <= 0.028
+    roll = delta[CHANNELS.index("mouthRollLower")]
+    assert roll[:, 2].max() <= 1e-7 and roll[lower, 2].min() < -0.004
+    center_lip = lower[np.abs(skin[lower, 0]) < 0.003]
+    assert np.all((roll[center_lip, 1] > 0) & (roll[center_lip, 1] < 0.002))
+    assert np.linalg.norm(roll[skin[:, 1] < 1.495], axis=1).max() < 0.0001
+    for name in ("mouthUpperUp", "mouthLowerDown"):
+        left, right = (delta[CHANNELS.index(name + side)] for side in ("Left", "Right"))
+        # Order by the shared neutral edge. Correspondence is topological
+        # because the two half-arches have different sample positions.
+        np.testing.assert_allclose(left[pairs].sum(1), right[pairs[::-1]].sum(1) * [-1, 1, 1], atol=0.00025)
+        assert np.max(abs(left[pairs[[0, -1]], 1])) < 0.0002
+        assert np.max(abs(right[pairs[[0, -1]], 1])) < 0.0002
+    # The very first segment opens on each side. A stationary four-column
+    # run followed by a vertical drop would leave a sharp V at the corner.
+    vertical = jaw[upper, 1] - jaw[lower, 1]
+    assert (vertical > 0).all()
+    assert (np.diff(vertical[:5]) > 0).all() and (np.diff(vertical[-5:]) < 0).all()
     for key in ("mouthFunnel", "mouthPucker"):
         rounded = skin + delta[CHANNELS.index(key)]
         assert np.ptp(rounded[pairs, 0]) < np.ptp(skin[pairs, 0]) - 0.004
@@ -1267,6 +1627,18 @@ def test_blink_and_lip_contact_from_actual_vertices(decoded):
         np.fill_diagonal(dist, np.inf)
         assert np.count_nonzero(dist.min(axis=1) < 1.0e-6) == 38
         assert np.ptp(closed[:, 1]) < np.ptp(opened[:, 1]) * 0.7
+
+
+def test_lower_face_range_and_bridge_isolation(decoded):
+    skin = draws(decoded, "Head")["Head"]
+    xyz = streams(decoded, skin)["POSITION"]
+    mm = targets(decoded, skin).astype(float) * 1000
+    for name in ("mouthLeft", "mouthRight"):
+        assert 8.5 <= np.linalg.norm(mm[CHANNELS.index(name)], axis=1).max() <= 10.5
+    shrug = mm[CHANNELS.index("mouthShrugLower")]
+    assert 5.5 <= np.linalg.norm(shrug, axis=1).max() <= 7.0 and np.abs(shrug[:, 2]).max() < 2
+    for name in ("mouthRollUpper", "cheekPuff", "jawOpen", "tongueOut"):
+        assert np.linalg.norm(mm[CHANNELS.index(name), xyz[:, 1] > 1.56], axis=1).max() < 0.05
 
 
 def test_gaze_signs_and_local_iris_control():
@@ -1437,9 +1809,99 @@ def test_portrait_closed_medial_return_follows_contact_line(decoded):
         assert np.ptp(residual) < 0.25
 
 
+def _visible_lining(triangles, chart, iris_uv, rim, yaw, scale):
+    """Return first hits through the lid opening and the nearest underlying iris UV radius."""
+    c, s = np.cos(np.radians(yaw)), np.sin(np.radians(yaw))
+    camera = np.array([[c, 0, -s], [0, 1, 0], [s, 0, c]])
+    loop = (rim @ camera[:2].T) * scale
+    origin = np.floor(loop.min(0)) - 1
+    width, height = np.ceil(loop.max(0) - origin + 2).astype(int)
+    opening = aperture_mask(loop - origin, (height, width))
+    view = triangles @ camera.T
+    rays = baker.pixels(view[:, :, :2] * scale - origin, width, height)
+    y, x, face, bary = (np.concatenate(chunks) for chunks in zip(*rays, strict=True))
+    depth = (bary * view[face, :, 2]).sum(1)
+    nearest = np.full(opening.shape, -np.inf)
+    np.maximum.at(nearest, (y, x), depth)
+    assert np.isfinite(nearest[opening]).all(), yaw
+    visible = opening[y, x] & (face < len(chart)) & (depth == nearest[y, x])
+    # A consistent chart winding alone cannot rule out both UV axes
+    # reversing in projection. Check the slopes over every visible face.
+    hits = np.unique(face[visible])
+    xy, tex = view[hits, :, :2], chart[hits]
+    slope = np.linalg.solve(xy[:, 1:] - xy[:, :1], tex[:, 1:] - tex[:, :1])
+    assert (slope[:, 0, 0] > 0).all() and (slope[:, 1, 1] < 0).all()
+    # A fold can cover the slit by going too far over the iris. The
+    # pigment triangles come last, so test their UVs on the same rays.
+    covered = np.zeros_like(opening)
+    covered[y[visible], x[visible]] = True
+    pigment = face - (len(triangles) - len(iris_uv))
+    behind = (pigment >= 0) & covered[y, x]
+    uv = (bary[behind, :, None] * iris_uv[pigment[behind]]).sum(1)
+    closest = np.linalg.norm(uv - IRIS_UV_CENTER, axis=1).min(initial=np.inf)
+    return face[visible], bary[visible], closest
+
+
+def test_portrait_lining_hides_rear_cap_through_gaze_and_orbit(decoded):
+    """A ray reaching the back of the socket passes a background-only coverage test."""
+    parts = draws(decoded, "Head")
+    nodes = decoded.data["nodes"]
+    _, bind = hierarchy(nodes)
+    lining = "Eye_Conjunctiva"
+    names = (lining, "Head", "Eye_Caruncle", "Eye_Interior_L", "Eye_Interior_R")
+    xyz = {k: streams(decoded, parts[k])["POSITION"].astype(float) * 1000 for k in names}
+    delta = {k: targets(decoded, parts[k]).astype(float) * 1000 for k in names}
+    faces = {k: decoded.array(parts[k]["indices"]).reshape(-1, 3) for k in names}
+    loops = baker.boundaries(faces[lining])
+    uv = streams(decoded, parts[lining])["TEXCOORD_0"].astype(float)
+    normals = streams(decoded, parts[lining])["NORMAL"].astype(float)
+    assert len(uv) + len(xyz["Eye_Caruncle"]) <= 202
+    # Check the entire chart, including the folds that only come into
+    # view in profile. V points down, so signed UV areas are negative.
+    chart = uv[faces[lining]]
+    assert (np.linalg.det(chart[:, 1:] - chart[:, :1]) < 0).all()
+    for i, side in enumerate(("leftEye", "rightEye")):
+        center = bind[next(j for j, n in enumerate(nodes) if n["name"] == side), :3, 3] * 1000
+        ring = min(loops, key=lambda ids: abs(xyz[lining][ids, 0].mean() - center[0]))
+        pigment = "Eye_Interior_" + "LR"[i]
+        iris_uv = streams(decoded, parts[pigment])["TEXCOORD_0"][faces[pigment]]
+        # The corneal shell and wet tear line transmit light. Only opaque
+        # surfaces can hide a slit between the pigment disk and the fold.
+        opaque = (lining, "Head", "Eye_Caruncle", pigment)
+        for gaze in (
+            {},
+            {"eyeLookOutLeft": 1, "eyeLookInRight": 1},
+            {"eyeLookInLeft": 1, "eyeLookOutRight": 1},
+        ):
+            pose = {k: xyz[k] - center for k in opaque}
+            for channel, weight in gaze.items():
+                for k in opaque:
+                    pose[k] += weight * delta[k][CHANNELS.index(channel)]
+            pose[pigment] = pose[pigment] @ baker.gaze_rotation(np.eye(3), i, gaze).T
+            triangles = np.concatenate([pose[k][faces[k]] for k in opaque])
+            for yaw in (0, 28, -28, 37, -37, 77 if not i else -77):
+                # Resolve the sliver of the lower medial rim at grazing
+                # incidence. Here the outer fold can obscure part of the iris.
+                profile = abs(yaw) == 77
+                hit, weights, closest = _visible_lining(
+                    triangles, chart, iris_uv, pose[lining][ring], yaw, 24 if profile else 4
+                )
+                if not profile:
+                    assert closest > IRIS_UV_RADIUS, (side, gaze, yaw)
+                assert len(hit) > 0, (side, gaze, yaw)
+                assert (triangles[hit, :, 2] * weights).sum(1).min() > -8, (side, gaze, yaw)
+                ids = faces[lining][hit]
+                # Catch a pole triangle even if the sampled point happens
+                # to lie on its outer edge, far from the center UV.
+                assert np.linalg.norm(uv[np.unique(ids)] - 0.5, axis=1).min() > 0.20
+                nz = baker.unit((normals[ids] * weights[:, :, None]).sum(1))[:, 2]
+                assert 0.75 < nz.min() <= nz.max() < 0.90
+
+
 def test_portrait_caruncles_retract_without_collapsing(decoded):
     """The tear lake must retain a finite surface behind the closed seam."""
-    tissue = draws(decoded, "Head")["Eye_Caruncle"]
+    parts = draws(decoded, "Head")
+    tissue = parts["Eye_Caruncle"]
     xyz = streams(decoded, tissue)["POSITION"].astype(float)
     t, u = streams(decoded, tissue)["TEXCOORD_0"].T
     for sign in (-1, 1):
@@ -1447,6 +1909,9 @@ def test_portrait_caruncles_retract_without_collapsing(decoded):
         # chord so the silhouette remains rounded under magnification.
         ids = np.flatnonzero((sign * xyz[:, 0] > 0) & np.isclose(u, 1))
         edge = xyz[ids[np.argsort(t[ids])], :2] * 1000
+        pigment = streams(decoded, parts["Eye_Interior_L" if sign > 0 else "Eye_Interior_R"])
+        gap = (sign * pigment["POSITION"][:, 0]).min() * 1000 - (sign * edge[:, 0]).max()
+        assert 0.4 < gap < 0.7
         segments = np.diff(edge, axis=0)
         lengths = np.linalg.norm(segments, axis=1)
         assert len(lengths) >= 10 and 0 < lengths.min() <= lengths.max() < 0.45
@@ -1487,6 +1952,16 @@ def test_gaze_pupils_visible_through_decoded_lids(decoded, qa):
         uv = interior["TEXCOORD_0"] - qa["runtimeHints"]["eyes"]["irisUvCenter"]
         pupil = interior["POSITION"][np.argmin(np.linalg.norm(uv, axis=1))].astype(float)
         ring = min(loops, key=lambda ids: abs(rim_base[ids, 0].mean() - center[0]))
+        up = rim_delta[CHANNELS.index("eyeLookUp" + side), ring, 1].max() * 1000
+        wide = rim_delta[CHANNELS.index("eyeWide" + side), ring, 1].max() * 1000
+        assert 2.2 <= up <= 2.7 and 2.8 <= wide <= 3.4
+        lag = qa["eyeLookDownPitchFollow"][side]
+        assert {"0.0", "0.5", "1.0"} <= lag.keys()
+        assert all(d["contacts"] == 0 and d["minMm"] > 0.08 for d in lag.values())
+        bounds = qa["eyeLookDownClearanceBoundMm"][side]
+        assert set(bounds) == {"Head", "Eye_Conjunctiva", "Eye_TearLine", "Eye_Caruncle"}
+        assert bounds["Eye_Caruncle"] > 1.0
+        assert 0.08 < min(bounds.values()) <= min(d["minMm"] for d in lag.values())
         for direction in ("Up", "Down", "In", "Out"):
             name = "eyeLook" + direction + side
             k = CHANNELS.index(name)
@@ -1593,24 +2068,62 @@ def test_dual_view_metrics_and_calibration_report(qa):
 
 
 def test_reproject_cached_glr_observations_on_decoded_surface(decoded, qa):
-    """Use the two local fit files to audit the full GLR measurement.
+    """Reproject the release's fitted markers against independent GLR observations.
 
-    The masks and observations are private. Do not put them in a published
-    model or require the prediction environment to inspect the GLB.
+    A shared working directory may contain a different neutral fit of the
+    same photograph. Never substitute its geometry for this GLB's markers.
     """
-    directory = ROOT / ".local/gnm-venv/work"
-    if not all((directory / name).is_file() for name in ("neutral.npz", "glr.npz")):
+    directory = baker.WORK
+    if not (directory / "glr.npz").is_file():
         pytest.skip("No local GLR observations for the optional landmark reprojection")
+    binding = qa["likeness"]["landmarkBinding"]
+    assert qa["likeness"]["glbSha256"] == digest(GLB)
+    assert binding["glrSha256"] == digest(directory / "glr.npz")
     with np.load(directory / "glr.npz", allow_pickle=False) as glr:
         ids, target = glr["ids"], glr["points"]
-    with np.load(directory / "neutral.npz", allow_pickle=False) as neutral:
-        markers, masks = neutral["xyz"][ids], neutral["masks"]
+    masks = np.zeros(target.shape[:2], dtype=bool)
+    for mask, selected in zip(masks, binding["observationIndices"], strict=True):
+        mask[selected] = True
+        np.testing.assert_array_equal(np.flatnonzero(mask), selected)
+    used = masks.any(0)
+    markers = np.full((len(ids), 3), np.nan)
+    markers[used] = binding["neutralGnmMeters"]
+    assert np.isfinite(markers[used]).all()
+    neutral_file = directory / "neutral.npz"
+    if neutral_file.is_file() and digest(neutral_file) == binding["neutralSha256"]:
+        with np.load(neutral_file, allow_pickle=False) as neutral:
+            np.testing.assert_array_equal(masks, neutral["masks"])
+            np.testing.assert_array_equal(markers[used], neutral["xyz"][ids[used]])
     parts = draws(decoded, "Head")
     skin = parts["Head"]
     vertices = streams(decoded, skin)["POSITION"].astype(float)
     # The interior and cornea retain all optical landmarks. Additional
     # markers lie on skin triangles affected by the topology reduction.
     cloud = np.vstack([vertices, *[streams(decoded, parts[k])["POSITION"] for k in sorted(EYES)]])
+    # The linear iris chart keeps the template meridians. Locate these
+    # limbal markers by angular direction and the published outer radius,
+    # independently of the fitter and of the baker's source indices.
+    groups = baker.ENV / "models/v4_0/gnm_head.npz"
+    optical = {}
+    if groups.is_file():
+        with np.load(groups, allow_pickle=False) as model:
+            names = list(model["vertex_group_names"])
+            weights = model["vertex_groups"]
+            triangles, uv = model["triangles"], model["triangle_uvs"]
+            for side in ("left", "right"):
+                on_eye = (weights[names.index(side + "_eye")] > 0.5) & (
+                    weights[names.index("eye_interiors")] > 0.5
+                )
+                eye = streams(decoded, parts["Eye_Interior_" + side[0].upper()])
+                for source in ids[on_eye[ids]]:
+                    u, v = uv[triangles == source][0]
+                    hints = qa["runtimeHints"]["eyes"]
+                    ray = np.array([u - 0.5, 0.5 - v])
+                    target_uv = hints["irisUvCenter"] + ray * (hints["irisUvRadius"] / np.linalg.norm(ray))
+                    error = np.linalg.norm(eye["TEXCOORD_0"] - target_uv, axis=1)
+                    assert error.min() < 1e-6
+                    optical[source] = eye["POSITION"][error.argmin()]
+            assert len(optical) == 16
     tri = vertices[decoded.array(skin["indices"]).reshape(-1, 3)]
     lo, hi = tri.min(1), tri.max(1)
 
@@ -1659,6 +2172,10 @@ def test_reproject_cached_glr_observations_on_decoded_surface(decoded, qa):
         select = masks[i]
         camera = markers[select] @ np.array(cam["R"]).T + np.array(cam["tMeters"])
         world = (camera - offset) @ rotation
+        for index, source in enumerate(ids[select]):
+            if source in optical:
+                assert np.linalg.norm(world[index] - optical[source]) < 1.0e-6
+                world[index] = optical[source]
         observed = target[i, select]
         on_glb = np.array([closest(x) for x in world])
         projected = on_glb @ rotation.T + offset
@@ -1669,17 +2186,33 @@ def test_reproject_cached_glr_observations_on_decoded_surface(decoded, qa):
         assert rms == pytest.approx(qa["likeness"][view]["landmarkRmsMm"], abs=1.0e-4)
         assert max(rms, minimum_rms) < 1.5
 
-        # The overall RMS also includes hundreds of non-ocular landmarks.
-        # Audit both groups separately when their local source is available.
-        groups = baker.ENV / "models/v4_0/gnm_head.npz"
+        # Keep the original, unadjusted observations in the full RMS
+        # above. The lid and socket still meet their separate profile limits.
         if view == "right" and groups.is_file():
-            with np.load(groups, allow_pickle=False) as model:
-                names = list(model["vertex_group_names"])
-                for group in ("right_eye", "right_orbital_region"):
-                    use = model["vertex_groups"][names.index(group), ids[select]] > 0.5
-                    assert use.sum() >= (5 if group == "right_eye" else 50)
-                    assert np.sqrt(np.mean(mm[use] ** 2, axis=0)).max() < 1.2
-                    assert mm[use].max() < 1.8
+            use = weights[names.index("right_orbital_region"), ids[select]] > 0.5
+            assert use.sum() >= 50
+            assert np.sqrt(np.mean(mm[use] ** 2, axis=0)).max() < 1.2
+            assert mm[use].max() < 1.8
+
+            # The five traced limbal points span 3.72 mm in profile. The
+            # old fit turned the globe outward to reproduce that gradient.
+            # In a level gaze all limbal points have the same depth. The
+            # standard deviation of the observed depths is the exact RMS
+            # floor for any such plane. Account for the camera roll before
+            # measuring that floor and keep the original point residuals.
+            iris = weights[names.index("right_eye"), ids[select]] > 0.5
+            assert iris.sum() >= 5
+            axes = rotation[:2, 1:]
+            yz = (observed[iris] - intrinsic[:2, 2]) @ axes / (intrinsic[0, 0] * 0.001)
+            floor = np.std(yz[:, 1])
+            assert np.ptp(on_glb[iris, :, 2]) * 1000 < 0.001
+            assert np.sqrt(np.mean(mm[iris] ** 2, axis=0)).max() < floor + 0.10
+            assert mm[iris].max() < 2.0
+            measured = qa["anatomy"]["profileLimbus"]
+            assert measured["landmarks"] == iris.sum()
+            assert measured["planarRmsFloorMm"] == pytest.approx(floor, abs=1e-5)
+            assert measured["rmsMm"] == pytest.approx(np.sqrt(np.mean(mm[iris] ** 2)), abs=1e-5)
+            assert measured["maxMm"] == pytest.approx(mm[iris].max(), abs=1e-5)
 
 
 def test_project_decoded_mesh_on_original_orthographic_contours(decoded, qa):
@@ -1717,12 +2250,68 @@ def test_project_decoded_mesh_on_original_orthographic_contours(decoded, qa):
         assert measured < 1.5
 
 
+def test_contact_sweep_includes_the_rendered_visemes_and_opposing_actions():
+    from avatar_rig_kit._gnm_plates import VISEMES
+    from avatar_rig_kit._gnm_qa import _contact_poses
+
+    poses = _contact_poses()
+    assert list(VISEMES) == ["AA", "IY", "UW", "EH", "OW", "PBM", "FV", "SZ", "TH"]
+    for name, pose in VISEMES.items():
+        assert poses[name] == pose and set(pose) <= set(CHANNELS)
+        assert pose and all(0 < value <= 1 for value in pose.values())
+    assert VISEMES["FV"]["mouthRollLower"] == VISEMES["TH"]["tongueOut"] == 1
+    assert VISEMES["PBM"]["mouthClose"] == 1
+    for label in ("UW", "OW", "mouthSmile", "mouthLowerDown", "mouthLowerDownLeft", "mouthLowerDownRight"):
+        source = poses[label]
+        for t in (0.25, 0.5, 0.75):
+            pose = poses[f"{label} to PBM/{t}"]
+            assert set(pose) == source.keys() | VISEMES["PBM"].keys()
+            for key, weight in pose.items():
+                assert weight == pytest.approx((1 - t) * source.get(key, 0) + t * VISEMES["PBM"].get(key, 0))
+    for weight in (0.25, 0.5, 0.75, 1.0):
+        assert {
+            key + side: weight for key in ("mouthSmile", "mouthFrown") for side in ("Left", "Right")
+        } in poses.values()
+        assert {"mouthShrugLower": weight, "mouthRollLower": weight} in poses.values()
+        assert {"jawOpen": weight, "mouthClose": weight} in poses.values()
+        assert {"jawOpen": weight - 0.025, "mouthClose": weight} in poses.values()
+
+
+def test_signed_area_certificate_rejects_an_interior_fold_with_upright_endpoints():
+    from avatar_rig_kit._gnm_qa import _box_area_bound, _signed_area_bound
+
+    # All three sampled values are positive. The interpolated triangle
+    # still reverses between 0.2 and 0.3, even with independent closure.
+    def signed(t, close=0):
+        return (t - 0.2) * (t - 0.3) + (close - 0.5) ** 2 * 0.001
+
+    assert all(signed(w) > 0 for w in (0, 0.5, 1))
+    assert _signed_area_bound(signed) < 0
+    assert _signed_area_bound(signed, square=True) < 0
+    assert _signed_area_bound(lambda x, y: signed(x, y) + 1, square=True) > 0
+    minimum = min(signed(x, y) for x, y in itertools.product((0, 1), repeat=2))
+    assert minimum > 0
+    assert _box_area_bound(minimum, [1, 0.001]) < 0
+    assert _box_area_bound(minimum + 1, [1, 0.001]) > 0
+    # A concave diagonal attains its minimum on the boundary.
+    assert _box_area_bound(0.02, [-3.0, -1.0]) == pytest.approx(0.02)
+
+
 def test_contact_sweeps_include_positive_controls_and_legacy_results(qa):
     assert all(qa["gates"].values())
     closing = qa["closure"]
     assert closing["resolutionScale"] >= 2 and len(closing["views"]) >= 9
     for row in closing["views"].values():
-        assert set(row) == {"blink", "blinkWithSmile", "mouthClose", "neutralMouth"}
+        assert set(row) == {
+            "blink",
+            "blinkWithSmile",
+            "mouthClose",
+            "neutralMouth",
+            "PBM",
+            "matchedHalf",
+            "matchedFull",
+            "halfJawFullClose",
+        }
         for key, hits in row.items():
             assert (EYES if "blink" in key else ORAL) <= set(hits)
             assert sum(hits.values()) == 0
@@ -1734,10 +2323,15 @@ def test_contact_sweeps_include_positive_controls_and_legacy_results(qa):
     assert positive["tongueOut"]["Tongue"] > 0
     assert set(qa["gazeClearanceMm"]) == {c for c in CHANNELS if c.startswith("eyeLook")}
     assert min(qa["gazeClearanceMm"].values()) > 0
+    assert set(qa["blinkGazeClearanceBoundMm"]) == set(qa["gazeClearanceMm"])
+    for row in qa["blinkGazeClearanceBoundMm"].values():
+        assert set(row) == {"Head", "Eye_Conjunctiva", "Eye_TearLine", "Eye_Caruncle"}
+        assert min(row.values()) > 0
+        assert row["Eye_Caruncle"] > 1.0
     lining = qa["socketClearance"]
     assert len(lining["poses"]) >= 100 and lining["maxAttachmentGapMm"] < 0.001
     assert set(baker.lid_combinations()) <= set(lining["poses"])
-    assert all("lidSelfCrossings" in row for row in lining["poses"].values())
+    assert all({"lidSelfCrossings", "liningSelfCrossings"} <= row.keys() for row in lining["poses"].values())
     assert all(not any(v.values()) for v in lining["poses"].values())
     sight = qa["openEyeSightlines"]["views"]
     assert len(sight) >= 12 and {"front", "90", "-90", "fittedRight"} <= set(sight)
@@ -1756,8 +2350,55 @@ def test_contact_sweeps_include_positive_controls_and_legacy_results(qa):
         for phase in ("rest", "quarter", "half", "closing", "closed"):
             assert eye[phase]["minLidToCorneaMm"] > 0 and eye[phase]["upperLowerLashCrossings"] == 0
     oral = qa["oralClearance"]
-    assert oral["poses"] >= 304 and oral["tongueOutSteps"] >= 40 and not oral["crossings"]
-    assert oral["exteriorLipTriangles"] >= 500 and not oral["lipSelfIntersections"]
+    assert oral["poses"] >= 336 and oral["tongueOutSteps"] >= 40 and not oral["crossings"]
+    assert oral["liningTriangles"] == 234
+    assert oral["exteriorLipTriangles"] >= 900 and not oral["lipSelfIntersections"]
+    sweep = oral["exteriorLipOrientation"]
+    assert sweep["supportTriangles"] > sweep["incidentTriangles"] >= 1000
+    assert sweep["incidentTriangles"] > sweep["triangles"] and sweep["vertices"] >= 500
+    assert sweep["triangles"] == oral["exteriorLipTriangles"] and sweep["singleChannels"] == 52
+    assert set(sweep["heldVisemes"]) == {"AA", "EH", "IY", "OW", "UW", "FV", "SZ", "TH", "PBM"}
+    assert set(sweep["compoundPoses"]) == {"Speech closeup", "Open smile", "Open round", "matchedFull"}
+    assert set(sweep["independentControls"]) == {
+        "jawOpen",
+        "mouthClose",
+        "mouthPucker",
+        "mouthFunnel",
+        *(
+            name + side
+            for name in ("mouthSmile", "mouthStretch", "mouthUpperUp", "mouthLowerDown")
+            for side in ("Left", "Right")
+        ),
+    }
+    assert sweep["extremeCombinations"] == 4096
+    assert sweep["visemeTransitions"] == 36 and sweep["transitionSignedAreaLowerBoundMm2"] > 0
+    assert sweep["speechTransitions"] == 78 and sweep["intermediatesPerTransition"] == 19
+    assert sweep["jawCloseSamplesPerAxis"] == 41
+    assert oral["foldIntermediates"] == 41**2 + 19 * sweep["speechTransitions"]
+    assert qa["gates"]["lowerLipReturn"]
+    assert set(oral["lowerReturn"]) == {"neutral", "jawOpen", "mouthClose", "matchedFull"}
+    for row in oral["lowerReturn"].values():
+        assert 0 < row["maxStretchRatio"] < 4 and 0 < row["maxEdgeMm"] < 9
+    assert sweep["poses"] >= oral["poses"] + 41**2 + 4096 + 3 * 36
+    assert sweep["controlBoxSignedAreaLowerBoundMm2"] > 0
+    assert sweep["reversedTriangles"] == sweep["backwardNormals"] == 0 and not sweep["failures"]
+    assert min(sweep["minTransportedNormalZ"], sweep["minTriangleNormalDot"]) > 0
+    assert min(sweep["sweepSignedAreaLowerBoundMm2"], sweep["jawCloseSignedAreaLowerBoundMm2"]) > 0
+    seam = anatomical["commissures"]
+    assert seam["outsideLiningRect"] == 0 and seam["maxWetEllipseError"] < 1e-4
+    assert seam["minSeamNormalDot"] > 0.99999
+    assert seam["jawMedianGapMm"] > 12 and 22 < seam["jawMaxGapMm"] < 26
+    assert 7.2 < seam["upperProjectionMm"] < 8.1 and 5.6 < seam["lowerProjectionMm"] < 6.6
+    for side in "LR":
+        corner = seam["corners"][side]
+        assert corner["minAo"] >= 0.88 and corner["minRgb"][0] > 140 and corner["minRgb"][1] > 95
+        eye = anatomical["optics"][side]
+        assert max(eye["corneaAxisDegrees"], eye["irisAxisDegrees"]) < 0.1
+        assert eye["maxIrisUvErrorMm"] < 0.001
+        assert eye["maxLiningDifferenceSrgb"] < 4.0
+    assert not oral["tongueSelfIntersections"]
+    assert set(oral["minimumTongueToTeethMm"]) == ORAL - {"Tongue"}
+    assert min(oral["minimumTongueToTeethMm"].values()) > 0
     assert oral["lipTriangles"] >= 600 and set(oral["minimumLipClearanceMm"]) == ORAL
     assert min(oral["minimumLipClearanceMm"].values()) >= 1
     assert oral["lipTriangleContacts"] == dict.fromkeys(ORAL, 0)
@@ -1782,11 +2423,18 @@ def test_contact_sweeps_include_positive_controls_and_legacy_results(qa):
 
 
 def test_local_qa_plates_have_verified_sizes_and_hashes(qa):
+    studio = qa["build"]["studio"]
+    assert studio["viewTransform"] == "AgX"
+    lights = studio["areaLightsK"]
+    assert 3800 <= lights["Key"] <= 4200 and 4600 <= lights["Fill"] <= 5000
+    assert max(lights["Hair rim"], lights["Ear rim"]) < lights["Key"]
+    calibration = qa["build"]["referencePair"]
+    assert calibration["viewTransform"] == "Standard" and calibration["exposure"] == -2.26
+    assert calibration["whiteBalanceK"] is None and not calibration["areaLightsK"]
     assert set(qa["qaSheets"]) == PLATES
     for name, meta in qa["qaSheets"].items():
-        path = FOLDER / name
-        if not path.is_file():
-            pytest.skip(f"Local QA plate is not present: {name}")
+        path = (PHOTO.parent if name in PRIVATE_PLATES else SOURCES) / name
+        assert path.is_file()
         assert meta["sha256"] == digest(path)
         with Image.open(path) as sheet:
             assert sheet.format == "PNG" and sheet.mode == "RGB"
@@ -1806,9 +2454,32 @@ def test_local_qa_plates_have_verified_sizes_and_hashes(qa):
     assert qa["arkit"]["source"] == "GNMVariant.OPENXR_HEAD" and qa["arkit"]["faceActions"] == 63
     assert set(qa["arkit"]["poses"]["Blink"]) == {"eyeBlinkLeft", "eyeBlinkRight"}
     assert qa["arkit"]["poses"]["Mouth close"] == {"mouthClose": 1.0}
+    assert list(qa["arkit"]["visemes"]) == ["AA", "IY", "UW", "EH", "OW", "PBM", "FV", "SZ", "TH"]
 
 
-def test_three_runtime_transcoding_materials_driver_and_actions(qa, manifest):
+def _check_spoken_aperture(decoded, traces):
+    """Measure the result of the speech filter on the decoded wet edges."""
+    head = draws(decoded, "Head")["Head"]
+    skin = streams(decoded, head)["POSITION"].astype(float)
+    delta = targets(decoded, head).astype(float)
+    upper, lower = _lip_pairs(skin, delta)
+    separation = (delta[:, upper, 1] - delta[:, lower, 1]) * 1000
+    openings = []
+    for fps in (30, 60):
+        weights = np.asarray(traces[str(fps)])
+        assert weights.shape == (1 + fps // 5, 52)
+        assert np.isfinite(weights).all() and (weights >= 0).all() and (weights <= 1).all()
+        # When the lower edge slides behind the upper, its negative
+        # displacement contributes zero visible aperture.
+        gaps = (weights @ separation).clip(min=0)
+        assert 10.0 < gaps[0].max() < 15.0
+        assert (np.diff(gaps, axis=0) <= 0.001).all()
+        assert gaps[fps // 15 :].max() < 0.001  # sealed within 67 ms
+        openings.append(gaps.max(axis=1))
+    np.testing.assert_allclose(openings[0], openings[1][::2], atol=0.01)
+
+
+def test_three_runtime_transcoding_materials_driver_and_actions(qa, manifest, decoded):
     """Load the real asset in Three without a browser, remote fetch or GPU.
 
     Use the workspace's Meshopt and Basis WebAssembly decoders. The
@@ -1864,11 +2535,25 @@ for (const name of ['eye_L','eye_R']) {
     const r = Math.hypot(u-cx,v-cy) / hints.eyes.irisUvRadius;
     return r >= min && r < max;
   }).mean;
-  const black = ring(0,0.13), gold = ring(0.22,0.31), blue = ring(0.5,0.8);
-  const rim = ring(0.88,0.97), white = ring(1.15,1.52);
+  const black = ring(0,0.22), gold = ring(0.31,0.40), blue = ring(0.5,0.8);
+  const rim = ring(0.90,0.97), white = ring(1.15,1.35);
   assert(Math.max(...black.slice(0,3)) < 25);
   assert(gold[0] - gold[2] > 12 && blue[2] - blue[0] > 15);
-  assert(rim[2] > rim[0] && rim[1] + 25 < blue[1] && white[1] > 190);
+  assert(rim[2] > rim[0] && blue[1] - rim[1] > 15 && blue[1] - rim[1] < 50);
+  assert(white[0] > white[1] && white[1] > 190 && white[1] > white[2]);
+  const sclera = ring(1.23, 1.32);
+  const lining = parser.json.materials.find(m => m.name === hints.eyes.lining);
+  const rgb = lining.pbrMetallicRoughness.baseColorFactor.slice(0,3);
+  assert(rgb.every((c,i) => Math.abs((1.055 * c ** (1/2.4) - 0.055) * 255 - sclera[i]) < 4));
+  const arc = upper => inspectPixels(name, (u,v) => {
+    const r = Math.hypot(u-cx,v-cy) / hints.eyes.irisUvRadius;
+    return r > 0.5 && r < 0.8 && (v < cy) === upper;
+  });
+  const top = arc(true), bottom = arc(false);
+  for (let i = 0; i < 3; i++) {
+    assert(top.sd[i] > 10 && bottom.sd[i] > 10);
+    assert(Math.abs(top.mean[i] - bottom.mean[i]) < 8);
+  }
 }
 const orm = inspectPixels(hints.skin.ormSss);
 assert(orm.mean[0] > 220 && orm.mean[1] > 116 && orm.mean[1] < 145);
@@ -1947,6 +2632,7 @@ function verifyLowerLipTransition({geometry,material}) {
   const [w,h,orm] = rgba.get(material.roughnessMap.source);
   const [nw,nh,normal] = rgba.get(material.normalMap.source);
   let samples = 0;
+  let left = nw, right = 0, top = nh, bottom = 0;
   for (let i = 0; i < position.count; i++) {
     const x = Math.abs(position.getX(i)) * 1000;
     const y = position.getY(i) * 1000, z = position.getZ(i) * 1000;
@@ -1959,13 +2645,21 @@ function verifyLowerLipTransition({geometry,material}) {
       assert(Math.abs(orm[p+1] - orm[p+4*w+1]) < 0.10 * 255, 'Roughness discontinuity');
       assert(Math.abs(orm[p+3] - orm[p+4*w+3]) < 0.38 * 255, 'Oil discontinuity');
     }
-    const r = 4 * (Math.floor(v * nh) * nw + Math.floor(u * nw));
-    for (let j = -5; j <= 1; j++) {
-      const p = r + j * 4 * nw;
+    const col = Math.floor(u * nw), row = Math.floor(v * nh);
+    left = Math.min(left, col);
+    right = Math.max(right, col);
+    top = Math.min(top, row - 5);
+    bottom = Math.max(bottom, row + 1);
+  }
+  // A single compressed block between knots can still raise a bright
+  // ridge across the lower roll. Check the complete intervening band.
+  assert(samples >= 5 && right - left >= 40 && top >= 0 && bottom < nh);
+  for (let row = top; row <= bottom; row++) {
+    for (let col = left; col <= right; col++) {
+      const p = 4 * (row * nw + col);
       assert(Math.hypot(normal[p]-127.5, normal[p+1]-127.5) < 0.18 * 127.5, 'Raised normal rim');
     }
   }
-  assert(samples >= 5);
 }
 let sampledSkin = 0;
 const rigs = meshes.filter(m => m.morphTargetInfluences);
@@ -2097,23 +2791,50 @@ const saved = speech.weights.slice();
 const raw = new TutorFaceDriver(options).update({dt:0, speech}).weights;
 const portrait = new TutorFaceDriver(portraitOptions);
 const spoken = {...portrait.update({dt:0, speech}).weights};
-assert(spoken.jawOpen > 0.45 && spoken.jawOpen < 0.65 && raw.jawOpen < 0.25);
+assert(spoken.jawOpen > 2 * raw.jawOpen && spoken.jawOpen < 0.65 && raw.jawOpen < 0.25);
 assert(spoken.browInnerUp > raw.browInnerUp && spoken.cheekSquintLeft > raw.cheekSquintLeft);
 const reduced = new TutorFaceDriver(portraitOptions).update({dt:0, speech, reducedMotion:true}).weights;
 assert(reduced.jawOpen === spoken.jawOpen && reduced.browInnerUp < spoken.browInnerUp);
 const dsp = {...speech, source:'dsp'};
 assert.equal(new TutorFaceDriver(portraitOptions).update({dt:0, speech:dsp}).weights.jawOpen,
   new TutorFaceDriver(options).update({dt:0, speech:dsp}).weights.jawOpen);
-const stop = portrait.update({dt:1/30, speech, bilabialContact:1}).weights;
+// The instantaneous target and the timed response are different. Test
+// the target here, then measure the aperture through the smoothed stop.
+const stop = portrait.update({dt:0, speech, bilabialContact:1}).weights;
 assert(stop.mouthPressLeft > 0.3 && stop.mouthPressRight > 0.3 && stop.mouthClose > 0.8);
 for (const k of ['jawOpen','mouthLowerDownLeft','mouthUpperUpRight','mouthFunnel','mouthPucker','tongueOut']) {
   assert.equal(stop[k], 0);
 }
+const contactTrace = {};
+for (const fps of [30, 60]) {
+  const live = new TutorFaceDriver(portraitOptions);
+  const trace = [];
+  for (let n = 0; n <= fps / 5; n++) {
+    const {weights} = live.update({dt:n ? 1/fps : 0, speech, bilabialContact:n ? 1 : 0});
+    trace.push(channels.map(k => weights[k]));
+    if (n === fps / 5) {
+      assert(weights.mouthClose > 0.8 && weights.mouthPressLeft > 0.3 && weights.mouthPressRight > 0.3);
+      assert.equal(weights.jawOpen, 0);
+    }
+  }
+  contactTrace[fps] = trace;
+}
 assert.deepEqual(speech.weights, saved);
 speech.weights[channels.indexOf('mouthPucker')] = 0.16;
 const back = portrait.update({dt:0, speech}).weights;
-assert(back.mouthPucker > 0.55 && back.mouthFunnel > 0.27 && back.jawOpen > 0);
-assert.equal(portrait.update({dt:1/30, speech:null}).weights.jawOpen, 0);
+const inputPucker = speech.weights[channels.indexOf('mouthPucker')];
+assert(back.mouthPucker > 3 * inputPucker && back.mouthFunnel > inputPucker);
+assert(back.mouthFunnel < back.mouthPucker && back.jawOpen > 0 && back.jawOpen < spoken.jawOpen);
+// Isolate the filtered release from the idle breathing offset. Confirm
+// that it settles monotonically and then holds at zero.
+const startJaw = back.jawOpen;
+const release = Array.from({length: 16}, () =>
+  portrait.update({dt:0.01, speech:null, reducedMotion:true}).weights.jawOpen);
+assert(release[0] < startJaw && release[5] > 0);
+assert(release.every((v, i) => v >= 0 && (!i || v <= release[i-1])));
+assert(release[6] < startJaw / 2);
+assert.deepEqual(release.slice(-3), [0, 0, 0]);
+assert(portrait.update({dt:1/30, speech:null}).weights.jawOpen <= 0.011);
 for (const m of rigs) assert.deepEqual(Object.keys(m.morphTargetDictionary), channels);
 for (const key of channels) {
   sample({ [key]: 1 });
@@ -2124,15 +2845,30 @@ for (const key of channels) {
     assert.equal(m.morphTargetInfluences.filter(w => w > 1e-5).length, 1, key);
   }
 }
+// Measure the driver in the same YXZ order used for gaze. Reading
+// Object3D.rotation.x directly includes a cross term from convergence.
+const gaze = joint => new T.Euler().setFromQuaternion(joint.quaternion, 'YXZ');
+sample({});
+const left = gaze(rig.leftEye), right = gaze(rig.rightEye);
+assert(left.y <= 0 && left.y > -0.03 && Math.abs(left.y + right.y) < 1e-5);
+assert(Math.max(Math.abs(left.x), Math.abs(right.x)) < 1e-5);
 sample({ eyeLookUpLeft: 1, eyeLookUpRight: 1 });
-assert(Math.abs(rig.leftEye.rotation.x + 0.45) < 1e-5);
-assert(Math.abs(rig.rightEye.rotation.x + 0.45) < 1e-5);
+for (const eye of [rig.leftEye, rig.rightEye]) assert(Math.abs(gaze(eye).x + 0.45) < 1e-5);
 sample({ eyeLookOutLeft: 1, eyeLookInRight: 1 });
-assert(Math.abs(rig.leftEye.rotation.y - 0.55) < 1e-5);
-assert(Math.abs(rig.rightEye.rotation.y - 0.55) < 1e-5);
-sample({ eyeLookOutLeft: 1, eyeLookInRight: 1, eyeBlinkLeft: 1, eyeBlinkRight: 1 });
-assert(Math.abs(rig.leftEye.rotation.y) < 1e-5 && Math.abs(rig.rightEye.rotation.y) < 1e-5);
-assert(eyes.every(e => e.uBlinkAmount.value === 1));
+const yaw = [rig.leftEye, rig.rightEye].map(eye => gaze(eye).y);
+assert(Math.abs(yaw[1] - 0.55) < 1e-5 && yaw[0] <= yaw[1] && yaw[0] >= yaw[1] + left.y - 1e-5);
+// Blinking attenuates the lid motion. The gaze bones keep their
+// fixation behind the moving lid throughout the blink.
+for (const blink of [0.5, 1]) {
+  sample({eyeLookOutLeft:1, eyeLookInRight:1, eyeBlinkLeft:blink, eyeBlinkRight:blink});
+  for (const [i,eye] of [rig.leftEye,rig.rightEye].entries()) {
+    assert(Math.abs(gaze(eye).y - yaw[i]) < 1e-5);
+    assert(Math.abs(eyes[i].uBlinkAmount.value - blink) < 1e-5);
+  }
+  for (const key of ['eyeLookOutLeft', 'eyeLookInRight']) {
+    assert(Math.abs(skinMesh.morphTargetInfluences[channels.indexOf(key)] - (1 - blink)) < 1e-5);
+  }
+}
 sample({});
 
 // Also run combinations actually emitted for the human tutor.
@@ -2175,7 +2911,9 @@ for (const clip of animations) {
 ribbons.dispose();
 // Step the workspace solver at the real frame cadence. Check that
 // every spring carries a finite, small offset and replays deterministically.
-assert.equal(Object.keys(solver.humanoidBones).length, 54);
+assert.equal(Object.keys(solver.humanoidBones).length, 22);
+assert.deepEqual(Object.keys(solver.humanoidBones).sort(),
+  Object.keys(parser.json.extensions.VRMC_vrm.humanoid.humanBones).sort());
 assert.equal(solver.humanoidBones.head, rig.head);
 assert.equal(solver.humanoidBones.leftEye, rig.leftEye);
 const springs = parser.json.extensions.VRMC_springBone.springs.map(s => {
@@ -2219,7 +2957,7 @@ for (const s of springs) assert(s.maxMm > 0 && s.maxMm < 6, s.name + ' ' + s.max
 console.log(JSON.stringify({
   vertexBytes, morphBytes, ticks, springMaxMm: Object.fromEntries(springs.map(s => [s.name, s.maxMm])),
   three: T.REVISION, morphs: channels.length, draws: meshes.length, headDraws: rigs.length,
-  clips: animations.length, poses, reactions, eyeBindings: eyes.length, stats,
+  clips: animations.length, poses, reactions, eyeBindings: eyes.length, stats, contactTrace,
 }));
 """
     )
@@ -2263,6 +3001,7 @@ console.log(JSON.stringify({
     )
     assert process.returncode == 0, process.stderr.decode(errors="replace")[-1600:]
     result = json.loads(process.stdout)
+    _check_spoken_aperture(decoded, result["contactTrace"])
     assert result["morphs"] == 52 and result["headDraws"] == len(HEAD)
     assert result["draws"] == sum(len(parts) for parts in qa["byMesh"].values())
     assert result["clips"] == len(CLIPS) and result["poses"] == 7 * len(CLIPS)

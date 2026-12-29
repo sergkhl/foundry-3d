@@ -10,7 +10,7 @@ import { lights, mrt, output, velocity } from 'three/tsl';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { ARKIT_COUNT, ARKIT_INDEX, ARKIT_NAMES } from '../arkitNames.js';
-import { TutorFaceDriver } from '../tutorFaceDriver.js';
+import { TutorFaceDriver, createVisemeFrame, type VisemeId } from '../tutorFaceDriver.js';
 import {
   PortraitBustBinding, applyMorphAwareVelocityFix, bindPortraitBust, createDefaultArkitWrinkleTexture,
   decoupleZeroDeltaMorphs, type PortraitBindingHints, type PortraitSkinnedMesh,
@@ -78,6 +78,16 @@ const options = {
 } as const;
 
 const baseline = new URL('../../../../scratch/verify/realistic_v2_baseline/realistic_female_v1.glb', import.meta.url);
+const rebaked = new URL('../../../../assets-library/tutors/realistic-female-v1/realistic_female_v1.glb', import.meta.url);
+
+async function loadPortrait(file: URL) {
+  // Keep the original sparse accessors and rig. Only KTX2 transcoding
+  // requires a device, so substitute empty texture handles.
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).register(() => ({
+    name: 'KHR_texture_basisu', loadTexture: async () => new Texture(),
+  }));
+  return loader.parseAsync(new Uint8Array(readFileSync(file)).buffer, '');
+}
 
 describe('zero-delta morph reclaim and portrait integration', () => {
   it('decouples only whole, all-zero primitives, including all normal and tangent targets in the decision', () => {
@@ -150,6 +160,13 @@ describe('zero-delta morph reclaim and portrait integration', () => {
     });
     expect(setWrinkleWeights).toHaveBeenCalledWith(0.8, 0, 0, 0.4);
     expect(setJawOpen).toHaveBeenCalledWith(0.5);
+    const bias = binding.skinMaterials[0]!.uWrinkleAsymmetry.value;
+    expect(bias.x).toBeCloseTo(0.4);
+    expect(bias.w).toBeCloseTo(0.2);
+    skin.morphTargetInfluences![ARKIT_INDEX.mouthSmileRight] = 0.8;
+    binding.updateDynamicFace();
+    expect(bias.x).toBe(0);
+    expect(bias.w).toBe(0);
     expect(updater.updateCount).toBe(1);
     expect(skin.geometry.getAttribute('normal').getX(0)).toBeLessThan(0);
     tracker.updatePreviousMorphState();
@@ -242,13 +259,79 @@ describe('zero-delta morph reclaim and portrait integration', () => {
     expect(Object.hasOwn(card.material, 'setupPosition')).toBe(false);
   });
 
+  async function checkLipSeam(file: URL) {
+    const gltf = await loadPortrait(file);
+    const binding = bindPortraitBust(gltf, { ...options, hints: undefined });
+    try {
+      const head = binding.primaryFaceMesh, geometry = head.geometry;
+      const position = geometry.getAttribute('position');
+      const jaw = geometry.morphAttributes.position![ARKIT_INDEX.jawOpen]!;
+      // Identify coincident upper and lower wet edges by relative jaw travel,
+      // independently of the asset's vertex order or a hand-picked center.
+      const seen = new Map<string, number>(), seam: [number, number][] = [];
+      for (let i = 0; i < position.count; i++) {
+        const key = [position.getX(i), position.getY(i), position.getZ(i)].join('/');
+        const other = seen.get(key);
+        if (other === undefined) seen.set(key, i);
+        else if (Math.abs(jaw.getY(other) - jaw.getY(i)) > 0.015) {
+          seam.push(jaw.getY(other) > jaw.getY(i) ? [other, i] : [i, other]);
+        }
+      }
+      expect(seam.length).toBeGreaterThan(15);
+      const driver = new TutorFaceDriver({ speechProfile: 'realistic-female-v1/lam-int8' });
+      gltf.scene.updateMatrixWorld(true);
+      const offsetsMm = (id: VisemeId) => {
+        driver.update({ dt: 0, speech: createVisemeFrame(id), reducedMotion: true });
+        driver.applyToMeshes(binding.faceMeshes);
+        return seam.map(([upper, lower]) => head.getVertexPosition(upper, new Vector3())
+          .sub(head.getVertexPosition(lower, new Vector3())).multiplyScalar(1000));
+      };
+      // On the rebake a seal slides the lower wet edge behind the upper one.
+      // Measure the signed opening separately from the inward travel of FF.
+      const seal = offsetsMm('PP');
+      expect(Math.max(...seal.map(v => v.y))).toBeLessThan(0.01);
+      if (file === baseline) expect(Math.max(...seal.map(v => v.length()))).toBeLessThan(0.01);
+      const ff = offsetsMm('FF'), ss = offsetsMm('SS'), ih = offsetsMm('ih');
+      const eh = offsetsMm('E'), aa = offsetsMm('aa');
+      for (let i = 0; i < seam.length; i++) {
+        expect(ff[i]!.y).toBeGreaterThan(1);
+        expect(ff[i]!.length()).toBeLessThan(8);
+        expect(ff[i]!.y).toBeLessThan(ss[i]!.y);
+        expect(ss[i]!.length()).toBeLessThan(8);
+        expect(ih[i]!.y).toBeGreaterThan(ss[i]!.y + 0.1);
+        expect(ih[i]!.length()).toBeLessThan(8.5);
+        expect(eh[i]!.y).toBeGreaterThan(ih[i]!.y);
+        expect(aa[i]!.y).toBeGreaterThan(eh[i]!.y + 2);
+        expect(aa[i]!.y).toBeGreaterThan(7.5);
+      }
+      if (file === rebaked) {
+        expect(Math.max(...ff.map(v => v.z))).toBeGreaterThan(4);
+        expect(Math.max(...offsetsMm('TH').map(v => v.y))).toBeLessThan(8.5);
+        // The tongue tip should appear in the opening, just behind the wet edges.
+        const material = binding.oralMaterials.find(m => m.part === 'tongue');
+        const tongue = binding.faceMeshes.find(mesh => mesh.material === material)!;
+        const tip = new Vector3(0, 0, -Infinity), vertex = new Vector3();
+        for (let i = 0; i < tongue.geometry.getAttribute('position').count; i++) {
+          tongue.getVertexPosition(i, vertex);
+          if (vertex.z > tip.z) tip.copy(vertex);
+        }
+        const [u, l] = seam.reduce((a, b) => position.getZ(a[0]) > position.getZ(b[0]) ? a : b);
+        const upper = head.getVertexPosition(u, new Vector3()), lower = head.getVertexPosition(l, new Vector3());
+        expect(tip.y).toBeGreaterThan(lower.y);
+        expect(tip.y).toBeLessThan(upper.y);
+        expect(tip.z).toBeGreaterThan(lower.z - 0.009);
+        expect(tip.z).toBeLessThan(upper.z);
+      }
+    } finally {
+      binding.dispose();
+    }
+  }
+
+  it.skipIf(!existsSync(baseline))('seals PP and separates the syllables on the archived lip seam', () => checkLipSeam(baseline));
+  it.skipIf(!existsSync(rebaked))('tucks FF and presents the TH tip between the rebaked lip edges', () => checkLipSeam(rebaked));
+
   it.skipIf(!existsSync(baseline))('decodes the archived meshopt GLB and retains gaze, hair coverage and all 12 deformers', async () => {
-    // Load the original sparse accessors and rig in Node. Only KTX2 image
-    // transcoding requires a device, so substitute empty texture handles.
-    const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).register(() => ({
-      name: 'KHR_texture_basisu', loadTexture: async () => new Texture(),
-    }));
-    const gltf = await loader.parseAsync(new Uint8Array(readFileSync(baseline)).buffer, '');
+    const gltf = await loadPortrait(baseline);
     const byName = new Map<string, PortraitSkinnedMesh>();
     const binding = bindPortraitBust(gltf, {
       ...options, hints: undefined, prepareMesh: (mesh, raw) => { byName.set(raw.name, mesh); },
@@ -288,6 +371,59 @@ describe('zero-delta morph reclaim and portrait integration', () => {
       binding.setHairAlphaMode('alphaHash');
       expect(scalp.material).toMatchObject({ alphaHash: false, premultipliedAlpha: true, depthWrite: false });
       expect(scalp.material.vertexColors).toBe(true);
+    } finally {
+      binding.dispose();
+    }
+  });
+
+  it.skipIf(!existsSync(rebaked))('binds Eye_Conjunctiva/Eye_Caruncle with castShadow=false and welds UV-seam lip normals on rebaked GLB', async () => {
+    const gltf = await loadPortrait(rebaked);
+    const byName = new Map<string, PortraitSkinnedMesh>();
+    const binding = bindPortraitBust(gltf, {
+      ...options, hints: undefined, prepareMesh: (mesh, raw) => { byName.set(raw.name, mesh); },
+    });
+    try {
+      const conjunctiva = byName.get('Eye_Conjunctiva')!;
+      const caruncle = byName.get('Eye_Caruncle')!;
+      expect(conjunctiva.castShadow).toBe(false);
+      expect(conjunctiva.receiveShadow).toBe(false);
+      expect(caruncle.castShadow).toBe(false);
+      expect(caruncle.receiveShadow).toBe(false);
+      expect(binding.eyeMaterials.conjunctiva).toBe(conjunctiva.material);
+      expect(binding.eyeMaterials.caruncle).toBe(caruncle.material);
+      expect(binding.eyeMeshes.every(m => !m.castShadow)).toBe(true);
+
+      // Verify coincident UV-seam lip vertices with identical morph deltas stay smoothly welded after posing.
+      const head = binding.primaryFaceMesh;
+      const pos = head.geometry.getAttribute('position');
+      const norm = head.geometry.getAttribute('normal');
+      const morphs = head.geometry.morphAttributes.position!;
+      const seamPairs: [number, number][] = [];
+      const seen = new Map<string, number[]>();
+      for (let i = 0; i < pos.count; i++) {
+        const key = `${Math.round(pos.getX(i) * 1e5)},${Math.round(pos.getY(i) * 1e5)},${Math.round(pos.getZ(i) * 1e5)}`;
+        let list = seen.get(key);
+        if (!list) { list = []; seen.set(key, list); }
+        for (const prev of list) {
+          const sameMorph = morphs.every(m =>
+            Math.abs(m.getX(i) - m.getX(prev)) <= 1e-5
+            && Math.abs(m.getY(i) - m.getY(prev)) <= 1e-5
+            && Math.abs(m.getZ(i) - m.getZ(prev)) <= 1e-5,
+          );
+          if (sameMorph) seamPairs.push([prev, i]);
+        }
+        list.push(i);
+      }
+      expect(seamPairs.length).toBeGreaterThan(50);
+      head.morphTargetInfluences![ARKIT_INDEX.jawOpen] = 0.6;
+      head.morphTargetInfluences![ARKIT_INDEX.mouthSmileLeft] = 0.7;
+      binding.updateDynamicFace();
+      const na = new Vector3(), nb = new Vector3();
+      for (const [a, b] of seamPairs) {
+        na.fromBufferAttribute(norm, a);
+        nb.fromBufferAttribute(norm, b);
+        expect(na.angleTo(nb)).toBeLessThan(1e-4);
+      }
     } finally {
       binding.dispose();
     }
@@ -375,6 +511,32 @@ describe('r187 morph-aware velocity', () => {
     expect(material.setupPosition).toBe(original);
     expect(buildGraph(mesh, true).history).toBeUndefined();
     mesh.geometry.dispose();
+  });
+
+  it('prepares once per renderer frame, including manual preparation and repeated velocity draws', () => {
+    const { gltf, skin } = fixture(), binding = bindPortraitBust(gltf, options);
+    try {
+      const tracker = binding.morphVelocityTrackers[0]!;
+      const prepare = vi.spyOn(tracker, 'prepareFrame');
+      const capture = vi.spyOn(tracker, 'updatePreviousMorphState');
+      const graph = buildGraph(skin, true);
+      skin.morphTargetInfluences![ARKIT_INDEX.jawOpen] = 0.5;
+      binding.updateDynamicFace();
+      binding.updateDynamicFace();
+      expect(prepare).not.toHaveBeenCalled();
+      graph.draw(21);
+      graph.draw(21);
+      expect(prepare).toHaveBeenCalledExactlyOnceWith(21);
+      expect(capture).toHaveBeenCalledOnce();
+      tracker.prepareFrame(22);
+      graph.draw(22);
+      graph.draw(22);
+      expect(prepare).toHaveBeenCalledTimes(2);
+      expect(capture).toHaveBeenCalledTimes(2);
+      expect(tracker.previousInfluences[ARKIT_INDEX.jawOpen]).toBe(0.5);
+    } finally {
+      binding.dispose();
+    }
   });
 
   it('gives zero held NDC velocity and correct signed morph and bone motion using the live r187 graph inputs', () => {

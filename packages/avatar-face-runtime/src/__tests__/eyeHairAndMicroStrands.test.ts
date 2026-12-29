@@ -10,7 +10,9 @@ import { lights, mrt, output, velocity } from 'three/tsl';
 import { zipSync } from 'three/addons/libs/fflate.module.js';
 import { RealisticEyeMaterial, createRealisticTearLineMaterial } from '../realisticEyeMaterialTsl.js';
 import { AvatarHairMaterial } from '../hairMaterialTsl.js';
-import { RealisticOralMaterial, createRealisticOralMaterial } from '../portrait/oralMaterialsTsl.js';
+import {
+  RealisticOralLightingModel, RealisticOralMaterial, computeLipAperture, createRealisticOralMaterial,
+} from '../portrait/oralMaterialsTsl.js';
 import {
   MicroStrandRibbons, createTestMicroStrandData, parseMicroStrandBuffers, parseMicroStrandNpz,
 } from '../portrait/microStrandRibbons.js';
@@ -60,19 +62,21 @@ function shader(input: Material | Mesh, pass: 'color' | 'shadow' | 'velocity' = 
 }
 
 describe('eye aperture, sclera and tear film', () => {
-  it('tracks two lid clearances and pitch while leaving blink independently drivable', () => {
+  it('tracks two lid clearances, pitch and gaze yaw while leaving blink independently drivable', () => {
     const eye = new RealisticEyeMaterial();
     expect(eye.uUpperLidClearance.value).toBe(1);
     expect(eye.uLowerLidClearance.value).toBe(1);
     expect(eye.uGazePitch.value).toBe(0);
-    expect(eye.uLowerLidShadow.value).toBe(0.16);
+    expect(eye.uGazeYaw.value).toBe(0);
+    expect(eye.uLowerLidShadow.value).toBe(0.24);
     const code = shader(eye), version = eye.version;
-    eye.setLidState({ blink: 0.52, squint: 0.65, gazePitch: -0.22 });
+    eye.setLidState({ blink: 0.52, squint: 0.65, gazePitch: -0.22, gazeYaw: 0.31 });
     expect(eye.uUpperLidClearance.value).toBeLessThan(1);
     expect(eye.uLowerLidClearance.value).toBeLessThan(eye.uUpperLidClearance.value);
     expect(code.binding('uGazePitch')).toMatchObject({ value: -0.22 });
+    expect(code.binding('uGazeYaw')).toMatchObject({ value: 0.31 });
     expect(code.binding('uBlinkAmount')).toMatchObject({ value: 0.52 });
-    for (const key of ['uUpperLidClearance', 'uLowerLidClearance', 'uUpperLidShadow', 'uLowerLidShadow'] as const) {
+    for (const key of ['uUpperLidClearance', 'uLowerLidClearance', 'uUpperLidShadow', 'uLowerLidShadow', 'uGazeYaw'] as const) {
       expect(code.binding(key)).toBe(eye[key]);
     }
     eye.uBlinkAmount.value = 1;
@@ -81,56 +85,58 @@ describe('eye aperture, sclera and tear film', () => {
     expect(eye.uUpperLidClearance.value).toBeGreaterThan(1);
     expect(eye.uBlinkAmount.value).toBe(0);
     expect(eye.uGazePitch.value).toBe(0);
+    expect(eye.uGazeYaw.value).toBe(0);
     expect(eye.version).toBe(version);
   });
 
-  it('filters capillaries outside the limbus and reverses only the known projected lid tint', () => {
+  it('strictly darkens the limbus without baked-lid undo or duplicate procedural capillaries', () => {
     const map = Object.assign(new Texture(), { name: 'eye_L' });
-    const eye = new RealisticEyeMaterial({ map, gazePitch: 0.24, lowerLidClearance: 0.4 });
+    const eye = new RealisticEyeMaterial({ map, gazePitch: 0.24, gazeYaw: -0.18, lowerLidClearance: 0.4 });
     const other = eye.clone();
-    expect(eye.uScleraVesselColor.value).toEqual(new Color('#c76d6a'));
-    expect(eye.uScleraVesselStrength.value).toBe(0.18);
-    other.uScleraVesselColor.value.set(0xffffff);
-    other.setLidState({ blink: 1 });
-    expect(eye.uScleraVesselColor.value).toEqual(new Color('#c76d6a'));
+    other.uIrisSssStrength.value = 0.9;
+    other.setLidState({ blink: 1, gazeYaw: 0.35 });
+    expect(eye.uIrisSssStrength.value).toBe(0.48);
     expect(eye.uLowerLidClearance.value).toBe(0.4);
     expect(eye.uGazePitch.value).toBe(0.24);
+    expect(eye.uGazeYaw.value).toBe(-0.18);
     const code = shader(eye);
-    expect(code.binding('uScleraVesselStrength')).toBe(eye.uScleraVesselStrength);
-    expect(code.binding('uScleraVesselColor')).toBe(eye.uScleraVesselColor);
-    expect(code.fragment).toContain('smoothstep( 1.05,');
-    expect(code.fragment).toContain('smoothstep( 1.12,');
-    expect(code.fragment.match(/fwidth\(/g)!.length).toBeGreaterThanOrEqual(6);
+    expect(code.binding('uIrisSssStrength')).toBe(eye.uIrisSssStrength);
+    expect(code.binding('uLimbalDarken')).toBe(eye.uLimbalDarken);
+    // Clean single tile lookup + DFG only, no OETF/EOTF lid restore, no brightening bull's-eye halo.
     expect(code.fragment.match(/textureSample\(/g)).toHaveLength(2);
-    expect(code.fragment).toContain('26.0, 28.0, 24.0');
-    const clean = new RealisticEyeMaterial({ map, bakedLidShadow: false, scleraVesselStrength: 0 });
-    expect(clean.uScleraVesselStrength.value).toBe(0);
-    expect(shader(clean).fragment).not.toContain('26.0, 28.0, 24.0');
+    expect(code.fragment).toContain('smoothstep( 0.76, 0.98,');
+    expect(code.fragment).toContain('smoothstep( 0.98, 1.08,');
+    expect(code.fragment).not.toContain('26.0, 28.0, 24.0');
+    expect(code.fragment).not.toContain('2.333333');
+    // Lid shadow attenuates direct lighting and ambient occlusion rather than tinting flat albedo only.
+    expect(code.fragment).toContain('AmbientOcclusion =');
+    expect(code.fragment).toContain('directDiffuse =');
   });
 
-  it('bends both wet normals across V and uses the same normal for Fresnel opacity', () => {
+  it('bends the single-lobe meniscus normal concavely -(2v - 1) and filters subpixel roughness', () => {
     const tear = createRealisticTearLineMaterial();
     expect(tear.uMeniscusStrength.value).toBe(0.65);
+    expect(tear.premultipliedAlpha).toBe(false);
+    expect(tear.clearcoat).toBe(0);
     expect(tear.normalNode?.isNode).toBe(true);
-    expect(tear.clearcoatNormalNode).toBe(tear.normalNode);
+    expect(tear.clearcoatNormalNode).toBeNull();
     const code = shader(tear);
     expect(code.binding('uMeniscusStrength')).toBe(tear.uMeniscusStrength);
     expect(code.fragment).toContain('bitangentView');
-    const filter = code.fragment.match(/let (\w+) = sqrt\( min\( \( fwidth\(/)?.[1];
-    expect(filter).toBeDefined();
-    for (const name of ['Roughness', 'ClearcoatRoughness']) {
-      expect(code.fragment.split('\n').find(line => line.trim().startsWith(name + ' ='))).toContain(filter);
-    }
-    expect(code.fragment).toMatch(/DiffuseColor\.w = .*dot\( normalView, positionViewDirection/);
+    // Concave sign: 1.0 - (v * 2.0) tilts lower lid (v < 0.5) up +Y and globe (v > 0.5) down -Y.
+    expect(code.fragment).toMatch(/1\.0 - \( \w+\.y \* 2\.0 \)/);
+    expect(code.fragment.split('\n').find(line => line.trim().startsWith('Roughness ='))).toMatch(/sqrt\( min\( \( fwidth\(/);
+    expect(code.fragment).not.toContain('clearcoatSpecularDirect');
     expect(createRealisticTearLineMaterial({ meniscusStrength: 0 }).uMeniscusStrength.value).toBe(0);
   });
 });
 
 describe('oral cavity', () => {
   it.each([['enamel', 0.16], ['gum', 0.30], ['tongue', 0.26], ['teethGums', 0.16]] as const)(
-    'gates %s visibility, bounce and wet highlights on a single live jaw uniform', (part, roughness) => {
+    'gates %s visibility, light-responsive bounce and wet highlights on a single live jaw uniform', (part, roughness) => {
       const oral = createRealisticOralMaterial({ part, jawOpen: -1 });
       expect(oral).toBeInstanceOf(MeshPhysicalNodeMaterial);
+      expect(oral.setupLightingModel()).toBeInstanceOf(RealisticOralLightingModel);
       expect(oral.part).toBe(part);
       expect(oral.roughness).toBe(roughness);
       expect(oral.uJawOpen.value).toBe(0);
@@ -140,7 +146,9 @@ describe('oral cavity', () => {
       expect(code.binding('uOralBounceStrength')).toBe(oral.uOralBounceStrength);
       expect(code.fragment).toContain('AmbientOcclusion =');
       expect(code.fragment).toContain('clearcoatSpecularDirect');
-      expect(code.fragment).toMatch(/EmissiveColor = .*uOralBounceColor.*uOralBounceStrength/);
+      // Oral bounce scales strictly by received studio light instead of fixed unlit emissive.
+      expect(code.fragment).not.toMatch(/EmissiveColor = .*uOralBounceColor/);
+      expect(code.fragment).toMatch(/indirectDiffuse = \( indirectDiffuse \+ .*directDiffuse \+ indirectDiffuse.*uOralBounceColor.*uOralBounceStrength/);
       if (part === 'tongue') expect(code.fragment).toContain('fwidth(');
       oral.setJawOpen(0.4);
       expect(code.binding('uJawOpen')).toMatchObject({ value: 0.4 });
@@ -148,6 +156,13 @@ describe('oral cavity', () => {
       expect(oral.uJawOpen.value).toBe(1);
       expect(oral.version).toBe(version);
     });
+
+  it('includes mouthFunnel and tongueOut in computeLipAperture while keeping sealed lips dark', () => {
+    const dict = { jawOpen: 0, mouthClose: 1, mouthFunnel: 2, tongueOut: 3 };
+    expect(computeLipAperture([0.05, 0, 0.6, 0], dict)).toBeCloseTo(0.05 + 0.95 * (0.45 * 0.6), 5);
+    expect(computeLipAperture([0.03, 0, 0, 0.8], dict)).toBeCloseTo(0.03 + 0.97 * (0.25 * 0.8), 5);
+    expect(computeLipAperture([0.2, 0.88, 0.5, 0.5], dict)).toBe(0);
+  });
 
   it('lifts only visible upper enamel through the lip aperture, including after a clone', () => {
     const gate = 'smoothstep( 0.12, 0.34, object.uJawOpen )';

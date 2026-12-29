@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import numpy as np
 
 from avatar_rig_kit._face3d import ARKIT_NAMES as CHANNELS
 from avatar_rig_kit._gnm_export import embedded_strands, studio_hints, texture_for, unpacked_parts
+from avatar_rig_kit._gnm_eyes import IRIS_UV_CENTER, IRIS_UV_RADIUS
 from avatar_rig_kit._gnm_fit import fit_errors, outlines
 from avatar_rig_kit._gnm_hair import SCALP_MATERIAL
 from avatar_rig_kit._gnm_io import (
     DECODED,
     EYE_ANCHOR,
     PACKED,
+    QA_PLATES,
     WORK,
     Frame,
     Head,
@@ -27,21 +30,27 @@ from avatar_rig_kit._gnm_io import (
 )
 from avatar_rig_kit._portrait import (
     OrthographicCamera,
+    anchors,
     blender_coords,
     mix,
     normals,
     require,
     rgb8,
     silhouette_mask,
+    smooth,
     srgb_to_linear,
+    transported_normals,
     unit,
 )
 from avatar_rig_kit.portrait_face import (
+    CONJUNCTIVA_COLOR,
+    CONJUNCTIVA_ROUGHNESS,
     CREPE_NORMAL_SCALE,
     CREPE_ROUGHNESS,
     FIBER_ROUGHNESS,
     FIBER_SRGB,
     deform,
+    feature_loops,
     gaze_rotation,
     oral_material,
 )
@@ -114,6 +123,19 @@ def plate_frame(w, height, section, title, note):
     label(draw, 30, 63, title, 46, INK, True)
     label(draw, 32, 124, note, 20, INK)
     return sheet, draw
+
+
+def save_plate(sheet, name):
+    """Write and replace the PNG within its own privacy boundary."""
+    path = QA_PLATES[name]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, prefix=f".{path.stem}-", delete=False) as handle:
+        temp = Path(handle.name)
+    try:
+        sheet.save(temp, format="PNG")
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def orthographic_profile(markers, observations, frame):
@@ -251,13 +273,24 @@ def likeness():
         f"   /   {control['landmarkRmsMm']:.3f} mm landmark RMS   /   {control['rmsMm']:.3f} mm with contour",
         19,
     )
-    sheet.save(WORK / "qa_likeness_overlay.png")
+    save_plate(sheet, "qa_likeness_overlay.png")
+    # Different builds can share the same GLR observations but have
+    # different fitted sockets and lips. Bind just the selected, unreduced
+    # marker locations to this local report. The audit still reads the
+    # original observations and finds the closest points on the GLB itself.
+    selected = fitted["masks"]
+    stats["landmarkBinding"] = {
+        "glrSha256": sha(WORK / "glr.npz"),
+        "neutralSha256": sha(WORK / "neutral.npz"),
+        "observationIndices": [np.flatnonzero(row).tolist() for row in selected],
+        "neutralGnmMeters": fitted["xyz"][ids[selected.any(0)]].tolist(),
+    }
     dump(WORK / "likeness.json", stats)
     for name in ("front", "right"):
         for k in ("landmarkRmsMm", "silhouetteRmsMm", "rmsMm"):
             if stats[name][k] >= 1.5:
                 raise ValueError(f"Likeness check failed for {name} {k}")
-    print(stats)
+    print({key: value for key, value in stats.items() if key != "landmarkBinding"})
 
 
 SPEECH_CLOSEUP = {
@@ -286,6 +319,40 @@ EXPRESSIONS = {
     "Brow up": {"browInnerUp": 0.86, "browOuterUpLeft": 0.82, "browOuterUpRight": 0.82},
     "Brows down": {"browDownLeft": 0.86, "browDownRight": 0.86},
     "Mouth close": {"mouthClose": 1.0},
+}
+
+
+def _speech_pose(**weights):
+    """Specify paired actions once. Every output key is an actual GLB channel."""
+    pose = {}
+    for key, value in weights.items():
+        for channel in (key,) if key in CHANNELS else (key + "Left", key + "Right"):
+            require(channel in CHANNELS and 0 <= value <= 1, f"Invalid speech control {channel}")
+            pose[channel] = value
+    return pose
+
+
+# Diagnostic held poses in the reference plate's reading order. The runtime
+# blends phonemes over time, whereas these isolate one articulation per frame.
+VISEMES = {
+    "AA": _speech_pose(jawOpen=0.415, mouthUpperUp=0.285, mouthLowerDown=0.15, mouthSmile=0.06),
+    "IY": _speech_pose(mouthSmile=0.56, mouthUpperUp=0.25, mouthLowerDown=0.535),
+    "UW": _speech_pose(
+        jawOpen=0.08, mouthClose=0.08, mouthPucker=0.92, mouthFunnel=0.35, mouthRollUpper=0.12
+    ),
+    "EH": _speech_pose(jawOpen=0.214, mouthStretch=0.13, mouthUpperUp=0.23, mouthLowerDown=0.14),
+    "OW": _speech_pose(
+        jawOpen=0.27,
+        mouthClose=0.185,
+        mouthPucker=0.28,
+        mouthFunnel=0.74,
+        mouthRollUpper=0.05,
+        mouthUpperUp=0.06,
+    ),
+    "PBM": _speech_pose(mouthClose=1.0, mouthPress=0.32),
+    "FV": _speech_pose(jawOpen=0.032, mouthRollLower=1.0, mouthUpperUp=0.21),
+    "SZ": _speech_pose(mouthStretch=0.16, mouthUpperUp=0.28, mouthLowerDown=0.40),
+    "TH": _speech_pose(tongueOut=1.0, mouthUpperUp=0.12),
 }
 
 
@@ -427,6 +494,10 @@ def portrait_material(key, directory, *, upper=False):
         )
         shader.inputs["IOR"].default_value = 1.39
         shader.inputs["Specular IOR Level"].default_value = 0.35
+        # The skin has an open UV boundary at the wet margin. Diffusion
+        # remains continuous there, where volumetric random walks can exit
+        # through the separate mucosal surface and brighten a single face.
+        shader.subsurface_method = "BURLEY"
         shader.inputs["Subsurface Radius"].default_value = (1.0, 0.47, 0.31)
         shader.inputs["Subsurface Scale"].default_value = 0.0011
         sss = add("ShaderNodeMath")
@@ -440,13 +511,13 @@ def portrait_material(key, directory, *, upper=False):
         oil.inputs["From Min"].default_value = 0.65
         oil.inputs["From Max"].default_value = 0.93
         oil.inputs["To Min"].default_value = 0.025
-        oil.inputs["To Max"].default_value = 0.84
+        oil.inputs["To Max"].default_value = 0.47
         connect(orm.outputs["Alpha"], oil.inputs[0])
         connect(oil.outputs[0], shader.inputs["Coat Weight"])
         gloss = add("ShaderNodeMath")
         gloss.operation = "MULTIPLY_ADD"
-        gloss.inputs[1].default_value = -0.19
-        gloss.inputs[2].default_value = 0.272
+        gloss.inputs[1].default_value = -0.13
+        gloss.inputs[2].default_value = 0.29
         connect(oil.outputs[0], gloss.inputs[0])
         connect(gloss.outputs[0], shader.inputs["Coat Roughness"])
         ao = add("ShaderNodeMixRGB")
@@ -474,14 +545,64 @@ def portrait_material(key, directory, *, upper=False):
         connect(shader.outputs[0], combine.inputs[0])
         connect(transmission.outputs[0], combine.inputs[1])
         connect(combine.outputs[0], out.inputs["Surface"])
-    elif key.startswith("Eye_Interior"):
-        shader.inputs["Roughness"].default_value = 0.31
-        shader.inputs["Specular IOR Level"].default_value = 0.065
-    elif key == "Eye_Conjunctiva":
-        shader.inputs["Base Color"].default_value = (0.67, 0.41, 0.355, 1.0)
-        shader.inputs["Roughness"].default_value = 0.34
+    elif key.startswith("Eye_Interior") or key == "Eye_Conjunctiva":
+        # Share one continuous penumbra between the curved globe and
+        # the recessed socket. Both are illuminated through the same
+        # opening, even where the two surfaces sit at different depths.
+        def attribute(field, vector=False):
+            node = add("ShaderNodeAttribute")
+            node.attribute_name = field
+            if not vector:
+                return node.outputs["Fac"]
+            split = add("ShaderNodeSeparateXYZ")
+            connect(node.outputs["Vector"], split.inputs[0])
+            return split.outputs
+
+        def smooth_range(value, low, high, start, end, label):
+            ramp = add("ShaderNodeMapRange")
+            ramp.label = label
+            ramp.interpolation_type = "SMOOTHSTEP"
+            ramp.inputs["From Min"].default_value = low
+            ramp.inputs["From Max"].default_value = high
+            ramp.inputs["To Min"].default_value = start
+            ramp.inputs["To Max"].default_value = end
+            connect(value, ramp.inputs["Value"])
+            return ramp.outputs[0]
+
+        interior = key.startswith("Eye_Interior")
+        u, v, w = attribute("OrbitalPosition", True)
+        a, b, c = attribute("LidCurve", True)
+        x, y = math_node("DIVIDE", u, w), math_node("DIVIDE", v, w)
+        lid = math_node("MULTIPLY_ADD", x, math_node("MULTIPLY_ADD", x, c, b), a)
+        depth = math_node("SUBTRACT", lid, y)
+        shade = smooth_range(depth, -0.5, 4.9, 0.48, 1.0, "Orbital lid shadow")
+        light = smooth_range(math_node("ABSOLUTE", x), 5.0, 15.0, 2.14, 1.27, "Soft canthus falloff")
+        tint = add("ShaderNodeVectorMath")
+        tint.operation = "SCALE"
+        if interior:
+            connect(tex.outputs["Color"], tint.inputs[0])
+        else:
+            tint.inputs[0].default_value = CONJUNCTIVA_COLOR[:3]
+        connect(shade, tint.inputs["Scale"])
+        # Approximate scleral multiple scattering with a warm diffuse
+        # wrap. Replace the corresponding fraction of direct diffuse
+        # light so an occluded rear lining cannot cut a black stripe.
+        weight = attribute("ScleralDiffusion")
+        diffuse = add("ShaderNodeVectorMath")
+        diffuse.operation = "SCALE"
+        connect(tint.outputs[0], diffuse.inputs[0])
+        connect(math_node("SUBTRACT", 1.0, weight), diffuse.inputs["Scale"])
+        connect(diffuse.outputs[0], shader.inputs["Base Color"])
+        fill = add("ShaderNodeVectorMath")
+        fill.operation = "MULTIPLY"
+        connect(tint.outputs[0], fill.inputs[0])
+        fill.inputs[1].default_value = (1.30, 1.0, 0.765)
+        connect(fill.outputs[0], shader.inputs["Emission Color"])
+        connect(math_node("MULTIPLY", weight, light), shader.inputs["Emission Strength"])
+        shader.inputs["Roughness"].default_value = 0.35 if interior else CONJUNCTIVA_ROUGHNESS
+        shader.inputs["Specular IOR Level"].default_value = 0.05 if interior else 0.065
     elif key == "Eye_Caruncle":
-        shader.inputs["Base Color"].default_value = (0.57, 0.24, 0.21, 1)
+        shader.inputs["Base Color"].default_value = (0.455, 0.247, 0.232, 1)
         shader.inputs["Roughness"].default_value = 0.22
         shader.inputs["Coat Weight"].default_value = 0.22
     elif key.startswith("Eye_Cornea") or key == "Eye_TearLine":
@@ -491,11 +612,19 @@ def portrait_material(key, directory, *, upper=False):
         spec = add("ShaderNodeBsdfAnisotropic")
         spec.inputs["Roughness"].default_value = 0.090 if tear else 0.018
         fresnel = add("ShaderNodeFresnel")
-        fresnel.inputs["IOR"].default_value = 1.40 if tear else 1.46
+        fresnel.inputs["IOR"].default_value = 1.336 if tear else 1.376
         transparent = add("ShaderNodeBsdfTransparent")
         transparent.inputs[0].default_value = (1.0, 0.975, 0.962, 1.0) if tear else (1.0, 1.0, 1.0, 1.0)
         blend = add("ShaderNodeMixShader")
-        connect(fresnel.outputs[0], blend.inputs[0])
+        reflectance = fresnel.outputs[0]
+        if not tear:
+            # The rear of this transparent surface is not a second
+            # air-to-water interface. Soften tangent reflections where
+            # the corneal film continues over the sclera.
+            face = add("ShaderNodeNewGeometry")
+            front = math_node("SUBTRACT", 1.0, face.outputs["Backfacing"])
+            reflectance = math_node("MULTIPLY", math_node("MINIMUM", reflectance, 0.045), front)
+        connect(reflectance, blend.inputs[0])
         connect(transparent.outputs[0], blend.inputs[1])
         connect(spec.outputs[0], blend.inputs[2])
         connect(blend.outputs[0], out.inputs["Surface"])
@@ -596,6 +725,10 @@ def preview_objects(scene, parts, directory):
         uv = coords[part.faces].reshape(-1, 2).astype(np.float32)
         uv[:, 1] = 1 - uv[:, 1]
         mesh.uv_layers.new().data.foreach_set("uv", uv.ravel())
+        if part.name.startswith(("Eye_Interior_", "Eye_Conjunctiva")):
+            mesh.attributes.new("ScleralDiffusion", "FLOAT", "POINT")
+            for field in ("OrbitalPosition", "LidCurve"):
+                mesh.attributes.new(field, "FLOAT_VECTOR", "POINT")
         if part.color is not None:
             color = mesh.color_attributes.new(name="Color", type="FLOAT_COLOR", domain="POINT")
             color.data.foreach_set("color", part.color.astype(np.float32).ravel())
@@ -611,38 +744,66 @@ def preview_objects(scene, parts, directory):
         if part.material.startswith("Hair"):
             # Use the same shadow-casting card tiers as the runtime.
             obj.visible_shadow = part.material in studio_hints()["hair"]["shadowCasters"]
-        if part.name.startswith(("Eye_Cornea", "Eye_TearLine")):
+        if part.name.startswith(("Eye_Cornea", "Eye_TearLine", "Eye_Conjunctiva")):
             obj.visible_shadow = False
         objects.append(obj)
     return objects
 
 
-def lights(scene):
+def lights(scene, *, reference=False):
     import bpy
     from mathutils import Vector
 
-    world = bpy.data.worlds.new("Warm grey studio")
+    # Reuse the original neutral camera calibration for the reference
+    # pair alone. Nothing in the studio rig enters the landmark fit.
+    scene.cycles.max_bounces = 4 if reference else 5
+    scene.cycles.diffuse_bounces = 1 if reference else 2
+    settings = scene.view_settings
+    settings.view_transform = "Standard" if reference else "AgX"
+    settings.look = "None" if reference else "AgX - Medium High Contrast"
+    settings.exposure = -2.26 if reference else -2.12
+    settings.use_white_balance = not reference
+    if not reference:
+        settings.white_balance_temperature = 5200
+    world = bpy.data.worlds.new("Reference" if reference else "Espresso studio")
     world.use_nodes = True
     scene.world = world
     bg = next(n for n in world.node_tree.nodes if n.type == "BACKGROUND")
-    bg.inputs["Color"].default_value = (0.78, 0.84, 0.93, 1.0)
-    bg.inputs["Strength"].default_value = 0.32
-    for name, offset, energy, diameter, tint in (
+    bg.inputs["Color"].default_value = (0.78, 0.84, 0.93, 1.0) if reference else (0.90, 0.79, 0.69, 1.0)
+    bg.inputs["Strength"].default_value = 0.32 if reference else 0.39
+    calibration = (
         ("Key", (0.44, 0.49, 0.70), 22.5, 0.42, (1.0, 0.94, 0.89)),
         ("Fill", (-0.45, 0.24, 0.46), 7.4, 0.52, (0.86, 0.91, 1.0)),
         ("Hair rim", (-0.27, 0.49, -0.43), 17.5, 0.34, (1.0, 0.91, 0.78)),
         ("Ear rim", (0.57, 0.14, -0.32), 8.0, 0.25, (1.0, 0.83, 0.67)),
         ("Eye glint", (0.084, 0.161, 0.59), 5.2, 0.133, (1.0, 1.0, 1.0)),
         ("Softbox", (-0.116, 0.105, 0.76), 3.15, 0.179, (1.0, 0.965, 0.92)),
-    ):
-        data = bpy.data.lights.new(name, "AREA")
+    )
+    editorial = (
+        ("Key", (0.51, 0.53, 0.70), 26.5, 0.55, 4100),
+        ("Fill", (-0.42, 0.18, 0.50), 9.6, 0.68, 4900),
+        ("Hair rim", (-0.30, 0.48, -0.44), 20.5, 0.36, 3100),
+        ("Ear rim", (0.56, 0.13, -0.28), 8.8, 0.28, 3250),
+        ("Eye glint", (0.31, 0.35, 1.06), 9.0, 0.138, 5150),
+        ("Softbox", (-0.19, 0.12, 0.81), 3.65, 0.26, 4650),
+    )
+    for name, offset, energy, diameter, tint in calibration if reference else editorial:
+        obj = scene.objects.get(name)
+        if obj is None:
+            data = bpy.data.lights.new(name, "AREA")
+            obj = bpy.data.objects.new(name, data)
+            scene.collection.objects.link(obj)
+        data = obj.data
         data.shape = "DISK"
         if name == "Softbox":
             data.shape = "RECTANGLE"
             data.size_y = 0.123
-        data.energy, data.size, data.color = energy, diameter, tint
-        obj = bpy.data.objects.new(name, data)
-        scene.collection.objects.link(obj)
+        data.energy, data.size = energy, diameter
+        data.use_temperature = not reference
+        data.color = tint if reference else (1.0, 1.0, 1.0)
+        if not reference:
+            data.temperature = tint
+        obj.visible_glossy = reference or name not in ("Fill", "Softbox")
         obj.location = blender_coords(np.asarray(offset) + [0.0, 0.29, 0.06])
         obj.rotation_euler = Vector(blender_coords(-np.asarray(offset))).to_track_quat("-Z", "Y").to_euler()
 
@@ -684,8 +845,12 @@ class _Preview(list):
             data = cache("micro_strands")
             self.encoded = EncodedStrands(data["attachments"].tobytes(), data["points"].tobytes())
         self.frame = Frame()
+        self.camera = scene.camera
         head = next(p for p in parts if p.name == "Head")
         self.bind = normals(head.xyz, head.faces)
+        h = Head()
+        lid = feature_loops(h)[0][0]
+        self.lids = anchors(head, np.stack((lid, h.mirror[lid])))
         fibers = self.encoded.decode(self.frame.world(head.xyz))
         self.kinds = np.array([s.kind for s in fibers])
         self.groups = []
@@ -723,27 +888,56 @@ class _Preview(list):
             obj.data.update_tag()
 
 
-def studio(width, samples, parts, directory=WORK):
+def studio(width, samples, parts, directory=WORK, *, reference=False):
     scene, camera = cycles(width, width * 4 // 3, samples)
     scene.cycles.use_denoising = True
-    scene.cycles.max_bounces = 4
-    scene.cycles.diffuse_bounces = 1
     scene.cycles.glossy_bounces = 2
     scene.cycles.transparent_max_bounces = 32
-    scene.view_settings.exposure = -2.26
-    lights(scene)
+    lights(scene, reference=reference)
     return scene, camera, _Preview(scene, parts, directory)
+
+
+def _orbital_fields(camera, centers, lids, points, sides):
+    """Project through the posed aperture onto each eye's tangent plane.
+
+    Carry homogeneous coordinates through rasterization so the same ray
+    sees the same soft shadow on either side of the sclera/lining join.
+    """
+    axes = np.asarray(camera.rotation_euler.to_matrix()) * [1, 1, -1]
+
+    def view(p):
+        return (blender_coords(p) - np.asarray(camera.location)) @ axes
+
+    origin = view(centers)
+    position = np.empty_like(points)
+    curve = np.empty_like(points)
+    for side in range(2):
+
+        def project(q, center=origin[side]):
+            p = view(q)
+            w = p[:, 2:] / center[2] if camera.data.type == "PERSP" else np.ones_like(p[:, 2:])
+            return np.hstack(((p[:, :2] - w * center[:2]) * 1000, w))
+
+        mask = sides == side
+        position[mask] = project(points[mask])
+        u, v, w = project(lids[side]).T
+        x, y = u / w, v / w
+        curve[mask] = np.linalg.lstsq(np.c_[np.ones(len(x)), x, x * x], y, rcond=None)[0]
+    return position, curve
 
 
 def shape_frame(parts, objects, expression):
     # Transport the artist normals through the change in local surface
     # orientation. The runtime also updates the Head shading frame per pose.
     joints = cache("neutral")["joints"]
-    frame = Frame()
+    frame = objects.frame
+    head = next(p for p in parts if p.name == "Head")
+    skin = deform(head, expression)
+    lids = skin[objects.lids]
     for p, obj in zip(parts, objects, strict=True):
-        if p.morph is None:
+        if p.morph is None and not p.name.startswith(("Eye_Cornea_", "Eye_Interior_")):
             continue
-        xyz = deform(p, expression)
+        xyz = skin if p is head else deform(p, expression)
         posed = None
         if p.name == "Head":
             objects.pose(xyz)
@@ -752,10 +946,7 @@ def shape_frame(parts, objects, expression):
                 for i, weight in enumerate(crease_weights(expression, side)):
                     nodes[f"Crease{i}{side}"].outputs[0].default_value = float(weight)
             current = normals(xyz, p.faces)
-            axis = np.cross(objects.bind, current)
-            cross = np.cross(axis, p.normal)
-            factor = 1 / np.maximum(1 + (objects.bind * current).sum(1), 1e-6)
-            posed = unit(p.normal + cross + np.cross(axis, cross) * factor[:, None])
+            posed = transported_normals(objects.bind, current, p.normal)
         elif p.name.startswith(("Eye_Cornea_", "Eye_Interior_")):
             i = int(p.name.endswith("_R"))
             r = gaze_rotation(frame.rotation, i, expression)
@@ -763,6 +954,18 @@ def shape_frame(parts, objects, expression):
             posed = p.normal @ r.T
         elif p.name == "Tongue":
             posed = normals(xyz, p.faces)
+        if p.name.startswith(("Eye_Interior_", "Eye_Conjunctiva")):
+            sides = (frame.local(xyz)[:, 0] < 0).astype(int)
+            position, lid = _orbital_fields(objects.camera, joints[2:], lids, xyz, sides)
+            if p.name.startswith("Eye_Interior_"):
+                r = np.linalg.norm(p.uv - IRIS_UV_CENTER, axis=1) / IRIS_UV_RADIUS
+                tissue = smooth(0.985, 1.20, r)
+            else:
+                tissue = np.ones(len(xyz))
+            attrs = obj.data.attributes
+            attrs["ScleralDiffusion"].data.foreach_set("value", tissue.astype(np.float32))
+            attrs["OrbitalPosition"].data.foreach_set("vector", position.astype(np.float32).ravel())
+            attrs["LidCurve"].data.foreach_set("vector", lid.astype(np.float32).ravel())
         # Blender encodes split normals relative to the current face fan.
         # Install the posed vertices first so a previous jaw or lid pose
         # cannot rotate this frame's normals a second time.
@@ -772,7 +975,24 @@ def shape_frame(parts, objects, expression):
             obj.data.normals_split_custom_set_from_vertices(blender_coords(posed).tolist())
 
 
-def render_stamp(name, frames):
+def _lighting_record(scene):
+    """Read the active settings back from Cycles, including the reference reset."""
+    view = scene.view_settings
+    return {
+        "viewTransform": view.view_transform,
+        "look": view.look,
+        "exposure": round(view.exposure, 3),
+        "whiteBalanceK": round(view.white_balance_temperature) if view.use_white_balance else None,
+        "areaLightsK": {
+            obj.name: round(obj.data.temperature)
+            for obj in scene.objects
+            if obj.type == "LIGHT" and obj.data.use_temperature
+        },
+        "diffuseBounces": scene.cycles.diffuse_bounces,
+    }
+
+
+def render_stamp(name, frames, *, calibration=None):
     import bpy
 
     dump(
@@ -781,6 +1001,8 @@ def render_stamp(name, frames):
             "glbSha256": sha(PACKED),
             "renderer": "Blender " + bpy.app.version_string + " / Cycles CPU",
             "threads": 4,
+            "studio": _lighting_record(bpy.context.scene),
+            "calibration": calibration,
             "frames": {key: sha(WORK / (key + ".png")) for key in frames},
         },
     )
@@ -788,7 +1010,8 @@ def render_stamp(name, frames):
 
 def portraits():
     parts = unpacked_parts()
-    scene, camera, objects = studio(768, 40, parts, DECODED)
+    scene, camera, objects = studio(768, 40, parts, DECODED, reference=True)
+    calibration = _lighting_record(scene)
     frames = []
     views = (
         (cameras()[0], {}),
@@ -816,11 +1039,13 @@ def portraits():
         (turntable(-6, 0.455, (0.0, -0.114, -0.056)), {}),
     )
     for i, (cam, expression) in enumerate(views):
-        shape_frame(parts, objects, expression)
+        if i == 2:
+            lights(scene)
         pose_camera(camera, cam)
+        shape_frame(parts, objects, expression)
         frames.append("portrait" + str(i))
         render_file(scene, frames[-1])
-    render_stamp("portraits", frames)
+    render_stamp("portraits", frames, calibration=calibration)
 
 
 def expressions():
@@ -855,6 +1080,19 @@ def expressions():
     render_stamp("expressions", frames)
 
 
+def visemes():
+    parts = unpacked_parts()
+    scene, camera, objects = studio(1152, 32, parts, DECODED)
+    scene.render.resolution_y = 1152
+    pose_camera(camera, turntable(0, 0.200, (0, -0.036, 0)))
+    frames = []
+    for key, weights in VISEMES.items():
+        shape_frame(parts, objects, weights)
+        frames.append("viseme_" + key)
+        render_file(scene, frames[-1])
+    render_stamp("visemes", frames)
+
+
 def checked_render(batch, expected):
     metadata = record(batch)
     require(metadata["glbSha256"] == sha(PACKED), "Stale " + batch + " renders")
@@ -870,10 +1108,10 @@ def still(name, bg=None):
     with Image.open(WORK / (name + ".png")) as src:
         img = src.convert("RGBA")
     if bg is None:
-        # Matte grey cyclorama with a restrained, broad falloff behind the hair.
+        # A diffuse pool of light on the charcoal-espresso cyclorama.
         x, y = np.meshgrid(np.linspace(-1, 1, img.width), np.linspace(-1, 1, img.height))
-        falloff = 18 * np.exp(-1.1 * (x * x + (y + 0.24) ** 2))
-        backdrop = Image.fromarray(rgb8(np.array([126, 134, 140]) + falloff[..., None]))
+        falloff = np.exp(-1.15 * ((x + 0.12) ** 2 + (y + 0.27) ** 2))
+        backdrop = Image.fromarray(rgb8(np.array([42, 35, 34]) + [56, 46, 37] * falloff[..., None]))
     else:
         backdrop = Image.new("RGB", img.size, bg)
     backdrop.paste(img, (0, 0), img.getchannel("A"))
@@ -924,7 +1162,15 @@ def portrait_sheet():
         sheet.paste(img.resize((w, h), Image.Resampling.LANCZOS), (x, y))
         label(draw, x, y + h + 14, title, 25, TEAL if i in (0, 2) else INK, True)
     draw.line((32, 3064, width - 32, 3064), fill="#bdb6ab", width=1)
-    label(draw, 32, 3089, "Cycles   /   40 samples   /   Four CPU threads", 24, TEAL, True)
+    label(
+        draw,
+        32,
+        3089,
+        "Cycles   /   Calibrated reference pair   /   Warm studio in AgX   /   40 samples",
+        24,
+        TEAL,
+        True,
+    )
     label(
         draw,
         32,
@@ -936,7 +1182,7 @@ def portrait_sheet():
     draw.text(
         (width - 32, 3090), "GLB   /   " + sha(PACKED)[:16], font=font(23, True), fill=TEAL, anchor="ra"
     )
-    sheet.save(WORK / "qa_portrait_sheet.png")
+    save_plate(sheet, "qa_portrait_sheet.png")
 
 
 def expression_sheet():
@@ -991,4 +1237,40 @@ def expression_sheet():
     ):
         label(draw, x + 38, y + 101 + j * 52, value, 22, "#83d5c3", True)
         label(draw, x + 245, y + 101 + j * 52, caption, 22, "#faf2e2")
-    sheet.save(WORK / "qa_arkit52_sheet.png")
+    save_plate(sheet, "qa_arkit52_sheet.png")
+
+
+def viseme_sheet():
+    """Pair a frontal view with a 1:1 cut from that same decoded pose."""
+    from PIL import Image
+
+    checked_render("visemes", len(VISEMES))
+    examples = (
+        "now / how",
+        "teachers / be",
+        "could / rewritten",
+        "lets / practice",
+        "homework",
+        "practice / makes",
+        "find / interviewer",
+        "asks / this",
+        "they / this",
+    )
+    cell, gap, stride = 576, 16, 902
+    width = 64 + 3 * cell + 2 * gap
+    sheet, draw = plate_frame(
+        width,
+        172 + 3 * stride + 16,
+        "04   /   SPEECH",
+        "Visemes and syllables",
+        "Nine held poses from the decoded GLB. Each detail shows the mouth at native render resolution.",
+    )
+    draw.text((width - 32, 124), "GLB   /   " + sha(PACKED)[:16], font=font(19, True), fill=TEAL, anchor="ra")
+    for i, (key, example) in enumerate(zip(VISEMES, examples, strict=True)):
+        x, y = 32 + i % 3 * (cell + gap), 172 + i // 3 * stride
+        img = still("viseme_" + key)
+        sheet.paste(img.resize((cell, cell), Image.Resampling.LANCZOS), (x, y))
+        sheet.paste(img.crop((288, 672, 864, 920)), (x, y + cell + 4))
+        label(draw, x, y + 842, key, 28, TEAL, True)
+        label(draw, x + 94, y + 846, example, 23)
+    save_plate(sheet, "qa_viseme_syllables_sheet.png")

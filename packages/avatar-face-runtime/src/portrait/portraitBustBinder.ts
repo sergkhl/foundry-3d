@@ -1,17 +1,20 @@
 import {
-  Box3, NoColorSpace, RepeatWrapping, Texture, Vector2, Vector3,
-  type AnimationClip, type BufferGeometry, type Material, type MeshStandardMaterial, type Node,
-  type Object3D, type SkinnedMesh,
+  Box3, Color, NoColorSpace, RepeatWrapping, Texture, Vector2, Vector3,
+  type AnimationClip, type BufferGeometry, type Material, type MeshPhysicalNodeMaterial,
+  type MeshStandardMaterial, type Node, type Object3D, type SkinnedMesh,
 } from 'three/webgpu';
-import { attribute, distance, mix, positionGeometry, smoothstep, vec3, vertexStage } from 'three/tsl';
+import { attribute, float, mix, positionGeometry, smoothstep, uv, vec2, vertexStage } from 'three/tsl';
 import { ARKIT_COUNT, ARKIT_NAMES, clamp01 } from '../arkitNames.js';
 import { AvatarMaterial } from '../avatarMaterialTsl.js';
 import { AvatarHairMaterial, type AvatarHairAlphaMode } from '../hairMaterialTsl.js';
 import {
-  RealisticEyeMaterial, createRealisticCorneaMaterial, createRealisticTearLineMaterial,
+  RealisticEyeMaterial, createRealisticCaruncleMaterial, createRealisticConjunctivaMaterial,
+  createRealisticCorneaMaterial, createRealisticTearLineMaterial,
+  type RealisticCaruncleMaterial, type RealisticConjunctivaMaterial, type RealisticCorneaMaterial,
+  type RealisticLidState,
 } from '../realisticEyeMaterialTsl.js';
 import { RealisticSkinMaterial, type RimDepthTransmissionConfig } from '../realisticSkinMaterialTsl.js';
-import type { TutorFaceRigTargets } from '../tutorFaceDriver.js';
+import type { TutorFacePoseOutput, TutorFaceRigTargets } from '../tutorFaceDriver.js';
 import { VrmCoreSolver, type VrmCoreSource } from '../vrmCoreSolver.js';
 import { applyMorphAwareVelocityFix, type MorphVelocityTracker } from './morphVelocityFix.js';
 import {
@@ -22,7 +25,7 @@ import {
   MicroStrandRibbons, parseMicroStrandBuffers, type MicroStrandData, type MicroStrandTier,
 } from './microStrandRibbons.js';
 import {
-  RealisticOralMaterial, createRealisticOralMaterial, type RealisticOralPart,
+  RealisticOralMaterial, computeLipAperture, createRealisticOralMaterial, type RealisticOralPart,
 } from './oralMaterialsTsl.js';
 import type { PortraitStyle } from './portraitStudioRig.js';
 
@@ -32,6 +35,8 @@ export * from './poseCorrectNormals.js';
 export type PortraitDisposable = { dispose(): void };
 export type PortraitReflectionTarget = { readonly texture: Texture; dispose(): void };
 export type PortraitSkinnedMesh = SkinnedMesh<BufferGeometry, Material>;
+
+const DEFAULT_ORAL_LINING_UV_RECT: readonly [number, number, number, number] = [0.866, 0.0, 1.0, 0.063];
 
 export interface ZeroDeltaMorphReclaimResult {
   readonly reclaimed: boolean;
@@ -72,6 +77,9 @@ export function decoupleZeroDeltaMorphs(mesh: PortraitSkinnedMesh, epsilon = 1e-
 }
 
 export interface DynamicFaceOptions {
+  /** Driver angles avoid any bind-pose rotation on the eyeball joints. */
+  pose?: Pick<TutorFacePoseOutput, 'leftEyePitchRad' | 'rightEyePitchRad' | 'pupilScale'>
+    & Partial<Pick<TutorFacePoseOutput, 'leftEyeYawRad' | 'rightEyeYawRad'>>;
   /** Skip pose-normal uploads for changes up to this amount (default 1e-4). */
   epsilon?: number;
 }
@@ -82,6 +90,7 @@ export interface PortraitBindingHints {
     material: string;
     wrinkleTextureIndex?: number;
     microPoreTextureIndex?: number;
+    oralLiningUvRect?: [number, number, number, number];
   };
   microStrands?: {
     attachmentsBufferView: number;
@@ -94,8 +103,12 @@ export interface PortraitBindingHints {
     interior: string[];
     cornea: string[];
     tearLine: string;
+    caruncle?: string;
+    lining?: string;
     irisUvCenter: [number, number];
     irisUvRadius: number;
+    irisUvLinear?: boolean;
+    bakedLidShadow?: boolean;
   };
   hair: {
     materials: string[];
@@ -333,27 +346,46 @@ interface HairCardEntry {
   readonly renderOrder: number;
 }
 
-// The deep mouth wall shares the face material. Locate it relative to the
-// tongue in bind space so its occlusion follows speech without a second map.
-function shadeOralCavity(face: PortraitSkinnedMesh, tongue: PortraitSkinnedMesh) {
-  const skin = face.material, oral = tongue.material;
-  if (!(skin instanceof RealisticSkinMaterial) || !skin.colorNode || !(oral instanceof RealisticOralMaterial) ||
-      face.parent !== tongue.parent || !face.matrix.equals(tongue.matrix)) return;
+// Shade the mucosal mouth lining strictly inside its dedicated UV island
+// (leaving 100% of exterior face/chin skin untouched) with soft inner depth
+// falloff modulated by live lip aperture, and attenuate deep tongue specular.
+function shadeOralCavity(
+  face: PortraitSkinnedMesh,
+  rect: readonly [number, number, number, number],
+  tongue?: PortraitSkinnedMesh,
+) {
+  const skin = face.material;
+  if (skin instanceof RealisticSkinMaterial && skin.colorNode) {
+    const [u0, v0, u1, v1] = rect;
+    const width = Math.max(1e-5, u1 - u0);
+    const height = Math.max(1e-5, v1 - v0);
+    const coord = uv();
+    const inLining = coord.x.greaterThanEqual(u0)
+      .and(coord.x.lessThanEqual(u1))
+      .and(coord.y.greaterThanEqual(v0))
+      .and(coord.y.lessThanEqual(v1))
+      .select(float(1), float(0));
+    // Match portrait_skin's elliptical mucosal island: outer wet rim (1) -> deep interior (0).
+    const nu = coord.x.sub(u0).div(width);
+    const nv = coord.y.sub(v0).div(height);
+    const rim = smoothstep(0.66, 1.04, vec2(nu.sub(0.455).div(0.27), nv.sub(0.54).div(0.19)).length());
+    const aperture = skin.uJawOpen.clamp();
+    const deepShade = aperture.mul(0.18).add(0.03);
+    const rimShade = aperture.mul(0.58).add(0.22);
+    const cavityShade = mix(deepShade, rimShade, rim);
+    skin.colorNode = (skin.colorNode as Node<'vec3'>).mul(mix(float(1), cavityShade, inLining));
+  }
+
+  const oral = tongue?.material;
+  if (!(tongue && oral instanceof RealisticOralMaterial)) return;
   const position = tongue.geometry.getAttribute('position');
   if (!position) return;
-  const bounds = new Box3(), center = new Vector3();
+  const bounds = new Box3(), point = new Vector3();
   // geometry.boundingBox also encloses every extreme morph target.
-  for (let i = 0; i < position.count; i++) bounds.expandByPoint(center.fromBufferAttribute(position, i));
-  const { x: width, y: height, z: depth } = bounds.getSize(new Vector3());
-  if (!width || !depth) return;
-  bounds.getCenter(center);
-  const midDepth = center.z;
-  center.y += 0.25 * height;
-  center.z -= depth;
-  const outside = vertexStage(smoothstep(0.95 * width, 1.32 * width, distance(positionGeometry, vec3(center))));
-  const bounce = skin.uJawOpen.mul(0.09).add(0.025);
-  skin.colorNode = (skin.colorNode as Node<'vec3'>).mul(mix(bounce, 1, outside));
-
+  for (let i = 0; i < position.count; i++) bounds.expandByPoint(point.fromBufferAttribute(position, i));
+  const { z: depth } = bounds.getSize(new Vector3());
+  if (!depth) return;
+  const midDepth = 0.5 * (bounds.min.z + bounds.max.z);
   // Only the front of the tongue can see the studio softboxes. Keep its
   // moist highlight while suppressing the bright reflection on the root.
   const tip = vertexStage(smoothstep(midDepth, bounds.max.z, positionGeometry.z));
@@ -374,6 +406,7 @@ export class PortraitBustBinding {
   readonly morphMeshes: PortraitSkinnedMesh[] = [];
   readonly faceMeshes: PortraitSkinnedMesh[] = [];
   readonly skinMeshes: PortraitSkinnedMesh[] = [];
+  readonly eyeMeshes: PortraitSkinnedMesh[] = [];
   readonly skinMaterials: RealisticSkinMaterial[] = [];
   readonly oralMaterials: RealisticOralMaterial[] = [];
   readonly hairCardMeshes: PortraitSkinnedMesh[] = [];
@@ -384,6 +417,7 @@ export class PortraitBustBinding {
   reclaimedMorphVertices = 0;
   reclaimedMorphMeshes = 0;
   readonly targets: TutorFaceRigTargets;
+  private readonly asymmetry = new Float32Array(4);
   private readonly wrinkles = computeArkitWrinkleWeights(undefined, undefined);
   private readonly resources = new Set<PortraitDisposable>();
   private readonly poreStrengths = new Map<RealisticSkinMaterial, number>();
@@ -392,9 +426,14 @@ export class PortraitBustBinding {
     mesh: PortraitSkinnedMesh; opacity: number; firstStrand: number; kind: 0 | 1 | 2;
   }[] = [];
   private readonly hairMeshes: PortraitSkinnedMesh[] = [];
+  private readonly eyeEnvMaterials: MeshPhysicalNodeMaterial[] = [];
   private reflection?: PortraitReflectionTarget;
   private leftEyeMaterial?: RealisticEyeMaterial;
   private rightEyeMaterial?: RealisticEyeMaterial;
+  private leftCorneaMaterial?: RealisticCorneaMaterial;
+  private rightCorneaMaterial?: RealisticCorneaMaterial;
+  private caruncleMaterial?: RealisticCaruncleMaterial;
+  private conjunctivaMaterial?: RealisticConjunctivaMaterial;
   private onHairMaterial?: PortraitBustBindOptions['onHairMaterial'];
   private _alphaMode: AvatarHairAlphaMode = 'opaque';
   private _alphaToCoverage = false;
@@ -443,8 +482,30 @@ export class PortraitBustBinding {
     return this.hairMeshes.map(mesh => mesh.material as AvatarHairMaterial);
   }
 
-  get eyeMaterials(): { readonly left?: RealisticEyeMaterial; readonly right?: RealisticEyeMaterial } {
-    return { left: this.leftEyeMaterial, right: this.rightEyeMaterial };
+  get eyeMaterials(): {
+    readonly left?: RealisticEyeMaterial;
+    readonly right?: RealisticEyeMaterial;
+    readonly leftCornea?: RealisticCorneaMaterial;
+    readonly rightCornea?: RealisticCorneaMaterial;
+    readonly caruncle?: RealisticCaruncleMaterial;
+    readonly conjunctiva?: RealisticConjunctivaMaterial;
+  } {
+    return {
+      left: this.leftEyeMaterial,
+      right: this.rightEyeMaterial,
+      leftCornea: this.leftCorneaMaterial,
+      rightCornea: this.rightCorneaMaterial,
+      caruncle: this.caruncleMaterial,
+      conjunctiva: this.conjunctivaMaterial,
+    };
+  }
+
+  /** Sync custom eye reflection envMaps (`Eye_Cornea`, `Eye_TearLine`, `Eye_Caruncle`) with studio orbit. */
+  setEyeEnvMapRotationY(rad: number): void {
+    const yaw = Number.isFinite(rad) ? rad : 0;
+    for (let i = 0; i < this.eyeEnvMaterials.length; i++) {
+      this.eyeEnvMaterials[i]!.envMapRotation.y = yaw;
+    }
   }
 
   /** @internal Called by `bindPortraitBust` inside an ownership-preserving try/catch. */
@@ -501,6 +562,8 @@ export class PortraitBustBinding {
 
     const mode = options.hairAlphaMode;
     this._alphaToCoverage = mode === 'mask' && Boolean(options.hairAlphaToCoverage);
+    const caruncleName = hints?.eyes.caruncle ?? 'Eye_Caruncle';
+    const liningName = hints?.eyes.lining ?? 'Eye_Conjunctiva';
     let defaultWrinkles: Texture | undefined;
     let tongue: PortraitSkinnedMesh | undefined;
     for (const mesh of this.meshes) {
@@ -562,11 +625,12 @@ export class PortraitBustBinding {
         if (skin.microPoreMap) this.poreStrengths.set(skin, skin.uMicroPoreStrength.value);
         material = skin;
       } else if (hints?.eyes.interior.includes(name)) {
-        const { irisUvCenter, irisUvRadius } = hints.eyes;
+        const { irisUvCenter, irisUvRadius, irisUvLinear } = hints.eyes;
         const eye = new RealisticEyeMaterial({
           map,
           irisUvCenter: new Vector2(irisUvCenter[0], irisUvCenter[1]),
           irisUvRadius,
+          ...(irisUvLinear !== undefined ? { irisUvLinear } : {}),
           eyeRoughness: roughness,
         });
         if (meta.gazeBone === 'leftEye') {
@@ -577,28 +641,65 @@ export class PortraitBustBinding {
           this.targets.rightEyeMaterial = eye;
         }
         mesh.castShadow = false;
+        this.eyeMeshes.push(mesh);
         material = eye;
       } else if (hints && (hints.eyes.cornea.includes(name) || hints.eyes.tearLine === name)) {
-        const wet = {
-          color,
-          roughness,
-          opacity: raw.opacity,
-          ...(typeof meta.ior === 'number' ? { ior: meta.ior } : {}),
-          ...(typeof meta.clearcoat === 'number' ? { clearcoat: meta.clearcoat } : {}),
-        };
         const tear = hints.eyes.tearLine === name;
+        const { irisUvCenter, irisUvRadius } = hints.eyes;
         const surface = tear
-          ? createRealisticTearLineMaterial(wet)
+          ? createRealisticTearLineMaterial({
+            ...(typeof meta.ior === 'number' ? { ior: meta.ior } : {}),
+          })
           : createRealisticCorneaMaterial({
-            ...wet,
-            ...(typeof meta.clearcoatRoughness === 'number' ? { clearcoatRoughness: meta.clearcoatRoughness } : {}),
+            irisUvCenter: new Vector2(irisUvCenter[0], irisUvCenter[1]),
+            irisUvRadius,
+            ...(typeof meta.ior === 'number' ? { ior: meta.ior } : {}),
           });
+        if (!tear) {
+          const cornea = surface as RealisticCorneaMaterial;
+          if (meta.gazeBone === 'leftEye' || name === hints.eyes.cornea[0] || /_L$/i.test(name)) {
+            this.leftCorneaMaterial = cornea;
+          } else if (meta.gazeBone === 'rightEye' || name === hints.eyes.cornea[1] || /_R$/i.test(name)) {
+            this.rightCorneaMaterial = cornea;
+          }
+        }
         if (this.reflection) {
           surface.envMap = this.reflection.texture;
-          surface.envMapIntensity = tear ? 0.86 : 1.36;
+          surface.envMapIntensity = tear ? 1.15 : 1.0;
+          this.eyeEnvMaterials.push(surface);
         }
+        mesh.castShadow = false;
         mesh.renderOrder = tear ? 2 : 1;
+        this.eyeMeshes.push(mesh);
         material = surface;
+      } else if (hints && name === caruncleName) {
+        const caruncle = createRealisticCaruncleMaterial({
+          color,
+          roughness: Math.min(roughness || 0.24, 0.28),
+        });
+        if (this.reflection) {
+          caruncle.envMap = this.reflection.texture;
+          caruncle.envMapIntensity = 0.55;
+          this.eyeEnvMaterials.push(caruncle);
+        }
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+        this.caruncleMaterial = caruncle;
+        this.eyeMeshes.push(mesh);
+        material = caruncle;
+      } else if (hints && name === liningName) {
+        // Match Eye_Interior's peripheral sclera reflectance (calibrated GLB baseColor * scleraTint)
+        // and disable directional cast-shadow reception so Head shadow maps never black out eye corners.
+        const scleraTint = new Color('#ebe0d6');
+        const calibratedIvory = color ? color.clone().multiply(scleraTint) : undefined;
+        const conjunctiva = createRealisticConjunctivaMaterial({
+          ...(calibratedIvory ? { ivoryColor: calibratedIvory } : {}),
+        });
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+        this.conjunctivaMaterial = conjunctiva;
+        this.eyeMeshes.push(mesh);
+        material = conjunctiva;
       } else if (hints?.hair.materials.includes(name) || name === 'Cards' || name === 'HairScalp' || name === 'Scalp') {
         if (name !== 'Scalp') {
           const proxy = mesh.geometry.getAttribute(hints?.hair.threeAttribute ?? '_proxy_normal');
@@ -634,8 +735,8 @@ export class PortraitBustBinding {
         const oral = createRealisticOralMaterial({
           part, map, color,
           upperArch: /upper/i.test(name),
-          ...(part === 'tongue' ? { oralBounceStrength: 0.13 }
-            : { oralBounceStrength: 0.25, oralBounceColor: 0xffdfcf }),
+          ...(part === 'tongue' ? { oralBounceStrength: 0.26 }
+            : { oralBounceStrength: 0.40, oralBounceColor: 0xffdfcf }),
         });
         this.attachResource(oral);
         this.oralMaterials.push(oral);
@@ -644,15 +745,15 @@ export class PortraitBustBinding {
         mesh.renderOrder = 3;
         material.depthWrite = false;
         material.forceSinglePass = true;
+        const brow = name.startsWith('Eyebrow');
+        const kind = brow ? 2 : name.includes('Lower') ? 1 : 0;
+        if (!brow) {
+          raw.color.set(kind === 0 ? '#1b120e' : '#32241d');
+          raw.roughness = 0.9;
+        }
         if (options.microStrandData && mesh.visible) {
-          const brow = name.startsWith('Eyebrow');
-          const kind = brow ? 2 : name.includes('Lower') ? 1 : 0;
           const firstStrand = options.microStrandData.kinds.indexOf(kind);
           if (firstStrand >= 0) {
-            if (!brow) {
-              raw.color.set(kind === 0 ? '#241914' : '#382820');
-              raw.roughness = 0.9;
-            }
             this.facialCards.push({ mesh, opacity: raw.opacity, firstStrand, kind });
           }
         }
@@ -680,7 +781,13 @@ export class PortraitBustBinding {
     this._primaryFaceMesh = this.skinMeshes.find(m => m.morphTargetInfluences?.length === ARKIT_COUNT)
       ?? this.faceMeshes[0]
       ?? this.morphMeshes[0];
-    if (tongue && this._primaryFaceMesh) shadeOralCavity(this._primaryFaceMesh, tongue);
+    if (this._primaryFaceMesh && this._primaryFaceMesh.material instanceof RealisticSkinMaterial) {
+      shadeOralCavity(
+        this._primaryFaceMesh,
+        hints?.skin.oralLiningUvRect ?? DEFAULT_ORAL_LINING_UV_RECT,
+        tongue,
+      );
+    }
 
     for (const mesh of this.morphMeshes) {
       const geometry = mesh.geometry, morphs = geometry.morphAttributes;
@@ -736,7 +843,7 @@ export class PortraitBustBinding {
     for (const { mesh, opacity, firstStrand, kind } of this.facialCards) {
       // Brows are painted into the skin. The lid needs its own continuous
       // line behind the individual curled lashes, including at full density.
-      const backing = kind === 2 ? 0 : kind === 0 ? 0.63 + 0.16 * missing : 0.56 + 0.12 * missing;
+      const backing = kind === 2 ? 0 : kind === 0 ? 0.70 + 0.30 * missing : 0.58 + 0.34 * missing;
       const coverage = firstStrand >= ribbons.activeStrands ? 1 : backing;
       mesh.visible = coverage > 0;
       mesh.material.opacity = opacity * coverage;
@@ -754,37 +861,51 @@ export class PortraitBustBinding {
     const face = this._primaryFaceMesh;
     const influences = face?.morphTargetInfluences;
     const dict = face?.morphTargetDictionary;
-    const w = computeArkitWrinkleWeights(influences, dict, this.wrinkles);
+    const w = computeArkitWrinkleWeights(influences, dict, this.wrinkles, this.asymmetry);
+    const aperture = computeLipAperture(influences, dict);
+    const pose = options?.pose;
+    if (pose) {
+      this.leftEyeMaterial?.setPupilScale(pose.pupilScale);
+      this.rightEyeMaterial?.setPupilScale(pose.pupilScale);
+    }
     for (let i = 0; i < this.skinMaterials.length; i++) {
       const skin = this.skinMaterials[i]!;
       skin.setWrinkleWeights?.(w.nasolabial, w.glabella, w.forehead, w.crowsFeet);
-      skin.setJawOpen?.(w.jawOpen);
+      skin.uWrinkleAsymmetry.value.fromArray(this.asymmetry);
+      skin.setJawOpen?.(aperture);
     }
     for (let i = 0; i < this.oralMaterials.length; i++) {
-      this.oralMaterials[i]!.setJawOpen(w.jawOpen);
+      this.oralMaterials[i]!.setJawOpen(aperture);
     }
     if (influences && dict) {
       const read = (key: string) => {
         const idx = dict[key];
         return idx === undefined ? 0 : (influences[idx] ?? 0);
       };
-      this.leftEyeMaterial?.setLidState({
+      const leftLid: RealisticLidState = {
         blink: read('eyeBlinkLeft'),
         wide: read('eyeWideLeft'),
         squint: read('eyeSquintLeft'),
-        gazePitch: this._solver?.humanoidBones.leftEye?.rotation.x ?? 0,
-      });
-      this.rightEyeMaterial?.setLidState({
+        gazePitch: pose?.leftEyePitchRad ?? -(this._solver?.humanoidBones.leftEye?.rotation.x ?? 0),
+        gazeYaw: pose?.leftEyeYawRad ?? (this._solver?.humanoidBones.leftEye?.rotation.y ?? 0),
+      };
+      const rightLid: RealisticLidState = {
         blink: read('eyeBlinkRight'),
         wide: read('eyeWideRight'),
         squint: read('eyeSquintRight'),
-        gazePitch: this._solver?.humanoidBones.rightEye?.rotation.x ?? 0,
-      });
+        gazePitch: pose?.rightEyePitchRad ?? -(this._solver?.humanoidBones.rightEye?.rotation.x ?? 0),
+        gazeYaw: pose?.rightEyeYawRad ?? (this._solver?.humanoidBones.rightEye?.rotation.y ?? 0),
+      };
+      this.leftEyeMaterial?.setLidState(leftLid);
+      this.rightEyeMaterial?.setLidState(rightLid);
+      this.leftCorneaMaterial?.setLidState(leftLid);
+      this.rightCorneaMaterial?.setLidState(rightLid);
+      this.conjunctivaMaterial?.setLidState(leftLid, rightLid);
+      this.caruncleMaterial?.setLidState(leftLid, rightLid);
     }
     this.microStrandRibbons?.updateFromSourceMesh();
-    for (let i = 0; i < this.morphVelocityTrackers.length; i++) {
-      this.morphVelocityTrackers[i]!.prepareFrame();
-    }
+    // Only the velocity MRT knows the renderer frameId. Its object-update
+    // hook prepares history once, even when the mesh is drawn repeatedly.
     return w;
   }
 
@@ -820,6 +941,7 @@ export class PortraitBustBinding {
     for (const resource of this.resources) resource.dispose();
     this.resources.clear();
     this.poreStrengths.clear();
+    this.eyeEnvMaterials.length = 0;
     this.poseNormalUpdaters.length = this.morphVelocityTrackers.length = 0;
   }
 }

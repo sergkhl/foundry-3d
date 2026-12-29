@@ -1,6 +1,7 @@
 import { type Object3D, type WebGPURenderer } from 'three/webgpu';
 import { type RimDepthTransmissionPass } from '@foundry-3d/webgpu-kit';
-import { type AudioFaceFrame } from '../audioFaceDsp.js';
+import type { AudioFaceFrame } from '../audioFaceDsp.js';
+import type { SpeechCalibrationProfile } from '../speechCalibration.js';
 import { TutorFaceDriver, type TutorFacePoseOutput } from '../tutorFaceDriver.js';
 import type { PortraitBustBinding, PortraitGltfSource, PortraitSkinnedMesh } from './portraitBustBinder.js';
 import type { PortraitQualitySettings } from './portraitPostPass.js';
@@ -12,10 +13,19 @@ export interface PortraitStudyMotionOptions {
     activityClips?: Readonly<Record<string, string>>;
     gestureClips?: Readonly<Record<string, string>>;
 }
+export interface GestureVorTargets {
+    leftEye?: Pick<Object3D, 'quaternion'> | null;
+    rightEye?: Pick<Object3D, 'quaternion'> | null;
+    /** Optional output receiving the applied ocular counter-rotation in gaze convention (positive pitch up, positive yaw left). */
+    out?: {
+        pitchRad: number;
+        yawRad: number;
+    };
+}
 /**
  * Mix authored upper-body study loops under `TutorFaceDriver`.
  * One-shot gesture clips retain their head and neck tracks so nods and shakes
- * layer cleanly over procedural gaze.
+ * layer cleanly over procedural gaze, with optional VOR eye counter-rotation.
  */
 export declare class PortraitStudyMotion {
     private readonly head;
@@ -23,8 +33,13 @@ export declare class PortraitStudyMotion {
     private readonly mixer;
     private readonly actions;
     private readonly idle?;
+    private readonly headRestInv;
+    private readonly neckRestInv;
     private readonly headMotion;
     private readonly neckMotion;
+    private readonly scratchQuatA;
+    private readonly scratchQuatB;
+    private readonly scratchEuler;
     private readonly real;
     private readonly activityClips;
     private readonly gestureClips;
@@ -35,14 +50,10 @@ export declare class PortraitStudyMotion {
     get current(): string;
     play(id: string): void;
     step(dt: number, activity: string, speaking: boolean, reduced: boolean): void;
-    layerGesture(): void;
+    layerGesture(vor?: GestureVorTargets): void;
     dispose(): void;
 }
-/**
- * Shared lam-int8 calibration for stylized busts (Neko Scholar and Stylized Explorer).
- * Realistic portraits perform their own calibration via TutorFaceDriver's speechProfile.
- */
-export declare function calibrateStylizedSpeech(out: AudioFaceFrame, frame: Readonly<AudioFaceFrame>, supportsCatExtras: boolean): AudioFaceFrame;
+export { calibrateStylizedSpeech } from '../speechCalibration.js';
 export interface PortraitBustManifestLike {
     readonly id?: string;
     readonly style: PortraitStyle;
@@ -54,7 +65,7 @@ export interface PortraitBustManifestLike {
 export interface PortraitBustControllerOptions {
     seed?: number;
     suppressWorldBeats?: boolean;
-    speechProfile?: 'realistic-female-v1/lam-int8';
+    speechProfile?: SpeechCalibrationProfile;
     activityClips?: Readonly<Record<string, string>>;
     gestureClips?: Readonly<Record<string, string>>;
 }
@@ -64,6 +75,7 @@ export interface PortraitBustUpdateInput {
     rig: PortraitStudioRig;
     activity?: string;
     reducedMotion?: boolean;
+    paused?: boolean;
     stress?: number;
     speech?: Readonly<AudioFaceFrame> | null;
     bilabialContact?: number;
@@ -80,12 +92,14 @@ export declare class PortraitBustController<TManifest extends PortraitBustManife
     readonly motion: PortraitStudyMotion;
     readonly root: Object3D;
     readonly real: boolean;
-    readonly speechProfile?: 'realistic-female-v1/lam-int8';
+    readonly speechProfile?: SpeechCalibrationProfile;
     readonly face: PortraitSkinnedMesh;
     readonly rest: readonly number[];
     readonly calibrated: AudioFaceFrame;
     pose?: TutorFacePoseOutput;
     rimPass?: RimDepthTransmissionPass;
+    private readonly vorOffset;
+    private readonly eyePoseScratch;
     private readonly rimView;
     constructor(gltf: Pick<PortraitGltfSource, 'scene' | 'animations'>, manifest: TManifest, binding: PortraitBustBinding, options?: PortraitBustControllerOptions);
     update(input: PortraitBustUpdateInput): TutorFacePoseOutput;

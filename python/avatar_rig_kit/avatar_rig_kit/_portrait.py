@@ -10,14 +10,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from avatar_rig_kit import _tooling
 
-def unit(x):
-    return x / np.maximum(np.linalg.norm(x, axis=-1, keepdims=True), 1e-12)
-
-
-def smooth(a, b, x):
-    t = np.clip((x - a) / (b - a), 0, 1)
-    return t * t * (3 - 2 * t)
+# Keep the portrait builders' shared math imports stable.
+require, smooth, unit = _tooling.require, _tooling.smooth, _tooling.unit
 
 
 def mix(a, b, t):
@@ -38,6 +34,14 @@ def normals(points, faces):
         cos = np.sum(unit(q - p) * unit(r - p), axis=-1)
         np.add.at(result, faces[:, i], face_norm * np.arccos(cos.clip(-1, 1))[:, None])
     return unit(result)
+
+
+def transported_normals(bind, current, authored):
+    """Rotate artist normals by the shortest rotation of the geometric normal."""
+    axis = np.cross(bind, current)
+    cross = np.cross(axis, authored)
+    factor = 1 / np.maximum(1 + (bind * current).sum(-1), 1e-6)
+    return unit(authored + cross + np.cross(axis, cross) * factor[..., None])
 
 
 @dataclass
@@ -241,11 +245,6 @@ def polar(azimuth, elevation):
 def angles(rays):
     x, y, z = np.moveaxis(rays, -1, 0)
     return np.rad2deg(np.arctan2(x, z)), np.rad2deg(np.arctan2(y, np.hypot(x, z)))
-
-
-def require(condition, reason):
-    if not condition:
-        raise ValueError(reason)
 
 
 def srgb_to_linear(rgb):

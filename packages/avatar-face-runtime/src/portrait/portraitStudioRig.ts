@@ -1,18 +1,252 @@
 import {
-  DataTexture, DataUtils, DirectionalLight, EquirectangularReflectionMapping, Group, HalfFloatType,
-  HemisphereLight, LinearFilter, LinearSRGBColorSpace, MathUtils, PMREMGenerator, PerspectiveCamera,
-  RGBAFormat, Scene, Vector3,
-  type CubeRenderTarget, type Node, type WebGPURenderer,
+  AgXToneMapping, CustomToneMapping, DataTexture, DataUtils, DirectionalLight, EquirectangularReflectionMapping,
+  Group, HalfFloatType, HemisphereLight, LinearFilter, LinearSRGBColorSpace, MathUtils, PMREMGenerator,
+  PerspectiveCamera, RGBAFormat, Scene, Vector3,
+  type CubeRenderTarget, type Node, type ToneMapping, type WebGPURenderer,
 } from 'three/webgpu';
-import { mix, smoothstep, vec2, vec3, viewportUV } from 'three/tsl';
+import {
+  Fn, clamp as tslClamp, dot, float, fract, log2, mat3, max, mix, mul, pow, smoothstep, vec2, vec3,
+  viewportCoordinate, viewportUV,
+} from 'three/tsl';
 
 const { clamp, degToRad } = MathUtils;
 
 export const DEFAULT_MAX_ORBIT_YAW_RAD = degToRad(28);
 export const DEFAULT_MAX_ORBIT_PITCH_RAD = degToRad(14);
 export const DEFAULT_PORTRAIT_HEADROOM_RATIO = 0.038;
+/** True portrait studio vertical FOV (~114 mm eq desktop portrait / ~76 mm eq mobile strip). */
+export const DEFAULT_PORTRAIT_STUDIO_FOV_DEG = 18;
+/** Realistic PCF shadow radius: tighter in Standard (no TRAA) to avoid 5-sample IGN stipple, wider in Ultra. */
+export const DEFAULT_PORTRAIT_SHADOW_RADIUS_STANDARD = 9.5;
+export const DEFAULT_PORTRAIT_SHADOW_RADIUS_ULTRA = 13;
+/** Blender 5.x OCIO AgX Medium-High Contrast log-space contrast slope around middle gray (0.18 -> 10/16.5). */
+export const AGX_MEDIUM_HIGH_CONTRAST = 1.16;
+export const AGX_MIDDLE_GRAY_LOG_PIVOT = 10 / 16.5;
+
+const LINEAR_REC2020_TO_LINEAR_SRGB = mat3(
+  vec3(1.6605, -0.1246, -0.0182),
+  vec3(-0.5876, 1.1329, -0.1006),
+  vec3(-0.0728, -0.0083, 1.1187),
+);
+const LINEAR_SRGB_TO_LINEAR_REC2020 = mat3(
+  vec3(0.6274, 0.0691, 0.0164),
+  vec3(0.3293, 0.9195, 0.0880),
+  vec3(0.0433, 0.0113, 0.8956),
+);
+const AGX_INSET_MATRIX = mat3(
+  vec3(0.856627153315983, 0.137318972929847, 0.11189821299995),
+  vec3(0.0951212405381588, 0.761241990602591, 0.0767994186031903),
+  vec3(0.0482516061458583, 0.101439036467562, 0.811302368396859),
+);
+const AGX_OUTSET_MATRIX = mat3(
+  vec3(1.1271005818144368, -0.1413297634984383, -0.14132976349843826),
+  vec3(-0.11060664309660323, 1.157823702216272, -0.11060664309660294),
+  vec3(-0.016493938717834573, -0.016493938717834257, 1.2519364065950405),
+);
+
+/**
+ * Three.js AgX view transform with Blender's `AgX - Medium High Contrast` log-space
+ * grading primary (`contrast = 1.20` about middle gray `0.18`). Registered on the
+ * portrait renderer's `NodeLibrary` so Standard and Desktop Ultra share identical
+ * filmic midtone punch and deep shadow roll-off with zero extra render passes.
+ */
+export const agxMediumHighContrastToneMapping = Fn(([color, exposure]: [Node<'vec3'>, Node<'float'>]) => {
+  const colortone = vec3(color).toVar();
+  const minEv = float(-12.47393);
+  const maxEv = float(4.026069);
+  colortone.mulAssign(exposure);
+  colortone.assign(LINEAR_SRGB_TO_LINEAR_REC2020.mul(colortone));
+  colortone.assign(AGX_INSET_MATRIX.mul(colortone));
+  colortone.assign(max(colortone, 1e-10));
+  colortone.assign(log2(colortone));
+  colortone.assign(colortone.sub(minEv).div(maxEv.sub(minEv)));
+  // Apply Blender's Medium High Contrast primary around 18% gray in normalized AgX Log space.
+  colortone.assign(
+    tslClamp(
+      colortone.sub(AGX_MIDDLE_GRAY_LOG_PIVOT).mul(AGX_MEDIUM_HIGH_CONTRAST).add(AGX_MIDDLE_GRAY_LOG_PIVOT),
+      0.0,
+      1.0,
+    ),
+  );
+  const x = colortone;
+  const x2 = x.mul(x).toVar();
+  const x4 = x2.mul(x2).toVar();
+  const poly = float(15.5).mul(x4.mul(x2))
+    .sub(mul(40.14, x4.mul(x)))
+    .add(mul(31.96, x4))
+    .sub(mul(6.868, x2.mul(x)))
+    .add(mul(0.4298, x2))
+    .add(mul(0.1191, x))
+    .sub(0.00232);
+  colortone.assign(AGX_OUTSET_MATRIX.mul(poly));
+  colortone.assign(pow(max(vec3(0.0), colortone), vec3(2.2)));
+  colortone.assign(LINEAR_REC2020_TO_LINEAR_SRGB.mul(colortone));
+  colortone.assign(tslClamp(colortone, 0.0, 1.0));
+  return colortone;
+}, { color: 'vec3', exposure: 'float', return: 'vec3' }) as unknown as (color: Node, exposure: Node) => Node;
 
 export type PortraitStyle = 'stylized' | 'realistic';
+export type PortraitAgxLook = 'medium-high-contrast' | 'base';
+export type StudioSoftboxShape = 'rect' | 'disc' | 'octabox';
+
+export interface StudioLightSpec {
+  readonly color: number;
+  readonly intensity: number;
+  readonly position: readonly [number, number, number];
+}
+
+export interface StudioSoftboxSpec {
+  readonly position: readonly [number, number, number];
+  readonly width: number;
+  readonly height: number;
+  readonly power: number;
+  readonly rgb: readonly [number, number, number];
+  readonly shape?: StudioSoftboxShape;
+  /** Optional dome baffle / egg-crate grid falloff in [0, 1]. */
+  readonly gridFalloff?: number;
+}
+
+export interface StudioNegativeFillSpec {
+  readonly direction: readonly [number, number, number];
+  /** Absorption fraction in [0, 1] on the shadow-side hemisphere. */
+  readonly strength: number;
+  /** Cosine spread in (0, 2] controlling the angular width of the negative-fill V-flat. */
+  readonly spread?: number;
+}
+
+export interface StudioStyleLightingSpec {
+  readonly key: StudioLightSpec;
+  readonly fill: StudioLightSpec;
+  readonly rim: StudioLightSpec;
+  /** Optional elevated non-shadow hair/shoulder separation kicker light. */
+  readonly hairRim?: StudioLightSpec;
+  /** Optional per-style hemisphere ground tint (darker studio floor prevents under-chin washout). */
+  readonly hemiGround?: number;
+  readonly hemiIntensity: number;
+  readonly environmentIntensity: number;
+  readonly ambientScale: number;
+  /** Optional directional negative-fill absorption flag baked into the studio PMREM. */
+  readonly negativeFill?: StudioNegativeFillSpec;
+  readonly softboxes: readonly StudioSoftboxSpec[];
+}
+
+export interface PortraitStudioLightingPreset {
+  readonly name: string;
+  readonly backdrop: {
+    readonly edge: readonly [number, number, number];
+    readonly center: readonly [number, number, number];
+    readonly keyLift: readonly [number, number, number];
+    readonly sheen: readonly [number, number, number];
+  };
+  readonly hemiSky: number;
+  readonly hemiGround: number;
+  readonly pmremAmbientBase: readonly [number, number, number];
+  readonly pmremAmbientGradient: readonly [number, number, number];
+  readonly realistic: StudioStyleLightingSpec;
+  readonly stylized: StudioStyleLightingSpec;
+  readonly eyeSoftboxes: readonly StudioSoftboxSpec[];
+}
+
+/**
+ * Default warm editorial tungsten-daylight portrait lighting calibrated for AgX tone mapping:
+ * charcoal-espresso sweep, warm ~4000K key on +X, neutral-warm wrap fill on -X,
+ * golden-amber rim on -X/-Z, and physically scaled studio softboxes for skin and wet eyes.
+ */
+export const WARM_STUDIO_LIGHTING_PRESET: PortraitStudioLightingPreset = Object.freeze<PortraitStudioLightingPreset>({
+  name: 'warm-editorial-studio',
+  backdrop: {
+    edge: [0.022, 0.015, 0.011],
+    center: [0.084, 0.058, 0.040],
+    keyLift: [0.042, 0.025, 0.011],
+    sheen: [0.014, 0.010, 0.006],
+  },
+  hemiSky: 0xffeede,
+  hemiGround: 0xffcca3,
+  pmremAmbientBase: [0.17, 0.145, 0.12],
+  pmremAmbientGradient: [0.070, 0.060, 0.050],
+  realistic: {
+    // Soft editorial loop key (+33.9 deg az, +28.6 deg el): strong cheekbone/jaw modeling
+    // while keeping front hair-lock and nose-bridge shadows off the shadow eyelid & upper lip.
+    key: { color: 0xffe1be, intensity: 2.75, position: [0.82, 0.80, 1.22] },
+    fill: { color: 0xf0e1d2, intensity: 0.40, position: [-0.93, 0.23, 1.03] },
+    // Rake the ear from below the rear waves for RimDepthTransmissionPass. A high rim
+    // hits the hair first, leaving the visible helix in the groom's transmission shadow.
+    rim: { color: 0xffc482, intensity: 1.18, position: [-0.60, -1.68, -0.68] },
+    // Elevated non-shadow hair & shoulder separation rim (-144.7 deg az, +37.3 deg el).
+    hairRim: { color: 0xffd098, intensity: 1.10, position: [-0.82, 1.08, -1.16] },
+    hemiGround: 0x544035,
+    hemiIntensity: 0.06,
+    environmentIntensity: 0.42,
+    ambientScale: 0.50,
+    negativeFill: { direction: [-0.90, -0.10, 0.25], strength: 0.62, spread: 1.15 },
+    softboxes: [
+      { position: [0.56, 0.52, 0.84], width: 0.58, height: 0.58, power: 5.2, rgb: [1.0, 0.90, 0.78], shape: 'octabox', gridFalloff: 0.55 },
+      { position: [-0.63, 0.21, 0.84], width: 0.34, height: 0.44, power: 0.42, rgb: [0.96, 0.90, 0.85], shape: 'disc', gridFalloff: 0.40 },
+      { position: [0.32, 0.22, 0.92], width: 0.14, height: 0.14, power: 9.5, rgb: [1.0, 0.93, 0.84], shape: 'disc', gridFalloff: 0.35 },
+      { position: [-0.36, 0.09, 0.95], width: 0.09, height: 0.14, power: 0.85, rgb: [0.97, 0.92, 0.88], shape: 'disc', gridFalloff: 0.30 },
+      { position: [-0.58, 0.56, -0.82], width: 0.68, height: 0.26, power: 5.8, rgb: [1.0, 0.81, 0.55], shape: 'rect', gridFalloff: 0.45 },
+      { position: [0.72, 0.28, -0.64], width: 0.42, height: 0.22, power: 2.2, rgb: [1.0, 0.85, 0.66], shape: 'rect', gridFalloff: 0.40 },
+    ],
+  },
+  stylized: {
+    // Align direct lights and PMREM softboxes on the same +X key / -X fill / -X rim axes.
+    key: { color: 0xffe5c6, intensity: 2.85, position: [0.84, 0.89, 1.20] },
+    fill: { color: 0xf3e6d8, intensity: 0.80, position: [-0.95, 0.37, 0.97] },
+    rim: { color: 0xffcf96, intensity: 2.65, position: [-0.70, 0.96, -1.10] },
+    hemiIntensity: 0.28,
+    environmentIntensity: 0.62,
+    ambientScale: 0.84,
+    softboxes: [
+      { position: [0.45, 0.43, 0.95], width: 0.38, height: 0.42, power: 4.2, rgb: [1.0, 0.90, 0.78], shape: 'octabox', gridFalloff: 0.35 },
+      { position: [-0.56, 0.28, 0.81], width: 0.34, height: 0.50, power: 1.2, rgb: [0.96, 0.90, 0.85], shape: 'disc', gridFalloff: 0.25 },
+      { position: [0.29, 0.18, 0.97], width: 0.14, height: 0.14, power: 9.0, rgb: [1.0, 0.94, 0.86], shape: 'disc', gridFalloff: 0.25 },
+      { position: [-0.37, 0.08, 0.97], width: 0.08, height: 0.13, power: 2.6, rgb: [0.96, 0.92, 0.88], shape: 'disc', gridFalloff: 0.25 },
+      { position: [-0.51, 0.60, -0.80], width: 0.80, height: 0.24, power: 2.8, rgb: [1.0, 0.82, 0.58], shape: 'rect', gridFalloff: 0.30 },
+    ],
+  },
+  // Additive single-lobe Eye_Cornea reflects Fresnel F0 (~0.025) through PMREM mip 0:
+  // a 340-radiance warm studio octabox reaches ~4.5 linear (~0.97 sRGB under AgX Med-High
+  // in both Standard and Desktop Ultra) while low wet ambient keeps the pupil jet-black.
+  eyeSoftboxes: [
+    { position: [0.32, 0.25, 0.91], width: 0.22, height: 0.22, power: 340.0, rgb: [1.0, 0.95, 0.88], shape: 'octabox', gridFalloff: 0.35 },
+    { position: [-0.46, 0.12, 0.88], width: 0.12, height: 0.12, power: 46.0, rgb: [0.97, 0.93, 0.88], shape: 'disc', gridFalloff: 0.30 },
+    { position: [0.58, 0.52, 0.82], width: 0.44, height: 0.44, power: 2.2, rgb: [1.0, 0.91, 0.82], shape: 'octabox', gridFalloff: 0.40 },
+    { position: [-0.56, 0.54, -0.82], width: 0.72, height: 0.24, power: 3.4, rgb: [1.0, 0.80, 0.54], shape: 'rect', gridFalloff: 0.35 },
+  ],
+});
+
+export interface PortraitRendererOptions {
+  toneMapping?: ToneMapping;
+  toneMappingExposure?: number;
+  /** AgX contrast look registered on the portrait renderer's NodeLibrary (default 'medium-high-contrast'). */
+  look?: PortraitAgxLook;
+}
+
+interface ToneMappingLibraryLike {
+  addToneMapping?(toneMappingNode: (color: Node, exposure: Node) => Node, toneMapping: ToneMapping): void;
+  getToneMappingFunction?(toneMapping: ToneMapping): ((color: Node, exposure: Node) => Node) | null;
+}
+
+/** Configure canonical AgX tone mapping (Medium High Contrast look) and calibrated exposure for portrait studio rendering. */
+export function configurePortraitRenderer<
+  T extends { toneMapping: ToneMapping; toneMappingExposure: number; library?: ToneMappingLibraryLike },
+>(renderer: T, options: PortraitRendererOptions = {}): T {
+  const look = options.look ?? 'medium-high-contrast';
+  if (
+    options.toneMapping === undefined
+    && look === 'medium-high-contrast'
+    && typeof renderer.library?.addToneMapping === 'function'
+  ) {
+    if (renderer.library.getToneMappingFunction?.(CustomToneMapping) !== agxMediumHighContrastToneMapping) {
+      renderer.library.addToneMapping(agxMediumHighContrastToneMapping, CustomToneMapping);
+    }
+    renderer.toneMapping = CustomToneMapping;
+  } else {
+    renderer.toneMapping = options.toneMapping ?? AgXToneMapping;
+  }
+  renderer.toneMappingExposure = options.toneMappingExposure ?? 0.98;
+  return renderer;
+}
 
 export interface PortraitFraming {
   eyeHeightM: number;
@@ -59,7 +293,9 @@ export interface StudioCameraFrameResult {
 }
 
 export interface PortraitStudioRigOptions {
-  /** Custom scene background node. Defaults to smoked-glass studio radiance; pass null to disable. */
+  /** Lighting preset (defaults to `WARM_STUDIO_LIGHTING_PRESET`). */
+  preset?: PortraitStudioLightingPreset;
+  /** Custom scene background node. Defaults to warm editorial studio sweep; pass null to disable. */
   backgroundNode?: Node | null;
   /** Square key shadow map resolution in texels (default 2048). */
   shadowMapSize?: number;
@@ -67,6 +303,8 @@ export interface PortraitStudioRigOptions {
   maxYawRad?: number;
   /** Maximum drag-to-peek pitch offset in radians (default 14 deg). */
   maxPitchRad?: number;
+  /** Runtime portrait vertical FOV override preserving manifest span (defaults to 18 deg; pass null to use manifest FOV). */
+  fovOverrideDeg?: number | null;
 }
 
 /**
@@ -81,10 +319,15 @@ export function portraitFrame(
   height: number,
   topInsetPx = 0,
   headroomRatio = DEFAULT_PORTRAIT_HEADROOM_RATIO,
+  fovOverrideDeg?: number,
 ): PortraitFrameResult {
   const aspect = width / height;
-  const halfFov = Math.tan(degToRad(f.cameraFovDeg) / 2);
-  const span = 2 * f.defaultCameraDistM * halfFov;
+  const manifestHalfFov = Math.tan(degToRad(f.cameraFovDeg) / 2);
+  const span = 2 * f.defaultCameraDistM * manifestHalfFov;
+  const fov = Number.isFinite(fovOverrideDeg) && fovOverrideDeg! > 0
+    ? clamp(fovOverrideDeg!, 10, 90)
+    : f.cameraFovDeg;
+  const halfFov = fov === f.cameraFovDeg ? manifestHalfFov : Math.tan(degToRad(fov) / 2);
   const eyeOffset = f.eyeHeightM - f.bustCenterY;
   const cat = Boolean(f.supportsCatExtras);
   const compact = MathUtils.smoothstep(aspect, 0.8, 1.4);
@@ -112,7 +355,7 @@ export function portraitFrame(
     crown - (0.5 - topMarginFrac) * heightM,
     bottomFloor + heightM * 0.5,
   );
-  return { aspect, heightM, focusY, distance: heightM / (2 * halfFov), fov: f.cameraFovDeg };
+  return { aspect, heightM, focusY, distance: heightM / (2 * halfFov), fov };
 }
 
 /**
@@ -223,18 +466,38 @@ export class PortraitOrbit {
 }
 
 /**
- * Screen-space radiance keeps the backdrop still while the subject turns.
- * A broad cool pool, warm reflection and oblique highlight fade into obsidian edges.
+ * Screen-space warm editorial studio sweep: charcoal-espresso edges fading into
+ * a soft amber-taupe center vignette, subtle feathered diagonal studio gobo falloff,
+ * and zero-mean procedural linen/canvas micro-grain to break up dark 8-bit banding.
  */
-export function createSmokedGlassBackdrop(): Node {
+export function createPortraitStudioBackdrop(
+  preset: PortraitStudioLightingPreset = WARM_STUDIO_LIGHTING_PRESET,
+): Node {
+  const { edge, center, keyLift, sheen } = preset.backdrop;
   const uv = viewportUV;
-  const radius = uv.sub(vec2(0.51, 0.39)).mul(vec2(1.12, 0.91)).length();
-  const glow = smoothstep(0.08, 0.7, radius).oneMinus();
-  const warm = smoothstep(0.04, 0.57, uv.sub(vec2(0.28, 0.38)).length()).oneMinus();
-  const sheen = smoothstep(0, 0.19, uv.x.add(uv.y.mul(0.32)).sub(0.88).abs()).oneMinus();
-  return mix(vec3(0.026, 0.03, 0.042), vec3(0.074, 0.09, 0.118), glow)
-    .add(vec3(0.065, 0.034, 0.009).mul(warm.mul(glow)))
-    .add(vec3(0.009, 0.012, 0.016).mul(sheen.mul(glow)));
+  const radius = uv.sub(vec2(0.50, 0.40)).mul(vec2(1.12, 0.92)).length();
+  const glow = smoothstep(0.08, 0.72, radius).oneMinus();
+  const warmKey = smoothstep(0.05, 0.58, uv.sub(vec2(0.68, 0.36)).length()).oneMinus();
+  const goboAxis = uv.x.add(uv.y.mul(0.36));
+  const goboSlash = smoothstep(0, 0.24, goboAxis.sub(0.86).abs()).oneMinus();
+  const goboShadow = smoothstep(0, 0.18, goboAxis.sub(0.50).abs()).oneMinus().mul(0.14);
+  // Broad painterly studio muslin tonal breakup (no periodic grid) + luminance-scaled 1-px IGN micro-grain.
+  const mottle = uv.x.mul(5.2).add(uv.y.mul(3.1)).sin()
+    .mul(uv.x.mul(3.7).sub(uv.y.mul(4.6)).cos())
+    .mul(0.055);
+  const ign = fract(float(52.9829189).mul(fract(dot(viewportCoordinate, vec2(0.06711056, 0.00583715))))).sub(0.5);
+  const lit = mix(vec3(edge[0], edge[1], edge[2]), vec3(center[0], center[1], center[2]), glow)
+    .mul(goboShadow.oneMinus().add(mottle))
+    .add(vec3(keyLift[0], keyLift[1], keyLift[2]).mul(warmKey.mul(glow)))
+    .add(vec3(sheen[0], sheen[1], sheen[2]).mul(goboSlash.mul(glow)));
+  return lit.mul(ign.mul(0.055).add(1.0)).max(vec3(0.002));
+}
+
+/** Backwards-compatible alias for `createPortraitStudioBackdrop`. */
+export function createSmokedGlassBackdrop(
+  preset: PortraitStudioLightingPreset = WARM_STUDIO_LIGHTING_PRESET,
+): Node {
+  return createPortraitStudioBackdrop(preset);
 }
 
 interface SoftboxPanel {
@@ -243,67 +506,98 @@ interface SoftboxPanel {
   readonly v: Vector3;
   readonly power: number;
   readonly rgb: readonly [number, number, number];
+  readonly shape: StudioSoftboxShape;
+  readonly gridFalloff: number;
+}
+
+function buildSoftboxPanels(specs: readonly StudioSoftboxSpec[]): readonly SoftboxPanel[] {
+  const up = new Vector3(0, 1, 0);
+  return specs.map(spec => {
+    const [x, y, z] = spec.position;
+    const normal = new Vector3(x, y, z).normalize();
+    const u = new Vector3().crossVectors(up, normal).normalize();
+    const v = new Vector3().crossVectors(normal, u);
+    return {
+      normal,
+      u: u.divideScalar(spec.width),
+      v: v.divideScalar(spec.height),
+      power: spec.power,
+      rgb: spec.rgb,
+      shape: spec.shape ?? 'rect',
+      gridFalloff: clamp(spec.gridFalloff ?? 0, 0, 1),
+    };
+  });
+}
+
+function softboxEdgeMetric(du: number, dv: number, shape: StudioSoftboxShape): number {
+  if (shape === 'disc') return Math.hypot(du, dv);
+  if (shape === 'octabox') {
+    const ax = Math.abs(du);
+    const ay = Math.abs(dv);
+    const octagon = Math.max(Math.max(ax, ay), (ax + ay) * Math.SQRT1_2);
+    return octagon * 0.72 + Math.hypot(ax, ay) * 0.28;
+  }
+  return Math.max(Math.abs(du), Math.abs(dv));
 }
 
 /**
- * Linear softbox PMREM environment for studio portraits.
- * Only wet eye surfaces (cornea/tearline) use `wet = true` with high-luminance
- * catchlights so skin and hair highlights stay within exposure.
+ * Linear warm studio PMREM environment for studio portraits.
+ * Supports disc/octabox modifiers, egg-crate grid collimation, and directional negative fill
+ * at zero per-frame GPU cost. Wet eye surfaces (`wet = true`) use physically scaled warm
+ * studio octaboxes matched to the active key/fill orientation for corneal reflections.
  */
 export function createStudioReflection(
-  renderer: WebGPURenderer, wet: boolean, style: PortraitStyle = 'stylized',
+  renderer: WebGPURenderer,
+  wet: boolean,
+  style: PortraitStyle = 'stylized',
+  preset: PortraitStudioLightingPreset = WARM_STUDIO_LIGHTING_PRESET,
 ): CubeRenderTarget {
   const width = 1024;
   const height = 512;
   const pixels = new Uint16Array(width * height * 4);
-  const up = new Vector3(0, 1, 0);
-  const makePanel = (
-    x: number, y: number, z: number,
-    w: number, h: number,
-    power: number,
-    rgb: readonly [number, number, number],
-  ): SoftboxPanel => {
-    const normal = new Vector3(x, y, z).normalize();
-    const u = new Vector3().crossVectors(up, normal).normalize();
-    const v = new Vector3().crossVectors(normal, u);
-    return { normal, u: u.divideScalar(w), v: v.divideScalar(h), power, rgb };
-  };
-  // Keep the broad sky dimmer than the key. Narrow, brighter strips break up
-  // the wet lip and hair highlights without lifting the shadow side of the face.
-  const portrait = !wet && style === 'realistic';
-  const panels: readonly SoftboxPanel[] = portrait ? [
-    makePanel(0.51, 0.44, 0.95, 0.39, 0.49, 5.2, [1, 0.95, 0.90]),
-    makePanel(-0.63, 0.21, 0.84, 0.28, 0.46, 1.1, [0.80, 0.90, 1]),
-    makePanel(-0.24, 0.17, 0.97, 0.132, 0.15, 14, [1, 0.97, 0.94]),
-    makePanel(0.32, 0.09, 0.97, 0.064, 0.18, 9, [0.86, 0.96, 1]),
-    makePanel(0.57, 0.48, -0.86, 0.64, 0.27, 4.5, [1, 0.85, 0.66]),
-  ] : [
-    makePanel(0.43, 0.43, 0.95, 0.31, 0.39, 3.6, [1, 0.94, 0.85]),
-    makePanel(-0.56, 0.28, 0.81, 0.32, 0.52, 1.4, [0.8, 0.9, 1]),
-    makePanel(-0.29, 0.18, 0.97, 0.136, 0.155, wet ? 390 : 9, [1, 0.98, 0.97]),
-    makePanel(0.37, 0.075, 0.97, 0.053, 0.128, wet ? 145 : 5, [0.86, 0.96, 1]),
-    makePanel(-0.51, 0.6, -0.8, 0.8, 0.24, 2.6, [1, 0.95, 0.83]),
-  ];
+  const styleSpec = preset[style];
+  const panels = buildSoftboxPanels(wet ? preset.eyeSoftboxes : styleSpec.softboxes);
+  const ambient = wet ? 0.42 : styleSpec.ambientScale;
+  const [baseR, baseG, baseB] = preset.pmremAmbientBase;
+  const [gradR, gradG, gradB] = preset.pmremAmbientGradient;
+  const negFill = !wet && styleSpec.negativeFill
+    ? {
+      dir: new Vector3(...styleSpec.negativeFill.direction).normalize(),
+      strength: clamp(styleSpec.negativeFill.strength, 0, 0.95),
+      spread: clamp(styleSpec.negativeFill.spread ?? 1.1, 0.2, 2.0),
+    }
+    : null;
+
   const ray = new Vector3();
-  const ambient = portrait ? 0.67 : 1;
   const half = DataUtils.toHalfFloat;
   let i = 0;
   for (let y = 0; y < height; y++) {
     const lat = ((y + 0.5) / height - 0.5) * Math.PI;
     const horizontal = Math.cos(lat);
     const vertical = Math.sin(lat);
+    const floorDamp = negFill ? 1 - 0.40 * MathUtils.smoothstep(-vertical, -0.05, 0.55) : 1;
     for (let x = 0; x < width; x++) {
       const lon = ((x + 0.5) / width - 0.5) * 2 * Math.PI;
       ray.set(Math.cos(lon) * horizontal, vertical, Math.sin(lon) * horizontal);
-      let r = (0.19 + vertical * 0.075) * ambient;
-      let g = (0.20 + vertical * 0.099) * ambient;
-      let b = (0.22 + vertical * 0.123) * ambient;
+      let ambScale = ambient * floorDamp;
+      if (negFill) {
+        const absorb = MathUtils.smoothstep(ray.dot(negFill.dir), 1 - negFill.spread, 1);
+        ambScale *= 1 - negFill.strength * absorb;
+      }
+      let r = (baseR + vertical * gradR) * ambScale;
+      let g = (baseG + vertical * gradG) * ambScale;
+      let b = (baseB + vertical * gradB) * ambScale;
       for (const box of panels) {
         const z = ray.dot(box.normal);
         if (z <= 0) continue;
-        const edge = Math.max(Math.abs(ray.dot(box.u)), Math.abs(ray.dot(box.v))) / z;
+        const du = ray.dot(box.u) / z;
+        const dv = ray.dot(box.v) / z;
+        const edge = softboxEdgeMetric(du, dv, box.shape);
         if (edge >= 0.54) continue;
-        const gain = box.power * (1 - MathUtils.smoothstep(edge, 0.43, 0.54));
+        const inner = box.gridFalloff > 0 ? 0.43 - 0.05 * box.gridFalloff : 0.43;
+        const radial = Math.min(1, edge / 0.50);
+        const gridAtten = 1 - box.gridFalloff * 0.42 * radial * radial;
+        const gain = box.power * gridAtten * (1 - MathUtils.smoothstep(edge, inner, 0.54));
         r += gain * box.rgb[0];
         g += gain * box.rgb[1];
         b += gain * box.rgb[2];
@@ -328,22 +622,6 @@ export function createStudioReflection(
   }
 }
 
-type LightTuple = readonly [colorHex: number, intensity: number, x: number, y: number, z: number];
-
-const REALISTIC_LIGHT_RIG: readonly [LightTuple, LightTuple, LightTuple] = [
-  [0xfff2e9, 2.28, 0.80, 0.77, 1.26],
-  [0xddeaff, 0.54, -0.93, 0.23, 1.03],
-  // Rake the ear from below the rear waves. A high rim hits the hair
-  // first, leaving the visible helix in the groom's transmission shadow.
-  [0xffd3aa, 1.18, -0.60, -1.68, -0.68],
-];
-
-const STYLIZED_LIGHT_RIG: readonly [LightTuple, LightTuple, LightTuple] = [
-  [0xfff1dd, 2.72, -0.84, 0.89, 1.2],
-  [0xd4e6ff, 1.09, 0.95, 0.37, 0.97],
-  [0xffdfbc, 3.05, 0.7, 0.96, -1.1],
-];
-
 function makeStudioLight(name: string, parent: Group): DirectionalLight {
   const light = new DirectionalLight();
   light.name = name;
@@ -351,21 +629,31 @@ function makeStudioLight(name: string, parent: Group): DirectionalLight {
   return light;
 }
 
+function applyLightSpec(light: DirectionalLight, spec: StudioLightSpec, scale: number): void {
+  light.color.setHex(spec.color);
+  light.intensity = spec.intensity * scale;
+  light.position.set(spec.position[0], spec.position[1], spec.position[2]);
+}
+
 /**
- * Shared 3-point portrait studio rig with calibrated PMREM, eye-catchlight
- * factory, responsive framing, and critically damped drag-to-peek orbit.
+ * Shared portrait studio rig with warm editorial octabox/negative-fill PMREM,
+ * dual-rim separation (ear transmission + elevated hair/shoulder kicker), eye-catchlight
+ * factory, true portrait focal length framing, and critically damped drag-to-peek orbit.
  */
 export class PortraitStudioRig {
+  readonly preset: PortraitStudioLightingPreset;
   readonly scene = new Scene();
-  readonly camera = new PerspectiveCamera(22, 1, 0.05, 8);
+  readonly camera = new PerspectiveCamera(DEFAULT_PORTRAIT_STUDIO_FOV_DEG, 1, 0.20, 8);
   readonly orbit: PortraitOrbit;
   readonly lightGroup = new Group();
-  readonly hemiLight = new HemisphereLight(0xe7f1ff, 0xffd9c3);
+  readonly hemiLight: HemisphereLight;
   readonly keyLight: DirectionalLight;
   readonly fillLight: DirectionalLight;
   readonly rimLight: DirectionalLight;
+  readonly hairRimLight: DirectionalLight;
   private readonly renderer: WebGPURenderer;
   private readonly ownedBackground?: Node;
+  private readonly fovOverrideDeg?: number;
   private environment?: CubeRenderTarget;
   private environmentStyle?: PortraitStyle;
   private framing?: PortraitFraming;
@@ -373,17 +661,26 @@ export class PortraitStudioRig {
   private focusZ = 0;
   private topInsetPx = 0;
   private headroomRatio = DEFAULT_PORTRAIT_HEADROOM_RATIO;
+  private qualityMode: 'standard' | 'desktop-ultra' = 'desktop-ultra';
 
   constructor(renderer: WebGPURenderer, options: PortraitStudioRigOptions = {}) {
     this.renderer = renderer;
+    this.preset = options.preset ?? WARM_STUDIO_LIGHTING_PRESET;
+    this.fovOverrideDeg = options.fovOverrideDeg === undefined
+      ? DEFAULT_PORTRAIT_STUDIO_FOV_DEG
+      : options.fovOverrideDeg ?? undefined;
     this.orbit = new PortraitOrbit(options.maxYawRad, options.maxPitchRad);
+    this.hemiLight = new HemisphereLight(this.preset.hemiSky, this.preset.hemiGround);
     this.keyLight = makeStudioLight('key', this.lightGroup);
     this.fillLight = makeStudioLight('fill', this.lightGroup);
     this.rimLight = makeStudioLight('rim', this.lightGroup);
+    this.hairRimLight = makeStudioLight('hairRim', this.lightGroup);
+    this.hairRimLight.castShadow = false;
+    this.hairRimLight.intensity = 0;
     this.scene.add(this.lightGroup, this.hemiLight);
 
     if (options.backgroundNode === undefined) {
-      this.ownedBackground = createSmokedGlassBackdrop();
+      this.ownedBackground = createPortraitStudioBackdrop(this.preset);
       this.scene.backgroundNode = this.ownedBackground;
     } else {
       this.scene.backgroundNode = options.backgroundNode;
@@ -401,14 +698,25 @@ export class PortraitStudioRig {
 
   /** Owned by the realistic bust binding and released with its eye materials. */
   createEyeReflection(): CubeRenderTarget {
-    return createStudioReflection(this.renderer, true);
+    return createStudioReflection(this.renderer, true, this.environmentStyle ?? 'realistic', this.preset);
+  }
+
+  /** Adjust realistic PCF penumbra radius for Standard (no TRAA) vs Desktop Ultra (TRAA). */
+  setQualityMode(mode: 'standard' | 'desktop-ultra'): void {
+    this.qualityMode = mode;
+    if (this.environmentStyle === 'realistic') {
+      this.keyLight.shadow.radius = mode === 'desktop-ultra'
+        ? DEFAULT_PORTRAIT_SHADOW_RADIUS_ULTRA
+        : DEFAULT_PORTRAIT_SHADOW_RADIUS_STANDARD;
+    }
   }
 
   configure(config: PortraitRigConfig, width: number, height: number): void {
     const f = this.framing = config.framing;
     const real = config.style === 'realistic';
+    const styleSpec = this.preset[config.style];
     if (this.environmentStyle !== config.style) {
-      const next = createStudioReflection(this.renderer, false, config.style);
+      const next = createStudioReflection(this.renderer, false, config.style, this.preset);
       this.scene.environment = next.texture;
       this.environment?.dispose();
       this.environment = next;
@@ -418,30 +726,32 @@ export class PortraitStudioRig {
     this.lightGroup.position.set(0, f.eyeHeightM, real ? 0.04 : 0.02);
 
     const scale = f.supportsCatExtras ? 0.82 : 1;
-    const preset = real ? REALISTIC_LIGHT_RIG : STYLIZED_LIGHT_RIG;
-    const lights: readonly [DirectionalLight, DirectionalLight, DirectionalLight] = [
-      this.keyLight, this.fillLight, this.rimLight,
-    ];
-    for (let i = 0; i < 3; i++) {
-      const light = lights[i]!;
-      const [colorHex, intensity, x, y, z] = preset[i]!;
-      light.color.setHex(colorHex);
-      light.intensity = intensity * scale;
-      light.position.set(x, y, z);
+    applyLightSpec(this.keyLight, styleSpec.key, scale);
+    applyLightSpec(this.fillLight, styleSpec.fill, scale);
+    applyLightSpec(this.rimLight, styleSpec.rim, scale);
+    if (styleSpec.hairRim) {
+      applyLightSpec(this.hairRimLight, styleSpec.hairRim, scale);
+    } else {
+      this.hairRimLight.intensity = 0;
     }
 
     const shadow = this.keyLight.shadow;
-    const radius = real ? 0.295 : 0.43;
-    shadow.radius = real ? 11 : 7.5;
-    shadow.intensity = real ? 0.57 : 0.63;
-    shadow.normalBias = real ? 0.00032 : 0.0006;
+    const radius = real ? 0.31 : 0.43;
+    shadow.radius = real
+      ? (this.qualityMode === 'desktop-ultra'
+        ? DEFAULT_PORTRAIT_SHADOW_RADIUS_ULTRA
+        : DEFAULT_PORTRAIT_SHADOW_RADIUS_STANDARD)
+      : 7.5;
+    shadow.intensity = real ? 0.44 : 0.64;
+    shadow.normalBias = real ? 0.00042 : 0.0006;
     Object.assign(shadow.camera, {
       left: -radius, right: radius, top: radius, bottom: -radius, near: 0.55, far: 3.1,
     });
     shadow.camera.updateProjectionMatrix();
 
-    this.hemiLight.intensity = real ? 0.15 : 0.39;
-    this.scene.environmentIntensity = real ? 0.56 : 0.76;
+    this.hemiLight.groundColor.setHex(styleSpec.hemiGround ?? this.preset.hemiGround);
+    this.hemiLight.intensity = styleSpec.hemiIntensity;
+    this.scene.environmentIntensity = styleSpec.environmentIntensity;
     this.resize(width, height);
   }
 
@@ -454,7 +764,9 @@ export class PortraitStudioRig {
     this.topInsetPx = topInsetPx;
     this.headroomRatio = headroomRatio;
     if (!this.framing || width <= 0 || height <= 0) return;
-    const frame = this.frame = portraitFrame(this.framing, width, height, topInsetPx, headroomRatio);
+    const frame = this.frame = portraitFrame(
+      this.framing, width, height, topInsetPx, headroomRatio, this.fovOverrideDeg,
+    );
     this.camera.aspect = frame.aspect;
     this.camera.fov = frame.fov;
     this.camera.updateProjectionMatrix();
@@ -486,6 +798,7 @@ export class PortraitStudioRig {
     this.keyLight.dispose();
     this.fillLight.dispose();
     this.rimLight.dispose();
+    this.hairRimLight.dispose();
     this.hemiLight.dispose();
     this.scene.clear();
   }

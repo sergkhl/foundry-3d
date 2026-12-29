@@ -30,7 +30,7 @@ export declare class MorphVelocityTracker {
      * with a new expression before it was rendered. The first draw seeds both
      * sides identically, even if the driver changed weights since binding.
      */
-    prepareFrame(): void;
+    prepareFrame(frameId?: number): void;
     /** @internal Compare against the row used by this draw, including repeated draws in one frame. */
     weightsHeld(): boolean;
     /** @internal Called inside the material's vertex stack only for a velocity MRT. */

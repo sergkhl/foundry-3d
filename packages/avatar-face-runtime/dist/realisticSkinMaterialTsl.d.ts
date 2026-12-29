@@ -78,6 +78,7 @@ export declare class RealisticSkinMaterial extends MeshStandardNodeMaterial {
     readonly uMicroPoreTiling: import("three/webgpu").UniformNode<"float", number>;
     readonly uMicroPoreStrength: import("three/webgpu").UniformNode<"float", number>;
     readonly uWrinkleWeights: import("three/webgpu").UniformNode<"vec4", Vector4>;
+    readonly uWrinkleAsymmetry: import("three/webgpu").UniformNode<"vec4", Vector4>;
     readonly uWrinkleStrength: import("three/webgpu").UniformNode<"float", number>;
     readonly uLipWetStrength: import("three/webgpu").UniformNode<"float", number>;
     readonly uLipWetRoughness: import("three/webgpu").UniformNode<"float", number>;

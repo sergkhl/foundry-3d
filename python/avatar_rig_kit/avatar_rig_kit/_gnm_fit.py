@@ -7,6 +7,7 @@ import json
 import numpy as np
 
 from avatar_rig_kit._face3d import ARKIT_NAMES as CHANNELS
+from avatar_rig_kit._gnm_eyes import APEX_MM, GLOBE_MM, IRIS_APEX_MM, globe_geometry
 from avatar_rig_kit._gnm_io import (
     WORK,
     Frame,
@@ -19,7 +20,8 @@ from avatar_rig_kit._gnm_io import (
     landmark_ids,
     save,
 )
-from avatar_rig_kit._portrait import OrthographicCamera, depth_buffer, mix, silhouette_mask, smooth, unit
+from avatar_rig_kit._gnm_lips import fitted_seam
+from avatar_rig_kit._portrait import OrthographicCamera, depth_buffer, mix, silhouette_mask, smooth
 from avatar_rig_kit.portrait_face import feature_loops, lash_loops, seat_lids
 
 
@@ -73,8 +75,8 @@ def openxr_to_arkit(head):
         jawLeft=xr["jaw_sideways_left"],
         jawRight=xr["jaw_sideways_right"],
         jawOpen=xr["jaw_drop"],
-        mouthLeft=xr["mouth_left"] * 0.55,
-        mouthRight=xr["mouth_right"] * 0.55,
+        mouthLeft=xr["mouth_left"] * 0.34,
+        mouthRight=xr["mouth_right"] * 0.34,
         mouthClose=xr["lips_toward"],
         mouthFunnel=pair("lip_funneler", "b") + pair("lip_funneler", "t"),
         mouthPucker=pair("lip_pucker"),
@@ -393,30 +395,22 @@ def fit_features(h, xyz, first):
 
     # The innermost lip loop is occluded, with the outer vermilion
     # untouched. Match opposing edges exactly, including the commissures.
-    seam = p[lip].mean(0)
-    p += propagate(h, lip.ravel(), (seam - p[lip]).reshape(-1, 3), 3.2)
-    # OpenXR lips_toward assumes jaw_drop=1 and can invert through a neutral
-    # jaw. Transfer the compression and add a bilateral lip-pressor action.
-    close = CHANNELS.index("mouthClose")
-    deltas[close] *= 0.048
-    deltas[close] += 0.32 * (
-        deltas[CHANNELS.index("mouthPressLeft")] + deltas[CHANNELS.index("mouthPressRight")]
-    )
-    deltas[close, lip] = deltas[close, lip].mean(0)
-    # At intermediate tongue weights the incisor clearance governs the
-    # opening. The tongue itself follows the shallower GNM jaw trajectory.
+    rim = lip.perimeter()
+    p += propagate(h, rim, fitted_seam(lip, p) - p[rim], 3.2)
+    # Shape the lip seal and labiodental tuck on the fitted wet and dry
+    # rings. The template's jaw-relative actions also move the mentum.
+    for action in ("mouthClose", "mouthRollLower", "mouthShrugLower"):
+        deltas[CHANNELS.index(action), h.g["skin"]] = 0
+    # The dental hinge and tongue blade are built separately in millimeters.
+    # Keep just the small supporting motion in the overlying skin.
     tongue = CHANNELS.index("tongueOut")
     jaw = CHANNELS.index("jawOpen")
-    opening = np.where(h.g["tongue"], 0.40, np.where(h.g["lower_teeth_and_gums"], 0.78, 0.65))
-    deltas[tongue] += deltas[jaw] * opening[:, None]
+    deltas[tongue, h.g["skin"]] = 0.215 * deltas[jaw, h.g["skin"]]
     # Protrusion needs incisor disclusion before the lower arch can slide
     # forward. The lip remains sealed while the mandible drops slightly.
     lower = h.g["lower_teeth_and_gums"]
     for action, drop in (("jawForward", 0.18), ("jawLeft", 0.225), ("jawRight", 0.225)):
         deltas[CHANNELS.index(action), lower] += drop * deltas[jaw, lower]
-    # Keep the lower vermilion ahead of the incisors and the posterior
-    # cheek wall outside the upper gumline on their strongest contractions.
-    deltas[CHANNELS.index("mouthRollLower"), h.g["skin"], 2] *= 0.58
     deltas[CHANNELS.index("cheekPuff"), h.g["mouth_sock"]] *= 0.18
 
     # Keep the approved brow lowerer in the original bind frame, before
@@ -429,7 +423,7 @@ def fit_features(h, xyz, first):
 
     # Neutral is independent of tiny PCA tails. Keep contacts and reject
     # roundoff before sharing sparse targets across the draw primitives.
-    protected = np.unique(np.r_[eye.ravel(), h.mirror[eye].ravel(), lip.ravel()])
+    protected = np.unique(np.r_[eye.ravel(), h.mirror[eye].ravel(), rim])
     keep = np.zeros(len(p), bool)
     keep[protected] = True
     deltas[(np.linalg.norm(deltas, axis=2) < 0.000043) & ~keep] = 0
@@ -593,6 +587,8 @@ class ProfileField:
         moves = deltas.astype(np.float32).astype(float)
         for d in moves:
             active = np.any(d != 0, axis=1)
+            if not active.any():
+                continue  # Fitted lip actions are authored after reduction.
             moved = self.transform(xyz[active] + d[active], h.eye[active])
             d[active] = moved - base[active]
         # Taper the lower lip into the mental fold. The profile constraints
@@ -635,17 +631,17 @@ _APERTURES = (
 
 # Quad column stations, resolving the puncta and both narrow returns.
 _LID_STATIONS = np.array([
-    0, 2.6, 6.2, 11.5, 17.8, 23.7, 30, 37.5, 45, 53, 61, 69, 77,
-    85, 92, 98, 103, 106.5, 109, 111.2, 113,
+    0, 2.6, 6.2, 11.5, 17.8, 23.7, 30, 37.5, 45.25, 54.70, 64.75, 74.56, 83.33,
+    91.33, 98.10, 102.39, 105.42, 107.66, 109.48, 111.30, 113,
 ]) / 113
 
 # Upper/lower travel (mm), lateral travel (mm), follicle roll (radians).
 # Blink targets a shared contact curve. Solve pitch before compound gaze.
 _LID_ACTIONS = (
     ("eyeBlink", None, 0, (0.945, 0.30)),
-    ("eyeLookUp", (5.18, 1.0), 0, (0.11, 0)),
+    ("eyeLookUp", (2.60, 0.75), 0, (0.11, 0)),
     ("eyeLookDown", (-4.10, -2.95), 0, (0.39, 0)),
-    ("eyeWide", (1.70, -0.25), 0, (0.095, 0)),
+    ("eyeWide", (3.10, -0.25), 0, (0.095, 0)),
     ("eyeSquint", (-0.72, 2.20), 0, None),
     ("eyeLookIn", (0.53, 0), -0.82, None),
     ("eyeLookOut", (0, 0), 0.82, None),
@@ -694,96 +690,33 @@ def _bind_surface(h, xyz, frame, joints):
     return guide
 
 
-def fit_globes(h, xyz, joints, glr, cams, frame):
-    """Fit bilateral ocular shells and joints in place. Return frontal pupil centers in mm."""
-    from scipy.optimize import brentq
-
+def _fit_gaze_pivots(h, glr, cams, frame):
+    """Triangulate the pupils, preserving interpupillary span and one common profile."""
     front, profile = cams
-    ring = [h.g[side + "_eye"][glr["ids"]] for side in ("left", "right")]
-    xy = np.stack([glr["points"][0, mask] for mask in ring]).astype(float)
-    xy = (xy - front.K[:2, 2]) * [1, -1] / front.ppm(xyz[0])
-    pupils = xy.mean(1)
-    radial = xy - pupils[:, None]
-    image_radius = np.linalg.norm(radial, axis=2).mean()
-    # Invert the small roll of the profile. Both photographs constrain
-    # height. Keep the observed inter-pupil span and a common depth.
-    rotate = profile.R[:2] @ frame.rotation[1:].T
-    yz = (glr["points"][1, ring[1]] - profile.K[:2, 2]) @ rotate / profile.ppm(xyz[0])
-    gradient = np.linalg.lstsq(radial[1], yz[:, 1] - yz[:, 1].mean(), rcond=None)[0]
-    pupils[:, 1] += (yz[:, 0].mean() - pupils[:, 1].mean()) * 0.5
+    masks = [h.g[side + "_eye"][glr["ids"]] for side in ("left", "right")]
+    xy = np.array([glr["points"][0, mask].mean(0) for mask in masks], float)
+    pupils = (xy - front.K[:2, 2]) * [1, -1] / (front.K[0, 0] * 0.001)
     pupils[:, 0] -= pupils[:, 0].mean()
+    rotate = profile.R[:2] @ frame.rotation[1:].T
+    side = glr["points"][1, masks[1]] - profile.K[:2, 2]
+    yz = side.mean(0) @ rotate / (profile.K[0, 0] * 0.001)
+    pupils[:, 1] += 0.5 * (yz[0] - pupils[:, 1].mean())
+    # The silhouette includes the tear film. Fit a common axial distance
+    # to both the apex and the observed pigment plane in the side view.
+    x = (np.array([_PROFILE_APEX_X, _PROFILE_PUPIL_X]) - profile.K[0, 2]) / (profile.K[0, 0] * 0.001)
+    z = (x - rotate[0, 0] * pupils[:, 1].mean()) / rotate[0, 1]
+    depth = np.mean(z - [APEX_MM, IRIS_APEX_MM])
+    return np.column_stack((pupils, np.full(2, depth)))
 
-    # The pre-registered eye midpoint is also the datum for the jaw,
-    # bust and groom. Solve the globe about that datum in the side camera.
-    def abscissa(x):
-        return (x - profile.K[0, 2]) / profile.ppm(xyz[0])
 
-    depth = _bind_depth(frame, profile)
-    shell = 0.20  # mm between the inner pigment surface and the wet shell
-    axial = yz[:, 1].mean() - depth - shell
-    dy = pupils[:, 1].mean()
-    # Fit one sphere through the projected limbus, tangent just behind
-    # the lateral commissure. The profile deformation supplies its depth.
-    x, y, _ = _APERTURES[1][-1]
-    x, y = (np.array([x, y]) - front.K[:2, 2]) * [1, -1] / front.ppm(xyz[0])
-    z = xyz[h.mirror[feature_loops(h)[0][0, -1]], 2] - depth
-
-    def globe(offset):
-        plane = np.linalg.norm([offset, dy, axial])
-        iris = image_radius * np.sqrt(plane / axial)
-        return plane, iris, np.hypot(plane, iris)
-
-    def clearance(offset):
-        distance = np.linalg.norm([x - pupils[1, 0] - offset, y, z])
-        return distance - globe(offset)[2] - shell - 0.23
-
-    eccentricity = brentq(clearance, -image_radius, 2 * image_radius)
-    plane, iris, inner = globe(eccentricity)
-    axis = np.array([eccentricity, dy, axial]) / plane
-    radius = inner + shell
-    apex = abscissa(_PROFILE_APEX_X)
-    bulge = apex - depth - radius * axis[2] - shell
-    pupil_z = (abscissa(_PROFILE_PUPIL_X) - rotate[0, 0] * dy) / rotate[0, 1]
-    for j, sign in enumerate((1, -1)):
-        mask = h.g["left_eye" if not j else "right_eye"]
-        outside = h.g["eye_exteriors"][mask]
-        direction = axis * [sign, 1, 1]
-        center = np.r_[pupils[j] - plane * direction[:2], depth]
-        local = h.xyz[mask] - h.model["template_joint_positions"][2 + j]
-        # The template pupil pole is not exactly on the joint's +Z.
-        # Align its optical meridian before applying the calibrated axis.
-        pole = unit(local[np.argmax(unit(local)[:, 2] * ~outside)])
-        right = unit(np.cross([0, 1, 0], pole))
-        local = local @ np.stack((right, np.cross(pole, right), pole)).T
-        flat = unit(local) * radius
-        lateral = unit(np.cross([0, 1, 0], direction))
-        basis = np.stack((lateral, np.cross(direction, lateral), direction))
-        z = flat[:, 2]
-        dist = np.linalg.norm(flat[:, :2], axis=1)
-        # Use the topology's nonuniform meridians. Keep the measured ring
-        # at the same UVs while resampling both shells in physical units.
-        origin = np.median(dist[np.isin(np.flatnonzero(mask), glr["ids"])])
-        rr = dist * (1 + (iris / origin - 1) * smooth(10, origin, dist))
-        surface = np.where(outside, radius, inner)
-        points = unit(local) * surface[:, None]
-        cap = z > 0.6 * radius
-        points[cap, :2] = unit(flat[cap, :2]) * rr[cap, None]
-        points[cap, 2] = np.sqrt(surface[cap] ** 2 - rr[cap] ** 2)
-        cornea = outside & cap
-        points[cornea, 2] += bulge * smooth(iris + 1.5, 0, rr[cornea])
-        # The apparent iris under the curved cornea has its own profile.
-        # The observed ring fixes a limbal plane. Interpolate through the
-        # side-view pupil and fade the correction into the peripheral sclera.
-        stroma = ~outside & cap
-        points[stroma, 2] = np.minimum(plane, points[stroma, 2])
-        coords = center + points @ basis
-        slope = gradient * [-sign, 1] + direction[:2] / direction[2]
-        shift = shell + (coords[cap, :2] - pupils[j]) @ slope
-        coords[cap, 2] += shift * smooth(iris + 3, iris, rr[cap])
-        coords[stroma, 2] += (pupil_z - yz[:, 1].mean()) * np.maximum(0, 1 - (rr[stroma] / iris) ** 2)
-        xyz[mask] = coords
-        joints[2 + j] = center
-    return pupils
+def fit_globes(h, xyz, joints, glr, cams, frame):
+    """The cornea, iris and rotation axis are concentric in the frontal frame."""
+    centers = _fit_gaze_pivots(h, glr, cams, frame)
+    for j, side in enumerate(("left", "right")):
+        for _, ids, surface in globe_geometry(h, side):
+            xyz[ids] = centers[j] + surface
+    joints[2:] = centers
+    return centers[:, :2]
 
 
 def lid_support(h, ids, local):
@@ -824,9 +757,12 @@ def fit_eyelids(h, base, moves, joints, frame, cams, glr):
         rows = strips if not j else h.mirror[strips]
         center = centers[2 + j]
         globe = h.g[side.lower() + "_eye"] & h.g["eye_exteriors"]
-        lift = seat_lids(local[globe], center, side)
+        lift = seat_lids(local[globe], center)
         idx = np.unique(rows)
         patch, support = lid_support(h, idx, local)
+        # Anchor the nasal return to the bridge as it folds behind the
+        # duct. Only the lash-bearing region follows the whole aperture.
+        support *= (1 - 0.25 * smooth(-10, -15, sign * (local[patch, 0] - center[0])))[:, None]
         before = local[idx].copy()
         station = _LID_STATIONS
         x, upper, lower = np.array(_APERTURES[j]).T
@@ -834,12 +770,24 @@ def fit_eyelids(h, base, moves, joints, frame, cams, glr):
         arc = PchipInterpolator(sign * x, np.array([upper, lower]), axis=1)(sign * sx)
         xy = np.stack((np.broadcast_to(sx, arc.shape), arc), axis=2)
         xy = (xy - front.K[:2, 2]) * [1, -1] / front.ppm(base[0])
+        # Carry the outer punctum a fraction of a millimeter laterally.
+        # This lets the lid turn behind the tangent to the new dome.
+        xy[..., 0] += sign * 0.35 * smooth(0.71, 1, station)
         original = local[rows].copy()
         offset = original[:, :, :, :2] - original[:, :, :1, :2]
-        offset[:, :, :, 0] *= 0.73
+        offset[..., 0] *= 0.73
+        lateral = smooth(0.51, 0.74, station) * smooth(1, 0.74, station)
+        offset[..., 0] += sign * 0.28 * lateral[:, None] * [0, 0.27, 0.72, 1]
         taper = smooth(0, 0.08, np.sin(station * np.pi))
         dy = np.array([0, 0.14, 0.38, 0.74])
         offset[..., 1] = np.array([0.72, -1])[:, None, None] * taper[:, None] * dy
+        # The lower fan sits farther down the cheek than the wet margin.
+        # Follow the observed profile around the sphere instead of lifting
+        # this whole ridge onto a common anterior tangent.
+        lower_band = smooth(0.25, 0.60, station) * smooth(1, 0.87, station)
+        lower_turn = smooth(0.46, 0.70, station) * smooth(0.94, 0.70, station)
+        offset[1, :, :, 1] -= 1.04 * lower_band[:, None] * [0, 0.44, 1, 1.20]
+        offset[1, :, :, 0] += sign * 1.32 * lower_turn[:, None] * [0, 0.48, 1, 1.18]
         # Shorter, converging quad columns at the puncta share their
         # outer endpoint. Do not extrapolate a full-width return there.
         shared = rows[:, :, 1] == rows[:, :, 3]
@@ -852,24 +800,44 @@ def fit_eyelids(h, base, moves, joints, frame, cams, glr):
         target[..., 2] = local[h.mirror[strips], 2]
         thickness = np.array([0.0, 0.33, 0.70, 1.26])
         target[1, :, :, 2] = np.minimum(target[1, :, :, 2], target[1, :, :1, 2] + thickness)
+        # Ease the lateral turn into the temple before the contact solve.
+        target[..., 0] += sign * (0.70 * smooth(0.64, 0.91, station) * smooth(1.0, 0.91, station))[:, None]
         local[rows] = target
         affected = np.r_[idx, patch]
         delta = moves[:, affected] @ frame.rotation.T * 1000
         layer = np.zeros(len(base))
-        layer[rows] = (1 - 0.68 * smooth(0.66, 1.0, station))[:, None] * [0.64, 0.81, 1.0, 1.27]
+        thickness = (1 - 0.76 * smooth(0.90, 1.0, station)) * (1 - 0.26 * smooth(0.34, 0.64, station))
+        layer[rows] = thickness[:, None] * [0.83, 1.08, 1.38, 1.71]
         local[patch] += support @ (local[idx] - before)
         # The nasal return folds back into the tear lake. Grade it
         # through the lid thickness, leaving the orbital wall in place.
         inward = sign * (target[..., 0] - target[0, 0, 0, 0])
         local[rows, 2] -= 2.2 * smooth(10, 3, inward) * np.linspace(1, 0.5, 4)
+        local[rows, 2] -= 0.80 * (smooth(0.54, 0.78, station) * smooth(1, 0.91, station))[:, None]
         contact = lift(local[idx], layer[idx])
         local[idx, 2] += contact
-        local[patch, 2] += support @ contact
+        # Maintain the thickness of the lash ridge along the lateral
+        # tangent, where an independent Z projection could shear a fold.
+        temporal = smooth(0.65, 0.94, station)[:, None]
+        shift = local[rows, 2] - local[rows[:, :, :1], 2]
+        tangent = -0.896 * (offset[..., 0] * sign)
+        tangent[1] -= 1.27 * lower_band[:, None] * [0, 0.60, 1, 1.34]
+        local[rows, 2] -= temporal * np.minimum(shift - tangent, 0)
+        arc = smooth(0.70, 0.86, station) * smooth(1.0, 0.92, station)
+        local[rows, 2] += 0.20 * arc[:, None]
+        nasal = np.exp(-(((station - 0.31) / 0.115) ** 2))
+        local[rows[1], 2] += nasal[:, None] * [0.0, 0.12, 0.31, 0.56]
+        local[patch, 2] += support @ (
+            local[idx, 2] - target.reshape(-1, 3)[np.unique(rows, return_index=True)[1], 2]
+        )
         # The lower temporal return spans longer triangles after
         # simplification. Give its chord clearance from the socket wall.
         x, y, _ = (local[patch] - center).T
         lower = smooth(4, 10, sign * x) * smooth(-6, -10, y)
-        local[patch, 2] += lift(local[patch], 1.28 + 0.9 * lower)
+        local[patch, 2] += lift(local[patch], 1.71 + 0.41 * lower)
+        # One common tangent into the temporal seam keeps the upper
+        # and lower return from crossing during partial closure.
+        local[rows[:, -2]] = 0.5 * (local[rows[:, -3]] + local[rows[:, -1]])
         original = local[rows].copy()
         # Extend a paired lid displacement to the surrounding skin. Keep
         # the rim welded for every expression that can coexist with blink.
@@ -892,6 +860,10 @@ def fit_eyelids(h, base, moves, joints, frame, cams, glr):
                 contact[:, 2] = original[:, :, 0, 2].max(0)
                 pose += (contact - original[:, :, 0])[:, :, None]
                 pose[:, :, 0] = contact
+                # Let the last canthal fold converge along the tangent
+                # of the closed rim instead of swinging across the tip.
+                along = sign * np.gradient(contact[:, 1], contact[:, 0])
+                pose[..., 1] += smooth(0.91, 0.99, station)[:, None] * along[:, None] * sign * offset[..., 0]
             else:
                 pose[..., 1] += np.array(amount)[:, None, None] * center_weight[None, :, None]
                 pose[..., 0] += sign * lateral * center_weight[:, None]
@@ -908,14 +880,15 @@ def fit_eyelids(h, base, moves, joints, frame, cams, glr):
             # smallest endpoint lift clearing the globe along that chord.
             reserve = np.zeros(rows.shape[:2])
             for w in (0.25, 0.5, 0.75, 1.0):
-                gap = lift(mix(original, pose, w), layer[rows] - 0.075, action, w)
+                # The support sphere encloses the entire rotating dome,
+                # including a stationary cornea under a moving lid.
+                gap = lift(mix(original, pose, w), layer[rows] - 0.075)
                 reserve = np.maximum(reserve, gap.max(axis=-1) / w)
             if lateral:
                 for pitch in ("eyeLookUp", "eyeLookDown"):
                     motion = delta[CHANNELS.index(pitch + side), lookup]
                     for w in (0.25, 0.5, 0.75, 1.0):
-                        aim = {action + side: 1.0, pitch + side: w}
-                        gap = lift(pose + w * motion, layer[rows] - 0.15, aim)
+                        gap = lift(pose + w * motion, layer[rows] - 0.15)
                         reserve = np.maximum(reserve, gap.max(axis=-1))
             if amount is None:
                 reserve[:] = reserve.max(0)
@@ -942,7 +915,7 @@ def fit_eyelids(h, base, moves, joints, frame, cams, glr):
                 motion[:, 1] /= strength.clip(0.06) ** (0.8 * tarsus)
                 motion[:, 1] *= 1 + 0.09 * strength * tarsus
             posed[patch] += motion
-            posed[patch, 2] += lift(posed[patch], 1.23, action)
+            posed[patch, 2] += lift(posed[patch], 1.38)
             if action == "eyeBlink":
                 posed[patch, 2] += 1.1 * smooth(0, 4, local[patch, 1] - posed[patch, 1])
             delta[k] = posed[affected] - local[affected]
@@ -962,8 +935,8 @@ def _brow_motion(h, frame, guide, stable, joints, depth):
         falloff = orbit * smooth(24, 7, y) * h.g["skin_exterior"]
         falloff[falloff < 0.008] = 0
         arc = smooth(-7, 1.9, y)
-        shift = mix(0.83, 2.5, arc)[:, None] * up + mix(0.78, 0.18, arc)[:, None] * forward
-        stable[CHANNELS.index("eyeLookUp" + side)] += 0.001 * falloff[:, None] * shift
+        shift = mix(0.24, 0.57, arc)[:, None] * up + mix(0.22, 0.06, arc)[:, None] * forward
+        stable[CHANNELS.index("eyeLookUp" + side)] = 0.001 * falloff[:, None] * shift
 
         # Retain the brow response to the widener outside the mobile lid.
         hood = np.exp(-(((x + 6) / 6.1) ** 2 + ((y - 4.3) / 5) ** 2))
@@ -1016,6 +989,18 @@ def project_identity(reference_image=None):
     fit_eyelids(h, p, delta, joints, frame, cams, glr)
     p = mix(guide, p, w[:, None])
     delta = mix(stable, delta, w[None, :, None])
+    # Mask the skin before attaching the tear film, conjunctiva and fibers.
+    # Filtering just the accessory deltas would open their shared splits.
+    y = (p - frame.eyes) @ frame.rotation[1] * 1000
+    for name, motion in zip(CHANNELS, delta, strict=True):
+        if name.startswith(("mouth", "jaw", "tongue", "cheekPuff")):
+            motion *= smooth(-25, -47, y)[:, None]
+        elif name.startswith(("cheekSquint", "noseSneer")):
+            motion *= smooth(3, -3, y)[:, None]
+    # Registration stays fixed at the calibrated bind origin. A shift of
+    # the physical pivots must not move the cranium, cameras or garment.
+    socket_centers = frame.eyes + 0.001 * bind.datum * frame.rotation[2] + joints[2:] - joints[2:].mean(0)
+    socket_radii = np.full(2, GLOBE_MM)
     refined = fit_errors(h, p, cams, glr, masks, photos)
     print(json.dumps(refined, indent=2))
     save(
@@ -1023,6 +1008,8 @@ def project_identity(reference_image=None):
         xyz=p,
         reduction=guide,
         joints=joints,
+        socket_centers=socket_centers,
+        socket_radii=socket_radii,
         deltas=delta.astype(np.float32),
         masks=masks,
         free_masks=free_masks,

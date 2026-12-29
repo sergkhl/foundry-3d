@@ -1,6 +1,6 @@
 {
   "schemaVersion": "1.0.0",
-  "updatedAt": "2026-12-27T22:30:42Z",
+  "updatedAt": "2026-12-29T03:51:04Z",
   "assets": {
     "protagonist-human-v1": {
       "id": "protagonist-human-v1",
@@ -511,15 +511,15 @@
         {
           "role": "bust_glb",
           "path": "tutors/realistic-female-v1/realistic_female_v1.glb",
-          "sha256": "5c8dbb88b70ef30d7938e20116e135771ccef3f4b1ff788b7c51791ace122862",
-          "sizeBytes": 5817324,
+          "sha256": "96c3a974c8ae8b5aee969b54368ec6171e5d1ef2274a31ad54ef623dc4088ed2",
+          "sizeBytes": 5681352,
           "tier": "shared"
         },
         {
           "role": "manifest_json",
           "path": "tutors/realistic-female-v1/manifest.json",
-          "sha256": "2bafe5f11c24a76910296e67b977a97efdcca20585667503c2bdacdee31a5c43",
-          "sizeBytes": 3261,
+          "sha256": "38b4a7072755f23cb915611f65672aaf71f7e6c27765e7cf2d414839b8f219ae",
+          "sizeBytes": 2144,
           "tier": "shared"
         }
       ],

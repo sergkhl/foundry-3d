@@ -150,9 +150,10 @@ export class MorphVelocityTracker {
      * with a new expression before it was rendered. The first draw seeds both
      * sides identically, even if the driver changed weights since binding.
      */
-    prepareFrame() {
-        if (this.disposed)
+    prepareFrame(frameId) {
+        if (this.disposed || (frameId !== undefined && frameId === this.preparedFrame))
             return;
+        this.preparedFrame = frameId ?? -1;
         if (!this.hasHistory)
             this.capture();
         const { row, previousInfluences } = this;
@@ -212,10 +213,8 @@ export class MorphVelocityTracker {
         if (geometry.morphAttributes.normal && geometry.hasAttribute('normal'))
             normalLocal.assign(normalGeometry);
         OnObjectUpdate(({ frameId }) => {
-            if (this.preparedFrame === frameId)
-                return;
-            this.preparedFrame = frameId;
-            this.prepareFrame();
+            if (this.preparedFrame !== frameId)
+                this.prepareFrame(frameId);
         });
         OnAfterObjectUpdate(({ frameId }) => {
             if (this.capturedFrame === frameId)
