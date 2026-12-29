@@ -1,12 +1,15 @@
 import {
-  Box3, Color, NoColorSpace, RepeatWrapping, Texture, Vector2, Vector3,
+  Box3, Color, DoubleSide, NoColorSpace, RepeatWrapping, Texture, Vector2, Vector3,
   type AnimationClip, type BufferGeometry, type Material, type MeshPhysicalNodeMaterial,
   type MeshStandardMaterial, type Node, type Object3D, type SkinnedMesh,
 } from 'three/webgpu';
 import { attribute, float, mix, positionGeometry, smoothstep, uv, vec2, vertexStage } from 'three/tsl';
+import { DEFAULT_HAIR_ALPHA_CUTOFF, resolveHairAlphaMode } from '@foundry-3d/webgpu-kit';
 import { ARKIT_COUNT, ARKIT_NAMES, clamp01 } from '../arkitNames.ts';
 import { AvatarMaterial } from '../avatarMaterialTsl.ts';
-import { AvatarHairMaterial, type AvatarHairAlphaMode } from '../hairMaterialTsl.ts';
+import {
+  AvatarHairMaterial, type AvatarHairAlphaMode, type AvatarHairAlphaResolution,
+} from '../hairMaterialTsl.ts';
 import {
   RealisticEyeMaterial, createRealisticCaruncleMaterial, createRealisticConjunctivaMaterial,
   createRealisticCorneaMaterial, createRealisticTearLineMaterial,
@@ -314,11 +317,15 @@ export function createPortraitHairMaterial(
       depthMap: blonde ? raw.aoMap : raw.roughnessMap,
     }),
   });
-  if (soft && scalp && raw.vertexColors) {
+  if (!shell) {
+    material.userData.hairGeometryStyle = 'cards';
+    material.userData.hairMaskCutoff = scalp && !raw.alphaTest ? DEFAULT_HAIR_ALPHA_CUTOFF : raw.alphaTest;
+  }
+  if (blonde && scalp && raw.vertexColors) {
     // Three already multiplies in the interpolated RGBA fade. Ease just
     // the first half of the root ramp, where overlapping strips accumulate.
     const root = attribute('color', 'vec4').a;
-    material.opacityNode = (material.opacityNode as Node<'float'>).mul(mix(0.45, 1, smoothstep(0, 0.55, root)));
+    material.setBlendCoverageMultiplier(mix(0.45, 1, smoothstep(0, 0.55, root)));
   }
   if (soft && baby) material.opacity = 0.62;
   material.vertexColors = raw.vertexColors;
@@ -344,7 +351,6 @@ function configureHairLayer(
 interface HairCardEntry {
   readonly mesh: PortraitSkinnedMesh;
   readonly raw: MeshStandardMaterial;
-  readonly velocity: MorphVelocityTracker;
   readonly renderOrder: number;
 }
 
@@ -773,7 +779,7 @@ export class PortraitBustBinding {
       const velocity = applyMorphAwareVelocityFix(mesh, material);
       this.attachResource(velocity);
       if (mesh.geometry.morphAttributes.position?.length) this.morphVelocityTrackers.push(velocity);
-      if (card) this.cards.push({ mesh, raw, velocity, renderOrder });
+      if (card) this.cards.push({ mesh, raw, renderOrder });
     }
 
     if (hints && (!this.targets.leftEyeMaterial || !this.targets.rightEyeMaterial)) {
@@ -928,21 +934,42 @@ export class PortraitBustBinding {
     if (this._alphaMode === mode && this._alphaToCoverage === alphaToCoverage) return;
     if (!this.cards.length) return;
     this._alphaToCoverage = alphaToCoverage;
-    for (const { mesh, raw, velocity, renderOrder } of this.cards) {
-      const old = mesh.material;
-      const next = createPortraitHairMaterial(raw, {
-        realistic: !!this.hints,
-        studioCards: !this.onHairMaterial,
-        alphaMode: mode,
-        alphaToCoverage,
-      });
-      this.attachResource(next);
-      configureHairLayer(mesh, raw, next, renderOrder, this.hints);
-      this.onHairMaterial?.(next, raw, mesh);
-      velocity.setMaterial(next);
-      mesh.material = next;
-      this.resources.delete(old);
-      old.dispose();
+    const realistic = !!this.hints;
+    for (const { mesh, raw, renderOrder } of this.cards) {
+      const material = mesh.material;
+      if (!(material instanceof AvatarHairMaterial)) continue;
+      const blonde = realistic || raw.name === 'HairScalp';
+      const scalp = raw.name === 'HairScalp', baby = raw.name === 'HairBaby';
+      const soft = blonde && mode !== 'opaque' && (scalp || baby || raw.name === 'HairFlyaways');
+      const layerMode: AvatarHairAlphaMode = soft ? 'blend' : mode;
+      const layerA2c = !soft && mode === 'mask' && alphaToCoverage;
+      const cutoff = scalp && !raw.alphaTest ? DEFAULT_HAIR_ALPHA_CUTOFF : raw.alphaTest;
+      const doubleSide = raw.side === DoubleSide;
+      const resolution: AvatarHairAlphaResolution = layerMode === 'blend'
+        ? {
+          ...resolveHairAlphaMode({ tier: 'standard', geometryStyle: 'cards', alphaCutoff: cutoff }),
+          alphaMode: 'blend',
+          alphaCutoff: 0,
+          alphaHash: false,
+          doubleSide,
+          alphaToCoverage: false,
+        }
+        : {
+          ...resolveHairAlphaMode({
+            tier: layerMode === 'alphaHash' ? 'ultra' : 'standard',
+            geometryStyle: 'cards',
+            enableTraa: layerMode === 'alphaHash',
+            opaqueFallback: layerMode === 'opaque',
+            alphaCutoff: cutoff,
+          }),
+          doubleSide,
+          alphaToCoverage: layerA2c,
+        };
+      AvatarHairMaterial.applyHairAlphaResolution(material, resolution);
+      material.uRootAO.value = soft && (scalp || baby) ? 0.08 : blonde ? 0.24 : 0.55;
+      material.opacity = soft && baby ? 0.62 : raw.opacity;
+      configureHairLayer(mesh, raw, material, renderOrder, this.hints);
+      this.onHairMaterial?.(material, raw, mesh);
     }
     this._alphaMode = mode;
   }

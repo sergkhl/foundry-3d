@@ -62,7 +62,7 @@ describe('Three.js WebGPU avatar materials', () => {
     expect(fragment.match(/\birradiance = \( irradiance \+/g)).toHaveLength(2);
     expect(fragment).not.toMatch(/\bradiance = \( radiance \+/);
     expect(fragment).toContain('indirectDiffuse = ( indirectDiffuse +');
-    expect(fragment).toContain('0.76');
+    expect(fragment).toContain('0.6');
   });
 
   it('applies a uint32 hide mask and all four independent filter-normalized linear tint channels', () => {

@@ -1289,9 +1289,10 @@ describe('portraitBustBinder', () => {
     const oldDispose = vi.spyOn(oldCardMat, 'dispose');
     binding.setHairAlphaMode('alphaHash');
     expect(binding.alphaMode).toBe('alphaHash');
-    expect(cards.material).not.toBe(oldCardMat);
+    expect(cards.material).toBe(oldCardMat);
     expect((cards.material as AvatarHairMaterial).alphaMode).toBe('alphaHash');
-    expect(oldDispose).toHaveBeenCalledOnce();
+    expect((cards.material as AvatarHairMaterial).alphaHash).toBe(true);
+    expect(oldDispose).not.toHaveBeenCalled();
 
     binding.dispose();
   });

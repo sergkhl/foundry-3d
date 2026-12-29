@@ -12,6 +12,11 @@ export {
   type AvatarTintMode,
 } from './avatarMaterialTsl.ts';
 export * from './hairMaterialTsl.ts';
+export {
+  AvatarVisorMaterial,
+  createAvatarVisorMaterial,
+  type AvatarVisorMaterialOptions,
+} from './visorMaterialTsl.ts';
 export * from './avatarCustomizerEngine.ts';
 export * from './avatarRecipe.ts';
 export * from './traitBasis.ts';

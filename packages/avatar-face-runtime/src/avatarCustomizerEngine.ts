@@ -1,7 +1,8 @@
 import {
-  AttachedBindMode, BufferGeometry, Color, Float32BufferAttribute, Group, MeshStandardMaterial, Object3D, SkinnedMesh, Vector2,
+  AttachedBindMode, BufferGeometry, Color, Float32BufferAttribute, Group, Matrix4, MeshStandardMaterial, Object3D, SkinnedMesh, Vector2,
   type CompressedArrayTexture, type CompressedTexture, type Skeleton, type Texture,
 } from 'three/webgpu';
+import { clamp01 } from './arkitNames.ts';
 import {
   AvatarMaterial, createAvatarMaterial, type AvatarMaterialOptions, type AvatarSlotFactors, type AvatarTintMode,
 } from './avatarMaterialTsl.ts';
@@ -74,12 +75,64 @@ export interface BakedAvatar {
   group: Group;
   bodyWearables: SkinnedMesh<BufferGeometry, AvatarMaterial>;
   head: SkinnedMesh;
+  /** Dedicated draw 3 for alpha-tested / alpha-hash hair cards (preserving hatTuck morph target). */
+  readonly hairCards?: SkinnedMesh<BufferGeometry, AvatarHairMaterial>;
+  /** Exact committed avatar draw calls: 2 (opaque cel hair or no card hair) or 3 (with Hair_Cards). */
+  readonly drawCalls: 2 | 3;
   textures: AvatarTextureLayers<CompressedArrayTexture>;
   prunedTriangles: number;
   /** Summary of deterministic CPU Commit Bake when `traitBasis` was supplied (always 0 trait morphs). */
   traitBake?: TraitCommitBakeResult;
   /** Releases only resources owned by the bake. Shared skeleton and input maps stay live. */
   dispose(): void;
+}
+
+export interface HairClearanceMetadata {
+  readonly foreheadOffsetM?: readonly [number, number, number];
+  readonly foreheadPitchRad?: number;
+}
+
+/**
+ * Set the `"hatTuck"` (or `"hat_tuck"`) morph target weight across a hair mesh or avatar subtree.
+ * Clamps weight to [0, 1] and returns true if at least one morph channel was updated.
+ */
+export function setHairHatTuck(target: Object3D | SkinnedMesh | null | undefined, weight: number): boolean {
+  if (!target) return false;
+  const clamped = clamp01(weight);
+  let updated = false;
+  target.traverse(node => {
+    const mesh = node as Partial<SkinnedMesh>;
+    const dict = mesh.morphTargetDictionary;
+    const influences = mesh.morphTargetInfluences;
+    if (!dict || !influences) return;
+    const idx = dict.hatTuck ?? dict.hat_tuck;
+    if (idx !== undefined && idx >= 0 && idx < influences.length) {
+      influences[idx] = clamped;
+      updated = true;
+    }
+  });
+  return updated;
+}
+
+/**
+ * Compute the rigid socket local offset matrix for 1-GLB forehead accessories
+ * directly from active hairstyle clearance metadata (for use with `RigidSocketBatch`).
+ */
+export function resolveHairClearanceOffset(clearance?: HairClearanceMetadata | null): Matrix4 {
+  const matrix = new Matrix4();
+  if (!clearance) return matrix;
+  const offset = clearance.foreheadOffsetM;
+  const x = offset && Number.isFinite(offset[0]) ? offset[0] : 0;
+  const y = offset && Number.isFinite(offset[1]) ? offset[1] : 0;
+  const z = offset && Number.isFinite(offset[2]) ? offset[2] : 0;
+  const pitch = typeof clearance.foreheadPitchRad === 'number' && Number.isFinite(clearance.foreheadPitchRad)
+    ? clearance.foreheadPitchRad
+    : 0;
+  if (pitch !== 0) {
+    matrix.makeRotationX(pitch);
+  }
+  matrix.setPosition(x, y, z);
+  return matrix;
 }
 
 interface PreparedPart extends AvatarPart {
@@ -122,11 +175,14 @@ function palette(material: AvatarMaterial): Pick<
 function hairSettings(m: AvatarHairMaterial): AvatarHairMaterialOptions {
   return {
     hairCenter: m.uHairCenter.value, hairRadii: m.uHairRadii.value, normalTransfer: m.uNormalTransfer.value,
-    flowMap: m.flowMap, depthMap: m.depthMap, tangentMode: m.tangentMode, rootMode: m.rootMode,
+    flowMap: m.flowMap, depthMap: m.depthMap, depthMapChannels: m.depthMapChannels,
+    strandIdVariation: m.uStrandIdVariation.value, tangentMode: m.tangentMode, rootMode: m.rootMode,
     anisotropy: m.uAnisotropy.value, primaryShift: m.uPrimaryShift.value, specSharpness: m.uSpecSharpness.value,
     secondaryShift: m.uSecondaryShift.value, secondaryStrength: m.uSecondaryStrength.value,
     rimTransmission: m.uRimTransmission.value, rootAO: m.uRootAO.value, fiberDetail: m.uFiberDetail.value,
-    alphaMode: m.alphaMode, alphaCutoff: m.alphaMode === 'mask' ? m.alphaTest : undefined,
+    alphaMode: m.alphaMode, alphaCutoff: m.alphaMode === 'mask' ? m.maskCutoff : undefined,
+    hashAlphaFloor: m.hashAlphaFloor, shadowAlphaCutoff: m.uShadowAlphaCutoff.value,
+    alphaToCoverage: m.alphaToCoverage, studioCards: m.studioCards,
     hairMask: m.hairMask ?? undefined,
   };
 }
@@ -225,14 +281,24 @@ export function bakeAvatarToTwoDrawCalls(input: AvatarBakeInput): BakedAvatar {
   const parts: PreparedPart[] = [body, ...wearables];
 
   try {
-    const hairLayer = parts.findIndex(part => part.mesh.material instanceof AvatarHairMaterial);
-    const hair = parts[hairLayer]?.mesh.material;
-    if (hair instanceof AvatarHairMaterial) {
-      if (hair.alphaMode !== 'opaque') throw new Error('Hair cards require a separate draw outside the opaque bake');
-      if (parts.slice(hairLayer + 1).some(part => part.mesh.material instanceof AvatarHairMaterial)) {
-        throw new Error('The merged avatar supports one hair slot');
-      }
+    const hairIndices: number[] = [];
+    for (let i = 0; i < parts.length; i++) {
+      if (parts[i]!.mesh.material instanceof AvatarHairMaterial) hairIndices.push(i);
     }
+    if (hairIndices.length > 1) {
+      throw new Error('The merged avatar supports one hair slot');
+    }
+    const hairIndex = hairIndices[0] ?? -1;
+    const hairPart = hairIndex >= 0 ? parts[hairIndex] : undefined;
+    const hairMat = hairPart?.mesh.material instanceof AvatarHairMaterial ? hairPart.mesh.material : undefined;
+    if (hairIndex === 0 && hairMat && hairMat.alphaMode !== 'opaque') {
+      throw new Error('Body cannot use alpha hair cards');
+    }
+    const hasCardHair = Boolean(hairIndex > 0 && hairPart && hairMat && hairMat.alphaMode !== 'opaque');
+    const opaqueParts = hasCardHair ? parts.filter((_, idx) => idx !== hairIndex) : parts;
+    const opaqueHairLayer = hasCardHair ? -1 : hairIndex;
+    const opaqueHair = opaqueHairLayer >= 0 ? hairMat : undefined;
+
     const skeleton = input.skeleton ?? body.mesh.skeleton;
     validateSkeleton(skeleton);
     const head = splitHead(input.head, skeleton);
@@ -295,7 +361,7 @@ export function bakeAvatarToTwoDrawCalls(input: AvatarBakeInput): BakedAvatar {
       else previewMask |= part.hideRegionMask ?? 0;
     }
     if (previewMask) groups.push(previewGroup(body.mesh, previewMask, input.sourceTriangleIds));
-    const layers = parts.map(part => resolveLayer(part, input));
+    const layers = opaqueParts.map(part => resolveLayer(part, input));
     let size: number | undefined;
     for (const layer of layers) {
       for (const map of Object.values(layer.textures)) {
@@ -303,7 +369,7 @@ export function bakeAvatarToTwoDrawCalls(input: AvatarBakeInput): BakedAvatar {
         if (map.image.width !== size || map.image.height !== size) throw new Error('Expected a uniform square texture tier');
       }
     }
-    const { geometry, prunedTriangles } = mergeBody(parts.map(part => part.mesh), skeleton, groups, input.sourceTriangleIds);
+    const { geometry, prunedTriangles } = mergeBody(opaqueParts.map(part => part.mesh), skeleton, groups, input.sourceTriangleIds);
     if (input.tier === 'mobile' && geometry.index!.count > 15000 * 3) {
       geometry.dispose();
       throw new RangeError('Mobile dressed body exceeds 15000 triangles');
@@ -318,8 +384,8 @@ export function bakeAvatarToTwoDrawCalls(input: AvatarBakeInput): BakedAvatar {
     }
     const live = body.mesh.material;
     // AvatarRecipe defines one four-color suit palette. An explicit recipe wins.
-    const tinted = parts.map(part => part.mesh.material)
-      .filter((m): m is AvatarMaterial => m instanceof AvatarMaterial && m !== hair && !!m.tintMaskMap);
+    const tinted = opaqueParts.map(part => part.mesh.material)
+      .filter((m): m is AvatarMaterial => m instanceof AvatarMaterial && m !== opaqueHair && !!m.tintMaskMap);
     const dye = tinted.find(m => m.uTintStrength.value > 0) ?? tinted[0];
     const unmasked = tinted.find(m => m.uUnmaskedTintStrength.value > 0);
     const { faceCenter, faceRadii, faceNormalBlend, ...style } = input.material ?? {};
@@ -336,17 +402,17 @@ export function bakeAvatarToTwoDrawCalls(input: AvatarBakeInput): BakedAvatar {
         unmaskedTintReferenceColor: unmasked.uUnmaskedTintReferenceColor.value,
         unmaskedTintStrength: unmasked.uUnmaskedTintStrength.value,
       }),
-      celStrength: style.mode ? undefined : hair instanceof AvatarHairMaterial ? hair.uCelStrength :
+      celStrength: style.mode ? undefined : hairMat ? hairMat.uCelStrength :
         live instanceof AvatarMaterial ? live.uCelStrength.value : undefined,
       ...style, ...textures, slots: layers.map(layer => layer.factors), liveRegions: false,
     };
-    const material = hair instanceof AvatarHairMaterial
-      ? hair.forSlot(hairLayer, materialOptions, parts[hairLayer]!.mesh.geometry)
+    const material = opaqueHair
+      ? opaqueHair.forSlot(opaqueHairLayer, materialOptions, opaqueParts[opaqueHairLayer]!.mesh.geometry)
       : createAvatarMaterial(materialOptions);
     let ownedHeadMaterial: AvatarMaterial | undefined;
     // An existing node graph can contain custom eye shading. Keep it intact.
     if (head.material instanceof MeshStandardMaterial &&
-      (hair instanceof AvatarHairMaterial || style.mode || style.celStrength !== undefined ||
+      (hairMat instanceof AvatarHairMaterial || style.mode || style.celStrength !== undefined ||
         faceCenter || faceRadii || faceNormalBlend !== undefined)) {
       ownedHeadMaterial = adaptPbr(head.material, {
         celStrength: material.uCelStrength, faceCenter, faceRadii, faceNormalBlend, liveRegions: false,
@@ -360,13 +426,61 @@ export function bakeAvatarToTwoDrawCalls(input: AvatarBakeInput): BakedAvatar {
     bodyWearables.bind(skeleton, body.mesh.bindMatrix);
     bodyWearables.castShadow = body.mesh.castShadow;
     bodyWearables.receiveShadow = body.mesh.receiveShadow;
+
+    let hairCards: SkinnedMesh<BufferGeometry, AvatarHairMaterial> | undefined;
+    let ownedHairGeometry: BufferGeometry | undefined;
+    let ownedHairMaterial: AvatarHairMaterial | undefined;
+    if (hasCardHair && hairPart && hairMat) {
+      const committedHair = hairPart.mesh.clone(false) as SkinnedMesh<BufferGeometry, AvatarHairMaterial>;
+      committedHair.name = 'Hair_Cards';
+      committedHair.visible = true;
+      if (hairPart.mesh.morphTargetDictionary) {
+        committedHair.morphTargetDictionary = { ...hairPart.mesh.morphTargetDictionary };
+      }
+      if (hairPart.mesh.morphTargetInfluences) {
+        committedHair.morphTargetInfluences = [...hairPart.mesh.morphTargetInfluences];
+      }
+      bindShared(committedHair, skeleton);
+      if (hairPart.tempGeometry && committedHair.geometry === hairPart.tempGeometry) {
+        const idx = tempGeometries.indexOf(hairPart.tempGeometry);
+        if (idx >= 0) tempGeometries.splice(idx, 1);
+        ownedHairGeometry = committedHair.geometry;
+      } else if (committedHair.geometry !== hairPart.mesh.geometry) {
+        ownedHairGeometry = committedHair.geometry;
+      }
+      ownedHairMaterial = createAvatarHairMaterial({
+        color: hairMat.color,
+        roughness: hairMat.roughness,
+        metalness: hairMat.metalness,
+        normalScale: hairMat.normalScale,
+        celStrength: material.uCelStrength,
+        ...hairSettings(hairMat),
+        ...palette(hairMat),
+        ...pbrMaps(hairMat),
+        ...(hairPart.textures ?? {}),
+      });
+      ownedHairMaterial.vertexColors = hairMat.vertexColors;
+      ownedHairMaterial.side = hairMat.side;
+      ownedHairMaterial.opacity = hairMat.opacity;
+      committedHair.material = ownedHairMaterial;
+      committedHair.castShadow = hairPart.mesh.castShadow;
+      committedHair.receiveShadow = hairPart.mesh.receiveShadow;
+      committedHair.renderOrder = hairPart.mesh.renderOrder;
+      hairCards = committedHair;
+    }
+
     const group = new Group();
     group.name = 'Avatar';
-    group.add(bodyWearables, head);
+    if (hairCards) {
+      group.add(bodyWearables, head, hairCards);
+    } else {
+      group.add(bodyWearables, head);
+    }
+    const drawCalls: 2 | 3 = hairCards ? 3 : 2;
     const ownedHead = head.geometry !== input.head.geometry ? head.geometry : undefined;
     let disposed = false;
     return {
-      group, bodyWearables, head, textures, prunedTriangles,
+      group, bodyWearables, head, ...(hairCards ? { hairCards } : {}), drawCalls, textures, prunedTriangles,
       ...(traitBake ? { traitBake } : {}),
       dispose() {
         if (disposed) return;
@@ -376,6 +490,8 @@ export function bakeAvatarToTwoDrawCalls(input: AvatarBakeInput): BakedAvatar {
         material.dispose();
         ownedHead?.dispose();
         ownedHeadMaterial?.dispose();
+        ownedHairGeometry?.dispose();
+        ownedHairMaterial?.dispose();
         for (const texture of Object.values(textures)) texture.dispose();
       },
     };
@@ -383,6 +499,9 @@ export function bakeAvatarToTwoDrawCalls(input: AvatarBakeInput): BakedAvatar {
     for (const tempGeo of tempGeometries) tempGeo.dispose();
   }
 }
+
+/** Canonical commit-bake alias supporting 2-draw opaque cel and 3-draw card hair contracts. */
+export const bakeAvatar = bakeAvatarToTwoDrawCalls;
 
 function sourceState(mesh: SkinnedMesh) {
   const { geometry, material, skeleton, bindMode, boundingBox, boundingSphere } = mesh;

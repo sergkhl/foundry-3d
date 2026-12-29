@@ -540,13 +540,20 @@ def test_jacket_sidecars_and_rigid_mount(tier):
         assert (path.parent / extras[field]).resolve() == resolve_asset_file(key, role, tier=tier)
     index = doc["meshes"][0]["primitives"][0]["attributes"]["POSITION"]
     assert (path.parent / extras["cage"]).stat().st_size == 20 * doc["accessors"][index]["count"]
-    for role in ("goggles_glb", "fit_swept_part_glb", "fit_textured_crop_glb", "fit_feathered_layers_glb", "fit_bound_knot_glb"):
-        goggles = resolve_asset_file("forehead-goggles", role, tier=tier)
-        mount, _ = read_glb_chunks(goggles)
-        assert not mount.get("skins") and len(mount["nodes"]) == 1
-        assert mount["nodes"][0]["extras"]["mount"] == "rigid"
-        assert mount["nodes"][0]["extras"]["socket"] == "Socket_Head"
-        assert mount["nodes"][0]["extras"]["base"] == extras["base"]
+    goggles = resolve_asset_file("forehead-goggles", "goggles_glb", tier=tier)
+    mount, _ = read_glb_chunks(goggles)
+    assert not mount.get("skins") and len(mount["nodes"]) == 1
+    assert mount["nodes"][0]["extras"]["mount"] == "rigid"
+    assert mount["nodes"][0]["extras"]["socket"] == "Socket_Head"
+    assert mount["nodes"][0]["extras"].get("positioning") == "socket_plus_hair_clearance"
+    assert not (goggles.parent / "fits").exists()
+
+    helmet = resolve_asset_file("explorer-helmet", "helmet_glb", tier=tier)
+    h_doc, _ = read_glb_chunks(helmet)
+    assert not h_doc.get("skins")
+    mesh_names = {m["name"] for m in h_doc["meshes"]}
+    assert {"Helmet_Shell", "Helmet_Visor"}.issubset(mesh_names)
+    assert resolve_asset_file("explorer-helmet", "tint_ktx2", tier=tier).is_file()
 
 
 @pytest.mark.usefixtures("synced")
@@ -560,6 +567,11 @@ def test_protagonist_hair_deliverables(tier, style_id):
     doc, _ = read_glb_chunks(delivery)
     body_hair = next(m for m in doc["meshes"] if m["name"] == "Body_Hair")
     assert "_PROXY_NORMAL" in body_hair["primitives"][0]["attributes"]
+    assert body_hair.get("extras", {}).get("targetNames") == ["hatTuck"]
+    assert len(body_hair["primitives"][0].get("targets", [])) == 1
+    assert "VRMC_springBone" in doc.get("extensions", {})
+    assert "VRMC_springBone_limit" in doc.get("extensionsUsed", [])
+    assert len(doc["skins"][0]["joints"]) <= 30
     if style_id == "hair_swept_part":
         assert len(doc["extensions"]["VRMC_springBone"]["springs"]) == 4
     elif style_id == "hair_feathered_layers":

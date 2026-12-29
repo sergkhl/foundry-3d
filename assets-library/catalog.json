@@ -1,6 +1,6 @@
 {
   "schemaVersion": "1.0.0",
-  "updatedAt": "2026-12-29T03:51:04Z",
+  "updatedAt": "2026-12-29T20:14:47Z",
   "assets": {
     "protagonist-human": {
       "id": "protagonist-human",
@@ -299,77 +299,21 @@
       "category": "wearable",
       "version": "1.0.0",
       "license": "CC-BY-4.0",
-      "description": "Rigid CAD forehead goggles with universal and per-hairstyle Socket_Head fits.",
-      "source": "Foundry Wave 2B rebaked forehead_goggles",
+      "description": "Brass and slate survey goggles with a continuous curved strap shared by all four hairstyles.",
+      "source": "Foundry 3D / Blender 5.3 / Socket_Head",
       "files": [
         {
           "role": "goggles_glb",
           "path": "wearables/forehead-goggles/forehead_goggles_desktop.glb",
-          "sha256": "d29c8c3c64fe4a2b52a0d0717564f0bef020bfa99f23ca18c65e5c83f0e17d65",
-          "sizeBytes": 355316,
+          "sha256": "8d09818981782e49f2ed1775db99997d217844f5c9e6c8828795b3103d08e9b2",
+          "sizeBytes": 191432,
           "tier": "desktop"
         },
         {
           "role": "goggles_glb",
           "path": "wearables/forehead-goggles/forehead_goggles_mobile.glb",
-          "sha256": "ef7e527ca9564e7744ef0df22990283c13e11f05693897ca673368e75eadb4e8",
-          "sizeBytes": 142588,
-          "tier": "mobile"
-        },
-        {
-          "role": "fit_swept_part_glb",
-          "path": "wearables/forehead-goggles/fits/swept_part/forehead_goggles_desktop.glb",
-          "sha256": "d652b1b5df77a60d4ddb458b9e4738e8f9ba7ee5f6897827590c70d202d2ccb4",
-          "sizeBytes": 355688,
-          "tier": "desktop"
-        },
-        {
-          "role": "fit_swept_part_glb",
-          "path": "wearables/forehead-goggles/fits/swept_part/forehead_goggles_mobile.glb",
-          "sha256": "b07a1aea314eddbff92729de6a96409285be64ef931ad0981b69a9ce5b27062e",
-          "sizeBytes": 142752,
-          "tier": "mobile"
-        },
-        {
-          "role": "fit_textured_crop_glb",
-          "path": "wearables/forehead-goggles/fits/textured_crop/forehead_goggles_desktop.glb",
-          "sha256": "f89f3882f7e4ef323a87d29540e26a8c349f8c1537fc07b1020d74383b233310",
-          "sizeBytes": 355888,
-          "tier": "desktop"
-        },
-        {
-          "role": "fit_textured_crop_glb",
-          "path": "wearables/forehead-goggles/fits/textured_crop/forehead_goggles_mobile.glb",
-          "sha256": "4e0814ff0564bc91f43d2dc9daf4852173cd5d1cd779740ad61bbda7a6d9f50d",
-          "sizeBytes": 142692,
-          "tier": "mobile"
-        },
-        {
-          "role": "fit_feathered_layers_glb",
-          "path": "wearables/forehead-goggles/fits/feathered_layers/forehead_goggles_desktop.glb",
-          "sha256": "4501b75b025f17fbae97a3f493f9c855ff7d76a942a71155445ad76b5f361207",
-          "sizeBytes": 355516,
-          "tier": "desktop"
-        },
-        {
-          "role": "fit_feathered_layers_glb",
-          "path": "wearables/forehead-goggles/fits/feathered_layers/forehead_goggles_mobile.glb",
-          "sha256": "55f59c3fbcfa09b62665559642d4be22822189be883b4fd11f8ccb6fcc857ff8",
-          "sizeBytes": 142676,
-          "tier": "mobile"
-        },
-        {
-          "role": "fit_bound_knot_glb",
-          "path": "wearables/forehead-goggles/fits/bound_knot/forehead_goggles_desktop.glb",
-          "sha256": "735b976b52246c4e47d5f387954305625056696b6d5562d48af198afed546741",
-          "sizeBytes": 355660,
-          "tier": "desktop"
-        },
-        {
-          "role": "fit_bound_knot_glb",
-          "path": "wearables/forehead-goggles/fits/bound_knot/forehead_goggles_mobile.glb",
-          "sha256": "9037a4a111620c6e998c3fc2989e6afe2d95f1df0e7cff65eb4c771a55329e45",
-          "sizeBytes": 142548,
+          "sha256": "bdda774d5a644d42396612223042e6370ec9bb6f199fb5934a66032f04a3ff9d",
+          "sizeBytes": 150484,
           "tier": "mobile"
         }
       ],
@@ -377,15 +321,81 @@
         "fits": {
           "hero_tripo_p2": "protagonist-human"
         },
-        "hairFits": [
-          "swept_part",
-          "textured_crop",
-          "feathered_layers",
-          "bound_knot"
-        ],
         "mount": "rigid",
         "socket": "Socket_Head",
-        "parentBone": "head"
+        "parentBone": "head",
+        "positioning": "socket_plus_hair_clearance"
+      }
+    },
+    "explorer-helmet": {
+      "id": "explorer-helmet",
+      "category": "wearable",
+      "version": "1.0.0",
+      "license": "CC-BY-4.0",
+      "description": "Open-neck ceramic explorer helmet with twin ear sensors, recessed crown vents and a curved electrochromic HUD visor.",
+      "source": "Foundry 3D / Blender 5.3 / Socket_Head",
+      "files": [
+        {
+          "role": "helmet_glb",
+          "path": "wearables/explorer-helmet/explorer_helmet_desktop.glb",
+          "sha256": "b8919f9bad41386b6a50a6b6ff048b4f096126e10caee169327486e167626ebd",
+          "sizeBytes": 600796,
+          "tier": "desktop"
+        },
+        {
+          "role": "tint_ktx2",
+          "path": "wearables/explorer-helmet/explorer_helmet_tint.ktx2",
+          "sha256": "42b99eeae0ec900b3fb7273664b46b14be65ca2a2ca4396d868fc83e1c6128a9",
+          "sizeBytes": 89746,
+          "tier": "desktop"
+        },
+        {
+          "role": "helmet_glb",
+          "path": "wearables/explorer-helmet/explorer_helmet_mobile.glb",
+          "sha256": "e8b1444ed7301ff5c186aea52b094d496598482d44aafd4b8a3cb1dafa4b95c9",
+          "sizeBytes": 332792,
+          "tier": "mobile"
+        },
+        {
+          "role": "tint_ktx2",
+          "path": "wearables/explorer-helmet/explorer_helmet_tint_mobile.ktx2",
+          "sha256": "38cf241615c9a926fbe2d6443bb3d75e1b872137304209c233333f0503d4e97a",
+          "sizeBytes": 53072,
+          "tier": "mobile"
+        }
+      ],
+      "metadata": {
+        "fits": {
+          "hero_tripo_p2": "protagonist-human"
+        },
+        "mount": "rigid",
+        "socket": "Socket_Head",
+        "parentBone": "head",
+        "hairModeDefault": "tuck",
+        "hairModes": [
+          "tuck",
+          "hide"
+        ],
+        "hairMorph": "hatTuck",
+        "helmetSafeTuck": 1.0,
+        "shell": "Helmet_Shell",
+        "tintMode": "garment-rgba",
+        "tintMaskRole": "tint_ktx2",
+        "tintChannels": {
+          "R": "suitPrimaryHex",
+          "G": "suitSecondaryHex",
+          "B": "suitAccentHex",
+          "A": "metalTrimHex"
+        },
+        "visor": {
+          "mesh": "Helmet_Visor",
+          "visorMaterial": true,
+          "minOpacity": 0.15,
+          "maxOpacity": 0.95,
+          "defaultOpacity": 0.25,
+          "hudMask": "emissiveTexture",
+          "hudEmissiveHexSource": "suitAccentHex"
+        }
       }
     },
     "protagonist-hair": {
@@ -393,63 +403,63 @@
       "category": "wearable",
       "version": "1.0.0",
       "license": "CC-BY-4.0",
-      "description": "Four canonical single-mesh sculpted protagonist hairstyles with KTX2 maps and VRMC spring physics.",
-      "source": "Foundry Wave 2B cross-family A/B winners (Offline + Tripo feathered layers)",
+      "description": "Four single-draw protagonist hairstyles with an opaque scalp, layered hair cards, limited spring bones and a helmet tuck morph.",
+      "source": "Foundry 3D / Scalp_Cap / Blender 5.3 Geometry Nodes and Cycles",
       "files": [
         {
           "role": "hair_swept_part_glb",
           "path": "wearables/protagonist-hair/hair_swept_part_desktop.glb",
-          "sha256": "b905774ba990c6aff4e5af496130b416133939b9a9f274ab18d9009afaff8d98",
-          "sizeBytes": 2470520,
+          "sha256": "a7818a322829fb1abdfb9db472c71f2c11f4d34840fc388cc35137a8a212c7c5",
+          "sizeBytes": 1829148,
           "tier": "desktop"
         },
         {
           "role": "hair_swept_part_glb",
           "path": "wearables/protagonist-hair/hair_swept_part_mobile.glb",
-          "sha256": "aeacc1108758f2b9c573076970a3a3f43db195494c4d33868feb5b98793b513d",
-          "sizeBytes": 979164,
+          "sha256": "be6b944289e2cb16d3013ad835eb08c5a8ffd8b19fb01b501698c320653bac66",
+          "sizeBytes": 658836,
           "tier": "mobile"
         },
         {
           "role": "hair_textured_crop_glb",
           "path": "wearables/protagonist-hair/hair_textured_crop_desktop.glb",
-          "sha256": "92a19689b64a48150ac436553911158989308e7ef2e3ace0d139761284c44d73",
-          "sizeBytes": 2482872,
+          "sha256": "236a864626ac080e1e1d63327a1016b86d0108a8bd4fa1a886547c655067a411",
+          "sizeBytes": 1824028,
           "tier": "desktop"
         },
         {
           "role": "hair_textured_crop_glb",
           "path": "wearables/protagonist-hair/hair_textured_crop_mobile.glb",
-          "sha256": "a168103e4febfb1d99c0efc4685fb795ae1e6fdc1fe80bdfce9bd1590e541a08",
-          "sizeBytes": 988160,
+          "sha256": "c97d4429bbf98bea029fccb17e1696983ef8bab61b70aceddcdacb5bf3b29eee",
+          "sizeBytes": 656912,
           "tier": "mobile"
         },
         {
           "role": "hair_feathered_layers_glb",
           "path": "wearables/protagonist-hair/hair_feathered_layers_desktop.glb",
-          "sha256": "912e4b9dff88dc70417319f24a6109d9047708ab0885e2d6fefdf34371fe397e",
-          "sizeBytes": 1932072,
+          "sha256": "37e2be048c4c5f41a45c09c44818584df26e02290e001e8d1298f7f0e9c3e38d",
+          "sizeBytes": 1883980,
           "tier": "desktop"
         },
         {
           "role": "hair_feathered_layers_glb",
           "path": "wearables/protagonist-hair/hair_feathered_layers_mobile.glb",
-          "sha256": "577adfae52ff3939a60bbeeec880049a216d8c1c37aef1285a2d91a7adf308f1",
-          "sizeBytes": 865220,
+          "sha256": "68d4d83c5de698a7cce3782d1534c9f5a71c2675ff0eacd6da8d92d7716c17da",
+          "sizeBytes": 687668,
           "tier": "mobile"
         },
         {
           "role": "hair_bound_knot_glb",
           "path": "wearables/protagonist-hair/hair_bound_knot_desktop.glb",
-          "sha256": "af9920205132843d89e44796e060dfb988d4ec15a04fa39513122d7c641a4584",
-          "sizeBytes": 2456860,
+          "sha256": "ad4867435d5ff17f7fff294bf5cde12211feca8d54f1b706db6f568926975a90",
+          "sizeBytes": 1808000,
           "tier": "desktop"
         },
         {
           "role": "hair_bound_knot_glb",
           "path": "wearables/protagonist-hair/hair_bound_knot_mobile.glb",
-          "sha256": "07821da535f61c11f043a16f90e83867348554ada4c850eee6193939e2685f87",
-          "sizeBytes": 973548,
+          "sha256": "1c488167849cbe2d9dcfa5738d3038cc81d8e02b75337227f1d13c09262f148f",
+          "sizeBytes": 649532,
           "tier": "mobile"
         }
       ],
@@ -464,7 +474,80 @@
           "hair_bound_knot"
         ],
         "proxyNormal": "_PROXY_NORMAL",
-        "geometryStyle": "sculpted"
+        "geometryStyle": "cards",
+        "mesh": "Body_Hair",
+        "alphaMode": "MASK",
+        "alphaCutoff": 0.35,
+        "celAlphaMode": "OPAQUE",
+        "morphTarget": "hatTuck",
+        "stylesClearance": {
+          "hair_swept_part": {
+            "foreheadOffsetM": [
+              0.0,
+              0.003,
+              0.001
+            ],
+            "foreheadPitchRad": 0.0,
+            "crownRadiusM": 0.09,
+            "browZ": 0.0926,
+            "helmetSafeTuck": 1.0,
+            "geometryStyle": "cards"
+          },
+          "hair_textured_crop": {
+            "foreheadOffsetM": [
+              0.0,
+              -0.002,
+              -0.0005
+            ],
+            "foreheadPitchRad": 0.0,
+            "crownRadiusM": 0.0875,
+            "browZ": 0.0926,
+            "helmetSafeTuck": 1.0,
+            "geometryStyle": "cards"
+          },
+          "hair_feathered_layers": {
+            "foreheadOffsetM": [
+              0.0,
+              0.0045,
+              -0.001
+            ],
+            "foreheadPitchRad": 0.0,
+            "crownRadiusM": 0.091,
+            "browZ": 0.0926,
+            "helmetSafeTuck": 1.0,
+            "geometryStyle": "cards"
+          },
+          "hair_bound_knot": {
+            "foreheadOffsetM": [
+              0.0,
+              0.0,
+              0.0005
+            ],
+            "foreheadPitchRad": 0.0,
+            "crownRadiusM": 0.0885,
+            "browZ": 0.0926,
+            "helmetSafeTuck": 1.0,
+            "geometryStyle": "cards"
+          }
+        },
+        "triangleCounts": {
+          "hair_swept_part": {
+            "desktop": 10960,
+            "mobile": 5560
+          },
+          "hair_textured_crop": {
+            "desktop": 10960,
+            "mobile": 5560
+          },
+          "hair_feathered_layers": {
+            "desktop": 12000,
+            "mobile": 6000
+          },
+          "hair_bound_knot": {
+            "desktop": 10960,
+            "mobile": 5560
+          }
+        }
       }
     },
     "neko-scholar-bust": {

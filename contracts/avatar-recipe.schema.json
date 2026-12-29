@@ -140,7 +140,20 @@
         "boots": { "type": "string" },
         "headAccessory": { "type": ["string", "null"], "default": null },
         "faceAccessory": { "type": ["string", "null"], "default": null },
-        "backAccessory": { "type": ["string", "null"], "default": null }
+        "backAccessory": { "type": ["string", "null"], "default": null },
+        "visorOpacity": {
+          "type": "number",
+          "minimum": 0.15,
+          "maximum": 0.95,
+          "default": 0.25,
+          "description": "Electrochromic HUD visor opacity for explorer-helmet (0.15 clear glass to 0.95 reflective dark HUD)."
+        },
+        "hairMode": {
+          "type": "string",
+          "enum": ["tuck", "hide"],
+          "default": "tuck",
+          "description": "Hair interaction mode under explorer-helmet: tuck activates hatTuck=1.0 morph, hide hides hair mesh."
+        }
       }
     },
     "bakedAsset": {

@@ -3,63 +3,63 @@
   "category": "wearable",
   "version": "1.0.0",
   "license": "CC-BY-4.0",
-  "description": "Four canonical single-mesh sculpted protagonist hairstyles with KTX2 maps and VRMC spring physics.",
-  "source": "Foundry Wave 2B cross-family A/B winners (Offline + Tripo feathered layers)",
+  "description": "Four single-draw protagonist hairstyles with an opaque scalp, layered hair cards, limited spring bones and a helmet tuck morph.",
+  "source": "Foundry 3D / Scalp_Cap / Blender 5.3 Geometry Nodes and Cycles",
   "files": [
     {
       "role": "hair_swept_part_glb",
       "path": "wearables/protagonist-hair/hair_swept_part_desktop.glb",
-      "sha256": "b905774ba990c6aff4e5af496130b416133939b9a9f274ab18d9009afaff8d98",
-      "sizeBytes": 2470520,
+      "sha256": "a7818a322829fb1abdfb9db472c71f2c11f4d34840fc388cc35137a8a212c7c5",
+      "sizeBytes": 1829148,
       "tier": "desktop"
     },
     {
       "role": "hair_swept_part_glb",
       "path": "wearables/protagonist-hair/hair_swept_part_mobile.glb",
-      "sha256": "aeacc1108758f2b9c573076970a3a3f43db195494c4d33868feb5b98793b513d",
-      "sizeBytes": 979164,
+      "sha256": "be6b944289e2cb16d3013ad835eb08c5a8ffd8b19fb01b501698c320653bac66",
+      "sizeBytes": 658836,
       "tier": "mobile"
     },
     {
       "role": "hair_textured_crop_glb",
       "path": "wearables/protagonist-hair/hair_textured_crop_desktop.glb",
-      "sha256": "92a19689b64a48150ac436553911158989308e7ef2e3ace0d139761284c44d73",
-      "sizeBytes": 2482872,
+      "sha256": "236a864626ac080e1e1d63327a1016b86d0108a8bd4fa1a886547c655067a411",
+      "sizeBytes": 1824028,
       "tier": "desktop"
     },
     {
       "role": "hair_textured_crop_glb",
       "path": "wearables/protagonist-hair/hair_textured_crop_mobile.glb",
-      "sha256": "a168103e4febfb1d99c0efc4685fb795ae1e6fdc1fe80bdfce9bd1590e541a08",
-      "sizeBytes": 988160,
+      "sha256": "c97d4429bbf98bea029fccb17e1696983ef8bab61b70aceddcdacb5bf3b29eee",
+      "sizeBytes": 656912,
       "tier": "mobile"
     },
     {
       "role": "hair_feathered_layers_glb",
       "path": "wearables/protagonist-hair/hair_feathered_layers_desktop.glb",
-      "sha256": "912e4b9dff88dc70417319f24a6109d9047708ab0885e2d6fefdf34371fe397e",
-      "sizeBytes": 1932072,
+      "sha256": "37e2be048c4c5f41a45c09c44818584df26e02290e001e8d1298f7f0e9c3e38d",
+      "sizeBytes": 1883980,
       "tier": "desktop"
     },
     {
       "role": "hair_feathered_layers_glb",
       "path": "wearables/protagonist-hair/hair_feathered_layers_mobile.glb",
-      "sha256": "577adfae52ff3939a60bbeeec880049a216d8c1c37aef1285a2d91a7adf308f1",
-      "sizeBytes": 865220,
+      "sha256": "68d4d83c5de698a7cce3782d1534c9f5a71c2675ff0eacd6da8d92d7716c17da",
+      "sizeBytes": 687668,
       "tier": "mobile"
     },
     {
       "role": "hair_bound_knot_glb",
       "path": "wearables/protagonist-hair/hair_bound_knot_desktop.glb",
-      "sha256": "af9920205132843d89e44796e060dfb988d4ec15a04fa39513122d7c641a4584",
-      "sizeBytes": 2456860,
+      "sha256": "ad4867435d5ff17f7fff294bf5cde12211feca8d54f1b706db6f568926975a90",
+      "sizeBytes": 1808000,
       "tier": "desktop"
     },
     {
       "role": "hair_bound_knot_glb",
       "path": "wearables/protagonist-hair/hair_bound_knot_mobile.glb",
-      "sha256": "07821da535f61c11f043a16f90e83867348554ada4c850eee6193939e2685f87",
-      "sizeBytes": 973548,
+      "sha256": "1c488167849cbe2d9dcfa5738d3038cc81d8e02b75337227f1d13c09262f148f",
+      "sizeBytes": 649532,
       "tier": "mobile"
     }
   ],
@@ -74,6 +74,79 @@
       "hair_bound_knot"
     ],
     "proxyNormal": "_PROXY_NORMAL",
-    "geometryStyle": "sculpted"
+    "geometryStyle": "cards",
+    "mesh": "Body_Hair",
+    "alphaMode": "MASK",
+    "alphaCutoff": 0.35,
+    "celAlphaMode": "OPAQUE",
+    "morphTarget": "hatTuck",
+    "stylesClearance": {
+      "hair_swept_part": {
+        "foreheadOffsetM": [
+          0.0,
+          0.003,
+          0.001
+        ],
+        "foreheadPitchRad": 0.0,
+        "crownRadiusM": 0.09,
+        "browZ": 0.0926,
+        "helmetSafeTuck": 1.0,
+        "geometryStyle": "cards"
+      },
+      "hair_textured_crop": {
+        "foreheadOffsetM": [
+          0.0,
+          -0.002,
+          -0.0005
+        ],
+        "foreheadPitchRad": 0.0,
+        "crownRadiusM": 0.0875,
+        "browZ": 0.0926,
+        "helmetSafeTuck": 1.0,
+        "geometryStyle": "cards"
+      },
+      "hair_feathered_layers": {
+        "foreheadOffsetM": [
+          0.0,
+          0.0045,
+          -0.001
+        ],
+        "foreheadPitchRad": 0.0,
+        "crownRadiusM": 0.091,
+        "browZ": 0.0926,
+        "helmetSafeTuck": 1.0,
+        "geometryStyle": "cards"
+      },
+      "hair_bound_knot": {
+        "foreheadOffsetM": [
+          0.0,
+          0.0,
+          0.0005
+        ],
+        "foreheadPitchRad": 0.0,
+        "crownRadiusM": 0.0885,
+        "browZ": 0.0926,
+        "helmetSafeTuck": 1.0,
+        "geometryStyle": "cards"
+      }
+    },
+    "triangleCounts": {
+      "hair_swept_part": {
+        "desktop": 10960,
+        "mobile": 5560
+      },
+      "hair_textured_crop": {
+        "desktop": 10960,
+        "mobile": 5560
+      },
+      "hair_feathered_layers": {
+        "desktop": 12000,
+        "mobile": 6000
+      },
+      "hair_bound_knot": {
+        "desktop": 10960,
+        "mobile": 5560
+      }
+    }
   }
 }

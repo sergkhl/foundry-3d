@@ -244,8 +244,9 @@ describe('zero-delta morph reclaim and portrait integration', () => {
       });
       expect(original.vertexColors).toBe(true);
       binding.setHairAlphaMode('alphaHash');
-      expect(release).toHaveBeenCalledOnce();
-      expect(Object.hasOwn(original, 'setupPosition')).toBe(false);
+      expect(card.material).toBe(original);
+      expect(release).not.toHaveBeenCalled();
+      expect(Object.hasOwn(original, 'setupPosition')).toBe(true);
       expect(applyMorphAwareVelocityFix(card, card.material)).toBe(tracker);
       expect(card.material).toMatchObject({
         alphaMode: 'blend', alphaHash: false, alphaTest: 0, transparent: true, depthWrite: false,
@@ -259,6 +260,7 @@ describe('zero-delta morph reclaim and portrait integration', () => {
     } finally {
       binding.dispose();
     }
+    expect(release).toHaveBeenCalledOnce();
     expect(Object.hasOwn(card.material, 'setupPosition')).toBe(false);
   });
 

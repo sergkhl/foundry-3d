@@ -202,9 +202,16 @@ export class AvatarLightingModel extends StudioLightingModel {
     const wrap = nl.add(0.32).div(1.32).clamp();
     // Let the jaw turn through a wider shadow transition. Fixed widths also
     // work inside the hair mask branch, where derivatives can be non-uniform.
-    const bands = smoothstep(0.12, 0.30, wrap).add(smoothstep(0.67, 0.77, wrap)).mul(0.5);
-    const scattering = wrap.mul(vec3(1.0, 0.74, 0.62));
-    const cel = mix(vec3(bands), scattering, 0.18)
+    const shadowBand = smoothstep(0.12, 0.30, wrap);
+    const litBand = smoothstep(0.67, 0.77, wrap);
+    // Sharpen into a crisp two-band stylized terminator with subtle cool shadow tint
+    // and warm subsurface terminator lift without harsh floor() aliasing.
+    const crispShadow = smoothstep(0.28, 0.52, shadowBand);
+    const crispLit = smoothstep(0.34, 0.58, litBand);
+    const celLevel = crispShadow.mul(0.38).add(crispLit.mul(0.72)).add(0.06);
+    const shadowTint = mix(vec3(0.72, 0.78, 0.94), vec3(1.03, 1.0, 0.96), crispLit);
+    const terminatorWarmth = crispShadow.mul(crispLit.oneMinus()).mul(vec3(0.14, 0.05, 0.01));
+    const cel = vec3(celLevel).mul(shadowTint).add(terminatorWarmth)
       .mul(diffuseContribution).mul(input.lightColor as Node<'vec3'>).mul(1 / Math.PI);
     const direct = input.reflectedLight.directDiffuse as Node<'vec3'>;
     direct.addAssign(mix(pbr, cel, this.strength.clamp()));
@@ -213,9 +220,9 @@ export class AvatarLightingModel extends StudioLightingModel {
   override indirect(builder: NodeBuilder): void {
     super.indirect(builder);
     const { reflectedLight } = builder.context as StudioLightContext;
-    // Gently moderate ambient/IBL fill when celStrength > 0 so key-light cel
-    // bands stay crisp in bright front-lit scenes while keeping PBR (cel=0) identical.
-    reflectedLight.indirectDiffuse.mulAssign(mix(float(1), float(0.76), this.strength.clamp()));
+    // Moderate ambient/IBL fill when celStrength > 0 (0.60 at cel = 1.0) so key-light cel
+    // bands read clearly in bright outdoor plaza lighting while keeping PBR (cel = 0) bit-identical.
+    reflectedLight.indirectDiffuse.mulAssign(mix(float(1), float(0.60), this.strength.clamp()));
   }
 }
 

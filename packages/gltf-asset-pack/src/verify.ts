@@ -20,6 +20,8 @@ export interface VerifyBudgetOptions {
   requireVrmCore?: boolean;
   requireKhrCharacter?: boolean;
   requireMeshopt?: boolean;
+  requireRigidSocket?: boolean;
+  requireHatTuckMorph?: boolean;
   expectedTextureFormat?: 'ktx2' | 'webp' | 'any';
   expectedPreset?: PackPresetName;
   expectedMaxTextureSize?: number;
@@ -93,6 +95,146 @@ export interface VerifyReport {
   };
 }
 
+const RIGID_SOCKET_NAME_RE = /^Socket_[A-Za-z0-9_]+$/;
+
+function isRecord(val: unknown): val is Record<string, unknown> {
+  return typeof val === 'object' && val !== null && !Array.isArray(val);
+}
+
+function validateRigidSocketBudget(
+  json: Record<string, unknown>,
+  skinCount: number,
+  jointsAttributes: ReadonlySet<string>,
+  errors: string[],
+): void {
+  const rawSkins = Array.isArray(json.skins) ? json.skins : [];
+  if (skinCount !== 0 || rawSkins.length !== 0) {
+    errors.push(
+      `GLB has ${Math.max(skinCount, rawSkins.length)} skin(s); requireRigidSocket=true requires skinCount === 0.`,
+    );
+  }
+  if (jointsAttributes.size > 0) {
+    errors.push(
+      `GLB contains skinning joint attribute(s) (${[...jointsAttributes].sort().join(', ')}); requireRigidSocket=true forbids JOINTS_0.`,
+    );
+  }
+
+  const rawNodes = Array.isArray(json.nodes) ? json.nodes : [];
+  for (let i = 0; i < rawNodes.length; i++) {
+    const node = rawNodes[i];
+    if (isRecord(node) && node.skin !== undefined) {
+      errors.push(
+        `Node[${i}] ("${typeof node.name === 'string' ? node.name : ''}") references a skin; requireRigidSocket=true forbids skinned nodes.`,
+      );
+    }
+  }
+
+  const extraSources: Array<{ ctx: string; extras: Record<string, unknown> }> = [];
+  if (isRecord(json.extras)) {
+    extraSources.push({ ctx: 'root', extras: json.extras });
+  }
+  const rawScenes = Array.isArray(json.scenes) ? json.scenes : [];
+  for (let si = 0; si < rawScenes.length; si++) {
+    const scene = rawScenes[si];
+    if (isRecord(scene) && isRecord(scene.extras)) {
+      extraSources.push({ ctx: `scenes[${si}]`, extras: scene.extras });
+    }
+  }
+  for (let ni = 0; ni < rawNodes.length; ni++) {
+    const node = rawNodes[ni];
+    if (isRecord(node) && isRecord(node.extras)) {
+      const label = typeof node.name === 'string' && node.name.length > 0 ? node.name : String(ni);
+      extraSources.push({ ctx: `nodes[${ni}](${label})`, extras: node.extras });
+    }
+  }
+
+  let hasValidRigidSocket = false;
+  for (const src of extraSources) {
+    const { mount, socket } = src.extras;
+    if (mount !== undefined && mount !== 'rigid') {
+      errors.push(
+        `Rigid socket ${src.ctx}.extras.mount is ${JSON.stringify(mount)}, expected "rigid" (requireRigidSocket=true).`,
+      );
+    }
+    if (socket !== undefined && (typeof socket !== 'string' || !RIGID_SOCKET_NAME_RE.test(socket))) {
+      errors.push(
+        `Rigid socket ${src.ctx}.extras.socket is ${JSON.stringify(socket)}, expected match for ^Socket_[A-Za-z0-9_]+$ (requireRigidSocket=true).`,
+      );
+    }
+    if (mount === 'rigid' && typeof socket === 'string' && RIGID_SOCKET_NAME_RE.test(socket)) {
+      hasValidRigidSocket = true;
+    }
+  }
+
+  if (!hasValidRigidSocket) {
+    errors.push(
+      'GLB is missing root/node extras with mount="rigid" and socket matching ^Socket_[A-Za-z0-9_]+$ (requireRigidSocket=true).',
+    );
+  }
+}
+
+function validateHatTuckMorphBudget(
+  json: Record<string, unknown>,
+  errors: string[],
+): void {
+  const rawMeshes = Array.isArray(json.meshes) ? json.meshes : [];
+  const hairMesh = rawMeshes.find((m): m is Record<string, unknown> => isRecord(m) && m.name === 'Body_Hair');
+  if (!hairMesh) {
+    errors.push('GLB is missing required mesh "Body_Hair" (requireHatTuckMorph=true).');
+    return;
+  }
+
+  const prims = Array.isArray(hairMesh.primitives) ? hairMesh.primitives : [];
+  if (prims.length === 0) {
+    errors.push('Mesh "Body_Hair" has no primitives (requireHatTuckMorph=true).');
+    return;
+  }
+
+  for (let pi = 0; pi < prims.length; pi++) {
+    const prim = prims[pi];
+    const attrs = isRecord(prim) && isRecord(prim.attributes) ? prim.attributes : null;
+    if (!attrs || typeof attrs._PROXY_NORMAL !== 'number') {
+      errors.push(
+        `Mesh "Body_Hair" primitive[${pi}] is missing required "_PROXY_NORMAL" vertex attribute (requireHatTuckMorph=true).`,
+      );
+    }
+  }
+
+  const targetNames =
+    isRecord(hairMesh.extras) && Array.isArray(hairMesh.extras.targetNames)
+      ? hairMesh.extras.targetNames
+      : null;
+  const hatTuckIdx = targetNames ? targetNames.indexOf('hatTuck') : -1;
+  if (hatTuckIdx < 0) {
+    errors.push(
+      'Mesh "Body_Hair" is missing "hatTuck" in mesh.extras.targetNames (requireHatTuckMorph=true).',
+    );
+    return;
+  }
+
+  for (let pi = 0; pi < prims.length; pi++) {
+    const prim = prims[pi];
+    const targets = isRecord(prim) && Array.isArray(prim.targets) ? prim.targets : [];
+    const hatTarget = targets[hatTuckIdx];
+    if (!isRecord(hatTarget)) {
+      errors.push(
+        `Mesh "Body_Hair" primitive[${pi}] is missing morph target[${hatTuckIdx}] ("hatTuck") (requireHatTuckMorph=true).`,
+      );
+      continue;
+    }
+    const targetSemantics = Object.keys(hatTarget).sort();
+    if (
+      targetSemantics.length !== 1 ||
+      targetSemantics[0] !== 'POSITION' ||
+      typeof hatTarget.POSITION !== 'number'
+    ) {
+      errors.push(
+        `Mesh "Body_Hair" primitive[${pi}] "hatTuck" morph target must be POSITION-only, found [${targetSemantics.join(', ')}] (requireHatTuckMorph=true).`,
+      );
+    }
+  }
+}
+
 function toBytes(input: Uint8Array | Buffer): Uint8Array {
   return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
 }
@@ -145,6 +287,7 @@ export async function verifyGlbBytes(
   let totalMorphTargets = 0;
   let sparseMorphTargets = 0;
   const customAttributeSet = new Set<string>();
+  const jointsAttributeSet = new Set<string>();
   const morphMeshes: SplitHeadMetrics[] = [];
 
   for (const mesh of root.listMeshes()) {
@@ -173,6 +316,9 @@ export async function verifyGlbBytes(
       for (const semantic of prim.listSemantics()) {
         if (/^WEIGHTS_\d+$/.test(semantic)) {
           weightSets++;
+        }
+        if (/^JOINTS_\d+$/.test(semantic)) {
+          jointsAttributeSet.add(semantic);
         }
         if (semantic.startsWith('_')) {
           customAttributeSet.add(semantic);
@@ -466,6 +612,12 @@ export async function verifyGlbBytes(
   }
   if (options.requireMeshopt && !hasMeshopt) {
     errors.push('GLB is missing required EXT_meshopt_compression extension (requireMeshopt=true).');
+  }
+  if (options.requireRigidSocket) {
+    validateRigidSocketBudget(json, skins.length, jointsAttributeSet, errors);
+  }
+  if (options.requireHatTuckMorph) {
+    validateHatTuckMorphBudget(json, errors);
   }
 
   const customAttributes = [...customAttributeSet].sort();

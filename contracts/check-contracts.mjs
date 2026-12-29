@@ -15,6 +15,13 @@ const SPLIT_HEAD_MORPH_COUNT = 52;
 const SPLIT_HEAD_MAX_MORPH_VRAM_MIB = 5.8;
 const TUTOR_MAX_SCENE_VRAM_MB = 22.0;
 
+const RIGID_SOCKET_NAME_RE = /^Socket_[A-Za-z0-9_]+$/;
+const WAVE2_HAIR_MAX_SKIN_JOINTS = 30;
+const WAVE2_VISOR_MIN_OPACITY = 0.15;
+const WAVE2_VISOR_MAX_OPACITY = 0.95;
+const WAVE2_VISOR_DEFAULT_OPACITY = 0.25;
+const WAVE2_HAIR_MODES = ['tuck', 'hide'];
+
 export const CANONICAL_STATIC_BODY_TRAITS = [
   'muscle',
   'weight',
@@ -473,6 +480,420 @@ export function validateGltfKhrCharacterAndLimits(gltf, label = 'model.glb') {
   return { hasKhrCharacter: hasKhrExt, springBoneLimitCount: limitCount };
 }
 
+export function validateWave2RecipeSchema(recipeSchema, label = 'contracts/avatar-recipe.schema.json') {
+  assert(isRecord(recipeSchema), `${label}: expected schema object`);
+  const wearableProps = recipeSchema.properties?.wearables?.properties;
+  assert(isRecord(wearableProps), `Missing wearables.properties in ${label}`);
+
+  const visorOpacity = wearableProps.visorOpacity;
+  assert(
+    isRecord(visorOpacity) &&
+      visorOpacity.type === 'number' &&
+      visorOpacity.minimum === WAVE2_VISOR_MIN_OPACITY &&
+      visorOpacity.maximum === WAVE2_VISOR_MAX_OPACITY &&
+      visorOpacity.default === WAVE2_VISOR_DEFAULT_OPACITY,
+    `wearables.properties.visorOpacity must define number bounds [${WAVE2_VISOR_MIN_OPACITY}, ${WAVE2_VISOR_MAX_OPACITY}] with default ${WAVE2_VISOR_DEFAULT_OPACITY} in ${label}`,
+  );
+
+  const hairMode = wearableProps.hairMode;
+  assert(
+    isRecord(hairMode) &&
+      hairMode.type === 'string' &&
+      Array.isArray(hairMode.enum) &&
+      hairMode.enum.length === WAVE2_HAIR_MODES.length &&
+      WAVE2_HAIR_MODES.every((mode) => hairMode.enum.includes(mode)) &&
+      hairMode.default === 'tuck',
+    `wearables.properties.hairMode must define string enum ["tuck", "hide"] with default "tuck" in ${label}`,
+  );
+}
+
+export function validateRigidSocketGlb(gltf, options = {}, label = 'model.glb') {
+  assert(isRecord(gltf), `${label}: glTF JSON must be an object`);
+  const skins = Array.isArray(gltf.skins) ? gltf.skins : [];
+  assert(skins.length === 0, `${label}: rigid socket GLB must have 0 skins, found ${skins.length}`);
+
+  const nodes = Array.isArray(gltf.nodes) ? gltf.nodes : [];
+  for (let i = 0; i < nodes.length; i++) {
+    assert(
+      nodes[i]?.skin === undefined,
+      `${label}: rigid socket node[${i}] ("${nodes[i]?.name ?? ''}") must not reference a skin`,
+    );
+  }
+
+  const meshes = Array.isArray(gltf.meshes) ? gltf.meshes : [];
+  for (let mi = 0; mi < meshes.length; mi++) {
+    const prims = Array.isArray(meshes[mi]?.primitives) ? meshes[mi].primitives : [];
+    for (let pi = 0; pi < prims.length; pi++) {
+      const attrs = isRecord(prims[pi]?.attributes) ? prims[pi].attributes : {};
+      for (const sem of Object.keys(attrs)) {
+        assert(
+          !/^JOINTS_\d+$/.test(sem),
+          `${label}: rigid socket mesh[${mi}].primitives[${pi}] must not contain skinning attribute ${sem}`,
+        );
+      }
+    }
+  }
+
+  const expectedSocket = options.expectedSocket;
+  const scenes = Array.isArray(gltf.scenes) ? gltf.scenes : [];
+  const extraSources = [];
+  if (isRecord(gltf.extras)) {
+    extraSources.push({ ctx: 'root', extras: gltf.extras });
+  }
+  for (let si = 0; si < scenes.length; si++) {
+    if (isRecord(scenes[si]?.extras)) {
+      extraSources.push({ ctx: `scenes[${si}]`, extras: scenes[si].extras });
+    }
+  }
+  for (let ni = 0; ni < nodes.length; ni++) {
+    if (isRecord(nodes[ni]?.extras)) {
+      extraSources.push({ ctx: `nodes[${ni}](${nodes[ni]?.name ?? ''})`, extras: nodes[ni].extras });
+    }
+  }
+
+  let matchedSocket = null;
+  for (const src of extraSources) {
+    const { mount, socket } = src.extras;
+    if (mount !== undefined) {
+      assert(
+        mount === 'rigid',
+        `${label}: ${src.ctx}.extras.mount must be "rigid", got ${JSON.stringify(mount)}`,
+      );
+    }
+    if (socket !== undefined) {
+      assert(
+        typeof socket === 'string' && RIGID_SOCKET_NAME_RE.test(socket),
+        `${label}: ${src.ctx}.extras.socket must match ^Socket_[A-Za-z0-9_]+$, got ${JSON.stringify(socket)}`,
+      );
+      if (expectedSocket !== undefined) {
+        assert(
+          socket === expectedSocket,
+          `${label}: ${src.ctx}.extras.socket must be "${expectedSocket}", got "${socket}"`,
+        );
+      }
+    }
+    if (mount === 'rigid' && typeof socket === 'string' && RIGID_SOCKET_NAME_RE.test(socket)) {
+      if (expectedSocket === undefined || socket === expectedSocket) {
+        matchedSocket = socket;
+      }
+    }
+  }
+
+  assert(
+    matchedSocket !== null,
+    expectedSocket
+      ? `${label}: expected root/node extras with mount="rigid" and socket="${expectedSocket}"`
+      : `${label}: expected root/node extras with mount="rigid" and socket matching ^Socket_[A-Za-z0-9_]+$`,
+  );
+
+  return { socket: matchedSocket };
+}
+
+export function validateForeheadGogglesEntry(entry, label = 'forehead-goggles') {
+  assert(isRecord(entry), `${label}: expected asset entry object`);
+  if (!isRecord(entry.metadata) || entry.metadata.positioning !== 'socket_plus_hair_clearance') {
+    return { wave2: false, glbCount: 0 };
+  }
+  assert(Array.isArray(entry.files), `${label}: expected files array`);
+
+  const fitFiles = entry.files.filter(
+    (f) => typeof f?.path === 'string' && /(^|\/)fits(\/|$)/.test(f.path),
+  );
+  assert(
+    fitFiles.length === 0,
+    `${label}: Wave 2 forehead-goggles (positioning="socket_plus_hair_clearance") must not contain fits/* duplicate paths (found: ${fitFiles.map((f) => f.path).join(', ')})`,
+  );
+
+  const glbFiles = entry.files.filter(
+    (f) => typeof f?.path === 'string' && f.path.toLowerCase().endsWith('.glb'),
+  );
+  assert(
+    glbFiles.length >= 1 && glbFiles.length <= 2,
+    `${label}: Wave 2 forehead-goggles must declare at most 2 tier GLBs (desktop + mobile), found ${glbFiles.length}`,
+  );
+
+  const seenTiers = new Set();
+  for (const glb of glbFiles) {
+    if (glb.tier !== undefined) {
+      assert(
+        glb.tier === 'desktop' || glb.tier === 'mobile',
+        `${label}: Wave 2 forehead-goggles GLB "${glb.path}" tier must be "desktop" or "mobile", got "${glb.tier}"`,
+      );
+      assert(
+        !seenTiers.has(glb.tier),
+        `${label}: Wave 2 forehead-goggles has duplicate "${glb.tier}" GLB entries`,
+      );
+      seenTiers.add(glb.tier);
+    }
+  }
+
+  return { wave2: true, glbCount: glbFiles.length };
+}
+
+export function validateExplorerHelmetEntry(entry, label = 'explorer-helmet') {
+  assert(isRecord(entry), `${label}: expected asset entry object`);
+  const meta = entry.metadata;
+  assert(isRecord(meta), `${label}: expected metadata object`);
+  assert(meta.mount === 'rigid', `${label}: metadata.mount must be "rigid", got ${JSON.stringify(meta.mount)}`);
+  assert(
+    meta.socket === 'Socket_Head',
+    `${label}: metadata.socket must be "Socket_Head", got ${JSON.stringify(meta.socket)}`,
+  );
+  assert(
+    Array.isArray(meta.hairModes) &&
+      meta.hairModes.includes('tuck') &&
+      meta.hairModes.includes('hide'),
+    `${label}: metadata.hairModes must include both "tuck" and "hide"`,
+  );
+  assert(isRecord(meta.visor), `${label}: expected metadata.visor object`);
+  assert(
+    meta.visor.minOpacity === WAVE2_VISOR_MIN_OPACITY,
+    `${label}: metadata.visor.minOpacity must be ${WAVE2_VISOR_MIN_OPACITY}, got ${JSON.stringify(meta.visor.minOpacity)}`,
+  );
+  assert(
+    meta.visor.maxOpacity === WAVE2_VISOR_MAX_OPACITY,
+    `${label}: metadata.visor.maxOpacity must be ${WAVE2_VISOR_MAX_OPACITY}, got ${JSON.stringify(meta.visor.maxOpacity)}`,
+  );
+
+  const helmetGlbs = (Array.isArray(entry.files) ? entry.files : []).filter(
+    (f) => typeof f?.path === 'string' && /(^|\/)explorer_helmet_[^/]+\.glb$/i.test(f.path),
+  );
+  assert(
+    helmetGlbs.length >= 1,
+    `${label}: expected at least one explorer_helmet_*.glb file entry`,
+  );
+
+  return { glbCount: helmetGlbs.length };
+}
+
+export function validateExplorerHelmetGlb(gltf, label = 'explorer_helmet.glb') {
+  validateRigidSocketGlb(gltf, { expectedSocket: 'Socket_Head' }, label);
+
+  const meshes = Array.isArray(gltf.meshes) ? gltf.meshes : [];
+  const nodes = Array.isArray(gltf.nodes) ? gltf.nodes : [];
+  const materials = Array.isArray(gltf.materials) ? gltf.materials : [];
+
+  const nodeNamesByMesh = new Map();
+  for (const node of nodes) {
+    if (typeof node?.mesh === 'number' && typeof node?.name === 'string') {
+      const list = nodeNamesByMesh.get(node.mesh) ?? [];
+      list.push(node.name);
+      nodeNamesByMesh.set(node.mesh, list);
+    }
+  }
+
+  const shellPrims = [];
+  const visorPrims = [];
+  for (let mi = 0; mi < meshes.length; mi++) {
+    const mesh = meshes[mi];
+    if (!isRecord(mesh)) continue;
+    const prims = Array.isArray(mesh.primitives) ? mesh.primitives : [];
+    const meshNames = [
+      ...(typeof mesh.name === 'string' ? [mesh.name] : []),
+      ...(nodeNamesByMesh.get(mi) ?? []),
+    ];
+    for (let pi = 0; pi < prims.length; pi++) {
+      const prim = prims[pi];
+      if (!isRecord(prim)) continue;
+      const matName =
+        typeof prim.material === 'number' && isRecord(materials[prim.material])
+          ? materials[prim.material].name
+          : undefined;
+      const primNames = [
+        ...meshNames,
+        ...(typeof prim.name === 'string' ? [prim.name] : []),
+        ...(typeof prim.extras?.name === 'string' ? [prim.extras.name] : []),
+        ...(typeof prim.extras?.part === 'string' ? [prim.extras.part] : []),
+        ...(typeof matName === 'string' ? [matName] : []),
+      ];
+      const primKey = `${mi}:${pi}`;
+      if (primNames.includes('Helmet_Shell')) shellPrims.push(primKey);
+      if (primNames.includes('Helmet_Visor')) visorPrims.push(primKey);
+    }
+  }
+
+  assert(
+    shellPrims.length > 0,
+    `${label}: explorer-helmet GLB is missing required "Helmet_Shell" mesh or primitive`,
+  );
+  assert(
+    visorPrims.length > 0,
+    `${label}: explorer-helmet GLB is missing required "Helmet_Visor" mesh or primitive`,
+  );
+  assert(
+    shellPrims.some((s) => visorPrims.some((v) => v !== s)),
+    `${label}: "Helmet_Shell" and "Helmet_Visor" must be distinct meshes or primitives`,
+  );
+
+  return {
+    socket: 'Socket_Head',
+    shellPrimitives: shellPrims.length,
+    visorPrimitives: visorPrims.length,
+  };
+}
+
+export function validateWave2HairGlb(gltf, label = 'hair.glb') {
+  assert(isRecord(gltf), `${label}: glTF JSON must be an object`);
+  const meshes = Array.isArray(gltf.meshes) ? gltf.meshes : [];
+  const nodes = Array.isArray(gltf.nodes) ? gltf.nodes : [];
+  const accessors = Array.isArray(gltf.accessors) ? gltf.accessors : null;
+
+  // 1. Mesh named Body_Hair with _PROXY_NORMAL attribute
+  const hairMesh = meshes.find((m) => isRecord(m) && m.name === 'Body_Hair');
+  assert(hairMesh, `${label}: Wave 2 hair GLB is missing required mesh named "Body_Hair"`);
+  const prims = Array.isArray(hairMesh.primitives) ? hairMesh.primitives : [];
+  assert(prims.length > 0, `${label}: mesh "Body_Hair" must have at least one primitive`);
+
+  for (let pi = 0; pi < prims.length; pi++) {
+    const prim = prims[pi];
+    assert(
+      isRecord(prim) && isRecord(prim.attributes),
+      `${label}: Body_Hair.primitives[${pi}] missing attributes`,
+    );
+    const proxyIdx = prim.attributes._PROXY_NORMAL;
+    assert(
+      typeof proxyIdx === 'number' &&
+        Number.isInteger(proxyIdx) &&
+        proxyIdx >= 0 &&
+        (accessors === null || proxyIdx < accessors.length),
+      `${label}: Body_Hair.primitives[${pi}] is missing valid "_PROXY_NORMAL" vertex attribute`,
+    );
+  }
+
+  // 2. hatTuck morph target in mesh.extras.targetNames and prim.targets.length === 1 (POSITION-only!)
+  const targetNames = isRecord(hairMesh.extras) ? hairMesh.extras.targetNames : undefined;
+  assert(
+    Array.isArray(targetNames) && targetNames.length === 1 && targetNames[0] === 'hatTuck',
+    `${label}: Body_Hair.extras.targetNames must be ["hatTuck"], got ${JSON.stringify(targetNames)}`,
+  );
+
+  for (let pi = 0; pi < prims.length; pi++) {
+    const prim = prims[pi];
+    const targets = Array.isArray(prim.targets) ? prim.targets : [];
+    assert(
+      targets.length === 1,
+      `${label}: Body_Hair.primitives[${pi}] must have exactly 1 morph target (hatTuck), found ${targets.length}`,
+    );
+    const target = targets[0];
+    assert(isRecord(target), `${label}: Body_Hair.primitives[${pi}].targets[0] must be an object`);
+    const targetAttrs = Object.keys(target);
+    assert(
+      targetAttrs.length === 1 && targetAttrs[0] === 'POSITION',
+      `${label}: Body_Hair.primitives[${pi}].targets[0] ("hatTuck") must be POSITION-only, found [${targetAttrs.join(', ')}]`,
+    );
+    const posIdx = target.POSITION;
+    assert(
+      typeof posIdx === 'number' &&
+        Number.isInteger(posIdx) &&
+        posIdx >= 0 &&
+        (accessors === null || posIdx < accessors.length),
+      `${label}: Body_Hair.primitives[${pi}].targets[0].POSITION (${String(posIdx)}) is not a valid accessor index`,
+    );
+  }
+
+  // 3. VRMC_springBone + VRMC_springBone_limit valid (via validateGltfKhrCharacterAndLimits) & total skin joints <= 30
+  const extensions = isRecord(gltf.extensions) ? gltf.extensions : {};
+  const extensionsUsed = Array.isArray(gltf.extensionsUsed) ? gltf.extensionsUsed : [];
+  assert(
+    extensionsUsed.includes('VRMC_springBone') && isRecord(extensions.VRMC_springBone),
+    `${label}: Wave 2 hair GLB must declare VRMC_springBone in extensions and extensionsUsed`,
+  );
+  const springBone = extensions.VRMC_springBone;
+  if (Array.isArray(springBone.colliders)) {
+    for (let ci = 0; ci < springBone.colliders.length; ci++) {
+      const nodeIdx = springBone.colliders[ci]?.node;
+      assert(
+        typeof nodeIdx === 'number' && Number.isInteger(nodeIdx) && nodeIdx >= 0 && nodeIdx < nodes.length,
+        `${label}: VRMC_springBone.colliders[${ci}].node (${String(nodeIdx)}) is out of range`,
+      );
+    }
+  }
+  const springs = Array.isArray(springBone.springs) ? springBone.springs : [];
+  assert(springs.length > 0, `${label}: Wave 2 hair GLB VRMC_springBone.springs must be non-empty`);
+  for (let si = 0; si < springs.length; si++) {
+    const spring = springs[si];
+    assert(
+      isRecord(spring) && Array.isArray(spring.joints) && spring.joints.length > 0,
+      `${label}: VRMC_springBone.springs[${si}] must define a non-empty joints array`,
+    );
+    for (let ji = 0; ji < spring.joints.length; ji++) {
+      const nodeIdx = spring.joints[ji]?.node;
+      assert(
+        typeof nodeIdx === 'number' && Number.isInteger(nodeIdx) && nodeIdx >= 0 && nodeIdx < nodes.length,
+        `${label}: VRMC_springBone.springs[${si}].joints[${ji}].node (${String(nodeIdx)}) is out of range`,
+      );
+    }
+  }
+
+  const { springBoneLimitCount } = validateGltfKhrCharacterAndLimits(gltf, label);
+  assert(
+    springBoneLimitCount > 0,
+    `${label}: Wave 2 hair GLB must define at least one VRMC_springBone_limit constraint on spring joints`,
+  );
+
+  const skins = Array.isArray(gltf.skins) ? gltf.skins : [];
+  let totalSkinJoints = 0;
+  for (let si = 0; si < skins.length; si++) {
+    const joints = Array.isArray(skins[si]?.joints) ? skins[si].joints : [];
+    totalSkinJoints += joints.length;
+  }
+  assert(
+    totalSkinJoints <= WAVE2_HAIR_MAX_SKIN_JOINTS,
+    `${label}: Wave 2 hair GLB total skin joints ${totalSkinJoints} exceeds limit ${WAVE2_HAIR_MAX_SKIN_JOINTS}`,
+  );
+
+  // 4. clearance metadata (foreheadOffsetM length 3 finite numbers) on mesh.extras.clearance or scene.extras.foundryHair
+  const scenes = Array.isArray(gltf.scenes) ? gltf.scenes : [];
+  const clearanceCandidates = [];
+  if (isRecord(hairMesh.extras?.clearance)) {
+    clearanceCandidates.push({ ctx: 'Body_Hair.extras.clearance', clearance: hairMesh.extras.clearance });
+  }
+  for (let si = 0; si < scenes.length; si++) {
+    const fh = scenes[si]?.extras?.foundryHair;
+    if (isRecord(fh)) {
+      if (isRecord(fh.clearance)) {
+        clearanceCandidates.push({ ctx: `scenes[${si}].extras.foundryHair.clearance`, clearance: fh.clearance });
+      } else {
+        clearanceCandidates.push({ ctx: `scenes[${si}].extras.foundryHair`, clearance: fh });
+      }
+    }
+  }
+
+  let validOffset = null;
+  for (const cand of clearanceCandidates) {
+    if ('foreheadOffsetM' in cand.clearance) {
+      assert(
+        isVec3(cand.clearance.foreheadOffsetM),
+        `${label}: ${cand.ctx}.foreheadOffsetM must be a finite [x, y, z] vector`,
+      );
+      validOffset = cand.clearance.foreheadOffsetM;
+    }
+  }
+  assert(
+    validOffset !== null,
+    `${label}: Wave 2 hair GLB missing clearance.foreheadOffsetM ([x, y, z] finite numbers) on Body_Hair.extras.clearance or scene.extras.foundryHair`,
+  );
+
+  return {
+    springBoneLimitCount,
+    totalSkinJoints,
+    foreheadOffsetM: validOffset,
+  };
+}
+
+export function validateWave2WearableGlb(kind, gltf, label = 'wearable.glb') {
+  if (kind === 'forehead-goggles') {
+    return validateRigidSocketGlb(gltf, {}, label);
+  }
+  if (kind === 'explorer-helmet') {
+    return validateExplorerHelmetGlb(gltf, label);
+  }
+  if (kind === 'protagonist-hair') {
+    return validateWave2HairGlb(gltf, label);
+  }
+  throw new Error(`${label}: unknown Wave 2 wearable kind "${String(kind)}"`);
+}
+
 export function runContractsCheck() {
   const ajv = new Ajv2020({
     allErrors: true,
@@ -616,6 +1037,7 @@ export function runContractsCheck() {
       );
     }
   }
+  validateWave2RecipeSchema(recipeSchema, 'contracts/avatar-recipe.schema.json');
 
   const tutorBustSchema = schemas['tutor-bust.schema.json'];
   assert(
@@ -643,6 +1065,21 @@ export function runContractsCheck() {
   for (const [key, entry] of Object.entries(catalogAssets)) {
     assert(key === entry.id, `Catalog key "${key}" does not match entry.id "${entry.id}"`);
     assert(!key.endsWith('-v1'), `Catalog asset ID "${key}" must not have a legacy "-v1" suffix`);
+
+    if (key === 'forehead-goggles') {
+      const gogglesCheck = validateForeheadGogglesEntry(entry, 'assets-library/catalog.json (forehead-goggles)');
+      if (gogglesCheck.wave2) {
+        console.log(
+          `OK assets-library/catalog.json (forehead-goggles Wave 2 single-GLB: ${gogglesCheck.glbCount} tier GLB(s))`,
+        );
+      }
+    } else if (key === 'explorer-helmet') {
+      const helmetCheck = validateExplorerHelmetEntry(entry, 'assets-library/catalog.json (explorer-helmet)');
+      console.log(
+        `OK assets-library/catalog.json (explorer-helmet metadata: ${helmetCheck.glbCount} tier GLB(s))`,
+      );
+    }
+
     const expectedPrefix = `${entry.category}s/${key}/`;
     for (const file of entry.files) {
       assert(
@@ -687,6 +1124,37 @@ export function runContractsCheck() {
               `(KHR_character=${hasKhrCharacter}, springBoneLimits=${springBoneLimitCount})`,
             );
           }
+        } else if (
+          key === 'forehead-goggles' &&
+          entry.metadata?.positioning === 'socket_plus_hair_clearance' &&
+          file.path.toLowerCase().endsWith('.glb')
+        ) {
+          const gltf = readGlbJsonChunk(absPath);
+          const { socket } = validateWave2WearableGlb('forehead-goggles', gltf, relLabel);
+          console.log('OK', relLabel, `(Wave 2 rigid socket=${socket})`);
+        } else if (
+          key === 'explorer-helmet' &&
+          /(^|\/)explorer_helmet_[^/]+\.glb$/i.test(file.path)
+        ) {
+          const gltf = readGlbJsonChunk(absPath);
+          validateWave2WearableGlb('explorer-helmet', gltf, relLabel);
+          console.log('OK', relLabel, '(Wave 2 explorer-helmet Socket_Head)');
+        } else if (
+          key === 'protagonist-hair' &&
+          entry.metadata?.geometryStyle === 'cards' &&
+          /(^|\/)hair_[^/]+_(desktop|mobile)\.glb$/i.test(file.path)
+        ) {
+          const gltf = readGlbJsonChunk(absPath);
+          const { springBoneLimitCount, totalSkinJoints } = validateWave2WearableGlb(
+            'protagonist-hair',
+            gltf,
+            relLabel,
+          );
+          console.log(
+            'OK',
+            relLabel,
+            `(Wave 2 hair cards: hatTuck, joints=${totalSkinJoints}, springBoneLimits=${springBoneLimitCount})`,
+          );
         }
       }
     }

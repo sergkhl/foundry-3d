@@ -42,6 +42,8 @@ Verify options:
   --require-vrm-core         Assert VRMC_vrm humanoid extension is present
   --require-khr-character    Assert KHR_character extension is present
   --require-meshopt          Assert EXT_meshopt_compression is present
+  --require-rigid-socket     Assert 0 skins, no JOINTS_0, and rigid Socket_* extras
+  --require-hat-tuck-morph   Assert Body_Hair has _PROXY_NORMAL and POSITION-only hatTuck morph
   --json                     Print machine-readable JSON report
 `;
 
@@ -104,6 +106,10 @@ export async function runCli(argv: string[]): Promise<CliResult> {
           budget.requireKhrCharacter = true;
         } else if (arg === '--require-meshopt') {
           budget.requireMeshopt = true;
+        } else if (arg === '--require-rigid-socket') {
+          budget.requireRigidSocket = true;
+        } else if (arg === '--require-hat-tuck-morph') {
+          budget.requireHatTuckMorph = true;
         } else if (arg === '--max-bytes') {
           budget.maxBytes = parsePositiveInt(nextValue(argv, i, arg), arg);
           i++;

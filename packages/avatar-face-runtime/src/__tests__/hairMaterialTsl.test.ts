@@ -409,14 +409,21 @@ describe('AvatarHairMaterial', () => {
     rig.dispose();
   });
 
-  it('keeps masked card previews intact when an opaque bake is requested', () => {
+  it('commits masked hair cards into a dedicated third draw and restores live preview on resume', () => {
     const skeleton = new Skeleton([new Bone()]);
     const rig = new AvatarLiveRig(skeleton);
     const hair = skinned(skeleton);
     rig.mount('body', skinned(skeleton));
     rig.mount('head', skinned(skeleton, new MeshStandardMaterial(), 52));
     rig.mount('hair', hair, { hair: { alphaMode: 'mask' } });
-    expect(() => rig.commit()).toThrow(/separate draw/);
+    const baked = rig.commit();
+    expect(baked.drawCalls).toBe(3);
+    expect(baked.hairCards?.name).toBe('Hair_Cards');
+    expect(baked.hairCards?.material).toBeInstanceOf(AvatarHairMaterial);
+    expect(baked.hairCards?.material.alphaMode).toBe('mask');
+    expect(baked.group.children).toEqual([baked.bodyWearables, baked.head, baked.hairCards]);
+    expect(hair.visible).toBe(false);
+    rig.resumeEditing();
     expect(hair.visible).toBe(true);
     expect(hair.material).toBeInstanceOf(AvatarHairMaterial);
     expect(hair.material).toBeInstanceOf(AvatarMaterial);

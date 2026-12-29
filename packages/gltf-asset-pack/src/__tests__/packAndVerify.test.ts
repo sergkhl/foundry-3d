@@ -727,6 +727,326 @@ describe('Unit: VRM-Core Passthrough, Shared Texture Splitting & Demo WebP Prese
   });
 });
 
+async function buildSyntheticRigidGogglesGlb(opts: {
+  mount?: string | null;
+  socket?: string | null;
+  withSkin?: boolean;
+  withJoints0?: boolean;
+} = {}): Promise<Uint8Array> {
+  const io = await getNodeIO();
+  const doc = new Document();
+  const buf = doc.createBuffer();
+  const scene = doc.createScene('Scene');
+
+  const pos = doc.createAccessor('pos').setType('VEC3').setArray(new Float32Array([0, 0, 0, 0.1, 0, 0, 0, 0.05, 0])).setBuffer(buf);
+  const nrm = doc.createAccessor('nrm').setType('VEC3').setArray(new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1])).setBuffer(buf);
+  const uv = doc.createAccessor('uv').setType('VEC2').setArray(new Float32Array([0, 0, 1, 0, 0, 1])).setBuffer(buf);
+  const idx = doc.createAccessor('idx').setType('SCALAR').setArray(new Uint16Array([0, 1, 2])).setBuffer(buf);
+
+  const prim = doc
+    .createPrimitive()
+    .setAttribute('POSITION', pos)
+    .setAttribute('NORMAL', nrm)
+    .setAttribute('TEXCOORD_0', uv)
+    .setIndices(idx);
+
+  if (opts.withSkin || opts.withJoints0) {
+    const joints = doc
+      .createAccessor('joints')
+      .setType('VEC4')
+      .setArray(new Uint16Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))
+      .setBuffer(buf);
+    const weights = doc
+      .createAccessor('weights')
+      .setType('VEC4')
+      .setArray(new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]))
+      .setBuffer(buf);
+    prim.setAttribute('JOINTS_0', joints).setAttribute('WEIGHTS_0', weights);
+  }
+
+  const mesh = doc.createMesh('Forehead_Goggles').addPrimitive(prim);
+  const node = doc.createNode('Forehead_Goggles').setMesh(mesh);
+  const extras: Record<string, unknown> = { parentBone: 'head', slot: 'headAccessory' };
+  const mount = opts.mount === undefined ? 'rigid' : opts.mount;
+  const socket = opts.socket === undefined ? 'Socket_Head' : opts.socket;
+  if (mount !== null) extras.mount = mount;
+  if (socket !== null) extras.socket = socket;
+  node.setExtras(extras);
+
+  if (opts.withSkin) {
+    const jointNode = doc.createNode('head');
+    scene.addChild(jointNode);
+    const skin = doc.createSkin('GogglesSkin').addJoint(jointNode);
+    node.setSkin(skin);
+  }
+
+  scene.addChild(node);
+  return io.writeBinary(doc);
+}
+
+async function buildSyntheticRigidHelmetGlb(): Promise<Uint8Array> {
+  const io = await getNodeIO();
+  const doc = new Document();
+  const buf = doc.createBuffer();
+  const scene = doc.createScene('Scene');
+
+  const makeTriMesh = (name: string) => {
+    const pos = doc.createAccessor(`${name}_pos`).setType('VEC3').setArray(new Float32Array([0, 0, 0, 0.2, 0, 0, 0, 0.2, 0])).setBuffer(buf);
+    const nrm = doc.createAccessor(`${name}_nrm`).setType('VEC3').setArray(new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1])).setBuffer(buf);
+    const uv = doc.createAccessor(`${name}_uv`).setType('VEC2').setArray(new Float32Array([0, 0, 1, 0, 0, 1])).setBuffer(buf);
+    const idx = doc.createAccessor(`${name}_idx`).setType('SCALAR').setArray(new Uint16Array([0, 1, 2])).setBuffer(buf);
+    const prim = doc.createPrimitive().setAttribute('POSITION', pos).setAttribute('NORMAL', nrm).setAttribute('TEXCOORD_0', uv).setIndices(idx);
+    return doc.createMesh(name).addPrimitive(prim);
+  };
+
+  const root = doc.createNode('Explorer_Helmet').setExtras({
+    mount: 'rigid',
+    socket: 'Socket_Head',
+    parentBone: 'head',
+    slot: 'headAccessory',
+  });
+  const shellNode = doc.createNode('Helmet_Shell').setMesh(makeTriMesh('Helmet_Shell'));
+  const visorNode = doc.createNode('Helmet_Visor').setMesh(makeTriMesh('Helmet_Visor'));
+  root.addChild(shellNode).addChild(visorNode);
+  scene.addChild(root);
+
+  return io.writeBinary(doc);
+}
+
+async function buildSyntheticWave2HairGlb(opts: {
+  meshName?: string;
+  includeProxyNormal?: boolean;
+  targetName?: string | null;
+  includeNormalMorph?: boolean;
+  coneAngle?: number;
+} = {}): Promise<Uint8Array> {
+  const io = await getNodeIO();
+  const doc = new Document();
+  const buf = doc.createBuffer();
+  const scene = doc.createScene('Wave2Hair').setExtras({
+    foundryHair: {
+      geometryStyle: 'cards',
+      clearance: { foreheadOffsetM: [0, 0.012, 0.018] },
+    },
+  });
+
+  const head = doc.createNode('head').setTranslation([0, 1.55, 0]);
+  const strandRoot = doc.createNode('Hair_Back_01').setTranslation([0, 0.05, -0.08]);
+  const strandTip = doc.createNode('Hair_Back_02').setTranslation([0, -0.08, -0.02]);
+  head.addChild(strandRoot);
+  strandRoot.addChild(strandTip);
+  scene.addChild(head);
+
+  const pos = doc.createAccessor('pos').setType('VEC3').setArray(new Float32Array([0, 1.6, 0, 0.08, 1.6, 0, 0, 1.7, 0])).setBuffer(buf);
+  const nrm = doc.createAccessor('nrm').setType('VEC3').setArray(new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1])).setBuffer(buf);
+  const uv = doc.createAccessor('uv').setType('VEC2').setArray(new Float32Array([0, 0, 1, 0, 0, 1])).setBuffer(buf);
+  const joints = doc.createAccessor('joints').setType('VEC4').setArray(new Uint16Array([0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0])).setBuffer(buf);
+  const weights = doc.createAccessor('weights').setType('VEC4').setArray(new Float32Array([0.5, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0.5, 0.5, 0, 0])).setBuffer(buf);
+  const idx = doc.createAccessor('idx').setType('SCALAR').setArray(new Uint16Array([0, 1, 2])).setBuffer(buf);
+
+  const prim = doc
+    .createPrimitive()
+    .setAttribute('POSITION', pos)
+    .setAttribute('NORMAL', nrm)
+    .setAttribute('TEXCOORD_0', uv)
+    .setAttribute('JOINTS_0', joints)
+    .setAttribute('WEIGHTS_0', weights)
+    .setIndices(idx);
+
+  if (opts.includeProxyNormal !== false) {
+    const proxyNrm = doc.createAccessor('proxy_nrm').setType('VEC3').setArray(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0])).setBuffer(buf);
+    prim.setAttribute('_PROXY_NORMAL', proxyNrm);
+  }
+
+  const targetName = opts.targetName === undefined ? 'hatTuck' : opts.targetName;
+  if (targetName !== null) {
+    const morphPos = doc
+      .createAccessor('hatTuck_pos')
+      .setType('VEC3')
+      .setArray(new Float32Array([0, -0.01, -0.01, -0.01, -0.01, -0.01, 0, -0.02, 0]))
+      .setBuffer(buf);
+    const target = doc.createPrimitiveTarget(targetName).setAttribute('POSITION', morphPos);
+    if (opts.includeNormalMorph) {
+      const morphNrm = doc
+        .createAccessor('hatTuck_nrm')
+        .setType('VEC3')
+        .setArray(new Float32Array([0, 0, 0, 0, 0, 0, 0, 0, 0]))
+        .setBuffer(buf);
+      target.setAttribute('NORMAL', morphNrm);
+    }
+    prim.addTarget(target);
+  }
+
+  const mesh = doc
+    .createMesh(opts.meshName ?? 'Body_Hair')
+    .addPrimitive(prim)
+    .setExtras({
+      geometryStyle: 'cards',
+      clearance: { foreheadOffsetM: [0, 0.012, 0.018] },
+    });
+  const skin = doc.createSkin('HairSkin').addJoint(head).addJoint(strandRoot).addJoint(strandTip);
+  const hairNode = doc.createNode(opts.meshName ?? 'Body_Hair').setMesh(mesh).setSkin(skin);
+  scene.addChild(hairNode);
+
+  const rawGlb = await io.writeBinary(doc);
+  const { json, bin } = parseGlb(rawGlb);
+  const nodes = json.nodes as Array<Record<string, unknown>>;
+  const headIdx = nodes.findIndex((n) => n.name === 'head');
+  const rootIdx = nodes.findIndex((n) => n.name === 'Hair_Back_01');
+  const tipIdx = nodes.findIndex((n) => n.name === 'Hair_Back_02');
+
+  json.extensionsUsed = ['VRMC_springBone', 'VRMC_springBone_limit'];
+  json.extensions = {
+    VRMC_springBone: {
+      specVersion: '1.0',
+      colliders: [{ node: headIdx, shape: { sphere: { offset: [0, 0.08, 0], radius: 0.11 } } }],
+      springs: [
+        {
+          name: 'Hair_Back',
+          center: headIdx,
+          joints: [
+            {
+              node: rootIdx,
+              stiffness: 1.0,
+              dragForce: 0.4,
+              extensions: {
+                VRMC_springBone_limit: {
+                  specVersion: '1.0',
+                  limit: { cone: { angle: opts.coneAngle ?? 0.45, rotation: [0, 0, 0, 1] } },
+                },
+              },
+            },
+            { node: tipIdx, stiffness: 0.8, dragForce: 0.4 },
+          ],
+        },
+      ],
+    },
+  };
+
+  return writeGlb(json, bin);
+}
+
+describe('Unit: Wave 2 Rigid Socket & Hair hatTuck Verification', () => {
+  it('verifies single-GLB rigid goggles and 2-mesh Helmet_Shell/Helmet_Visor rigid helmet under requireRigidSocket (including packGlb + CLI)', async () => {
+    const gogglesGlb = await buildSyntheticRigidGogglesGlb();
+    const gogglesReport = await verifyGlbBytes(gogglesGlb, { requireRigidSocket: true });
+    expect(gogglesReport.ok).toBe(true);
+    expect(gogglesReport.geometry.skinCount).toBe(0);
+
+    const packedGoggles = await packGlb({ input: gogglesGlb, preset: 'demo-webp-exp', maxSize: 64 });
+    const packedGogglesReport = await verifyGlbBytes(packedGoggles.bytes, {
+      requireRigidSocket: true,
+      requireMeshopt: true,
+    });
+    expect(packedGogglesReport.ok).toBe(true);
+
+    const helmetGlb = await buildSyntheticRigidHelmetGlb();
+    const helmetReport = await verifyGlbBytes(helmetGlb, { requireRigidSocket: true });
+    expect(helmetReport.ok).toBe(true);
+    expect(helmetReport.geometry.meshCount).toBe(2);
+    expect(helmetReport.geometry.skinCount).toBe(0);
+
+    const dir = await mkdtemp(join(tmpdir(), 'foundry-rigid-cli-'));
+    try {
+      const helmetPath = join(dir, 'explorer_helmet_desktop.glb');
+      await writeFile(helmetPath, helmetGlb);
+      const cli = await runCli(['--verify-only', helmetPath, '--require-rigid-socket', '--json']);
+      expect(cli.exitCode).toBe(0);
+      expect((JSON.parse(cli.stdout) as { ok: boolean }).ok).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects skins, JOINTS_0, wrong mount, and invalid socket names when requireRigidSocket=true', async () => {
+    const skinnedGlb = await buildSyntheticRigidGogglesGlb({ withSkin: true });
+    const skinnedReport = await verifyGlbBytes(skinnedGlb, { requireRigidSocket: true });
+    expect(skinnedReport.ok).toBe(false);
+    expect(skinnedReport.errors.some((e) => e.includes('skinCount === 0'))).toBe(true);
+    expect(skinnedReport.errors.some((e) => e.includes('JOINTS_0'))).toBe(true);
+
+    const jointsOnlyGlb = await buildSyntheticRigidGogglesGlb({ withJoints0: true });
+    const jointsOnlyReport = await verifyGlbBytes(jointsOnlyGlb, { requireRigidSocket: true });
+    expect(jointsOnlyReport.ok).toBe(false);
+    expect(jointsOnlyReport.errors.some((e) => e.includes('JOINTS_0'))).toBe(true);
+
+    const badMountGlb = await buildSyntheticRigidGogglesGlb({ mount: 'skinned' });
+    const badMountReport = await verifyGlbBytes(badMountGlb, { requireRigidSocket: true });
+    expect(badMountReport.ok).toBe(false);
+    expect(badMountReport.errors.some((e) => e.includes('extras.mount'))).toBe(true);
+
+    const badSocketGlb = await buildSyntheticRigidGogglesGlb({ socket: 'head_anchor' });
+    const badSocketReport = await verifyGlbBytes(badSocketGlb, { requireRigidSocket: true });
+    expect(badSocketReport.ok).toBe(false);
+    expect(badSocketReport.errors.some((e) => e.includes('extras.socket'))).toBe(true);
+
+    const missingExtrasGlb = await buildSyntheticRigidGogglesGlb({ mount: null, socket: null });
+    const missingExtrasReport = await verifyGlbBytes(missingExtrasGlb, { requireRigidSocket: true });
+    expect(missingExtrasReport.ok).toBe(false);
+    expect(missingExtrasReport.errors.some((e) => e.includes('requireRigidSocket'))).toBe(true);
+  });
+
+  it('verifies Wave 2 Body_Hair with _PROXY_NORMAL, POSITION-only hatTuck morph, and VRMC_springBone_limit (including packGlb + CLI)', async () => {
+    const hairGlb = await buildSyntheticWave2HairGlb();
+    const report = await verifyGlbBytes(hairGlb, { requireHatTuckMorph: true });
+    expect(report.ok).toBe(true);
+    expect(report.geometry.customAttributes).toContain('_PROXY_NORMAL');
+    expect(report.geometry.totalMorphTargets).toBe(1);
+    expect(report.vrm.springBoneChainCount).toBe(1);
+    expect(report.vrm.springBoneLimitCount).toBe(1);
+    expect(report.vrm.invalidNodeReferences).toEqual([]);
+
+    const packed = await packGlb({ input: hairGlb, preset: 'demo-webp-exp', maxSize: 64 });
+    expect(packed.vrmExtensionsPreserved).toEqual(
+      expect.arrayContaining(['VRMC_springBone', 'VRMC_springBone_limit']),
+    );
+    const packedReport = await verifyGlbBytes(packed.bytes, {
+      requireHatTuckMorph: true,
+      requireMeshopt: true,
+    });
+    expect(packedReport.ok).toBe(true);
+    expect(packedReport.vrm.springBoneLimitCount).toBe(1);
+
+    const dir = await mkdtemp(join(tmpdir(), 'foundry-hair-cli-'));
+    try {
+      const hairPath = join(dir, 'hair_swept_part_desktop.glb');
+      await writeFile(hairPath, hairGlb);
+      const cli = await runCli(['--verify-only', hairPath, '--require-hat-tuck-morph', '--json']);
+      expect(cli.exitCode).toBe(0);
+      expect((JSON.parse(cli.stdout) as { ok: boolean }).ok).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects missing Body_Hair, missing _PROXY_NORMAL, missing hatTuck, non-POSITION-only target, and bad VRMC_springBone_limit', async () => {
+    const wrongMesh = await buildSyntheticWave2HairGlb({ meshName: 'Hair_Other' });
+    const wrongMeshReport = await verifyGlbBytes(wrongMesh, { requireHatTuckMorph: true });
+    expect(wrongMeshReport.ok).toBe(false);
+    expect(wrongMeshReport.errors.some((e) => e.includes('Body_Hair'))).toBe(true);
+
+    const noProxy = await buildSyntheticWave2HairGlb({ includeProxyNormal: false });
+    const noProxyReport = await verifyGlbBytes(noProxy, { requireHatTuckMorph: true });
+    expect(noProxyReport.ok).toBe(false);
+    expect(noProxyReport.errors.some((e) => e.includes('_PROXY_NORMAL'))).toBe(true);
+
+    const wrongTargetName = await buildSyntheticWave2HairGlb({ targetName: 'jawOpen' });
+    const wrongTargetReport = await verifyGlbBytes(wrongTargetName, { requireHatTuckMorph: true });
+    expect(wrongTargetReport.ok).toBe(false);
+    expect(wrongTargetReport.errors.some((e) => e.includes('hatTuck'))).toBe(true);
+
+    const withNormalMorph = await buildSyntheticWave2HairGlb({ includeNormalMorph: true });
+    const normalMorphReport = await verifyGlbBytes(withNormalMorph, { requireHatTuckMorph: true });
+    expect(normalMorphReport.ok).toBe(false);
+    expect(normalMorphReport.errors.some((e) => e.includes('POSITION-only'))).toBe(true);
+
+    const badLimit = await buildSyntheticWave2HairGlb({ coneAngle: 4.5 });
+    const badLimitReport = await verifyGlbBytes(badLimit, { requireHatTuckMorph: true });
+    expect(badLimitReport.ok).toBe(false);
+    expect(badLimitReport.vrm.invalidNodeReferences.some((e) => e.includes('cone.angle'))).toBe(true);
+  });
+});
+
 describe('Optional Real-GLB Integration Tests (FOUNDRY_TEST_GLB)', () => {
   it.skipIf(!HAS_TOKTX || !OPTIONAL_TEST_GLB || !existsSync(OPTIONAL_TEST_GLB))(
     'verifies and round-trip packs a user-supplied GLB via FOUNDRY_TEST_GLB',

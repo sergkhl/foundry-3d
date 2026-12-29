@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   computeFileSha256,
@@ -461,6 +462,17 @@ describe('contract schema sanity checks', () => {
       'hair_feathered_layers',
       'hair_bound_knot',
     ]);
+    expect(schema.properties.wearables.properties.visorOpacity).toMatchObject({
+      type: 'number',
+      minimum: 0.15,
+      maximum: 0.95,
+      default: 0.25,
+    });
+    expect(schema.properties.wearables.properties.hairMode).toMatchObject({
+      type: 'string',
+      enum: ['tuck', 'hide'],
+      default: 'tuck',
+    });
 
     const propKeys = Object.keys(schema.properties.proportions.properties);
     for (const existingKey of [
@@ -548,5 +560,234 @@ describe('contract schema sanity checks', () => {
       'pbr',
     ]);
     expect(schema.properties.privacyZone.enum).toEqual(['local_only', 'public_asset']);
+  });
+
+  it('contracts/check-contracts.mjs Wave 2 validators verify visorOpacity/hairMode, 1-GLB goggles, explorer-helmet, and hatTuck hair fixtures', async () => {
+    interface CheckContractsModule {
+      validateWave2RecipeSchema: (schema: unknown, label?: string) => void;
+      validateForeheadGogglesEntry: (entry: unknown, label?: string) => { wave2: boolean; glbCount: number };
+      validateExplorerHelmetEntry: (entry: unknown, label?: string) => { glbCount: number };
+      validateWave2WearableGlb: (kind: string, gltf: unknown, label?: string) => Record<string, unknown>;
+    }
+    const modUrl = pathToFileURL(resolve(REPO_ROOT, 'contracts/check-contracts.mjs')).href;
+    const mod = (await import(modUrl)) as CheckContractsModule;
+
+    // 1. Recipe schema Wave 2 fields
+    const recipeSchema = JSON.parse(
+      readFileSync(resolve(REPO_ROOT, 'contracts/avatar-recipe.schema.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    expect(() => mod.validateWave2RecipeSchema(recipeSchema)).not.toThrow();
+
+    const badRecipeSchema = structuredClone(recipeSchema) as {
+      properties: { wearables: { properties: { visorOpacity: { minimum: number }; hairMode: { enum: string[] } } } };
+    };
+    badRecipeSchema.properties.wearables.properties.visorOpacity.minimum = 0.0;
+    expect(() => mod.validateWave2RecipeSchema(badRecipeSchema)).toThrow(/visorOpacity/);
+
+    const badHairModeSchema = structuredClone(recipeSchema) as {
+      properties: { wearables: { properties: { hairMode: { enum: string[] } } } };
+    };
+    badHairModeSchema.properties.wearables.properties.hairMode.enum = ['tuck'];
+    expect(() => mod.validateWave2RecipeSchema(badHairModeSchema)).toThrow(/hairMode/);
+
+    // 2. Forehead goggles Wave 1 pass-through vs Wave 2 1-GLB checks
+    const wave1Goggles = {
+      id: 'forehead-goggles',
+      metadata: { mount: 'rigid', socket: 'Socket_Head' },
+      files: [
+        { role: 'goggles_glb', path: 'wearables/forehead-goggles/forehead_goggles_desktop.glb', tier: 'desktop' },
+        { role: 'fit_swept_part_glb', path: 'wearables/forehead-goggles/fits/swept_part/forehead_goggles_desktop.glb', tier: 'desktop' },
+      ],
+    };
+    expect(mod.validateForeheadGogglesEntry(wave1Goggles)).toEqual({ wave2: false, glbCount: 0 });
+
+    const wave2Goggles = {
+      id: 'forehead-goggles',
+      metadata: { mount: 'rigid', socket: 'Socket_Head', positioning: 'socket_plus_hair_clearance' },
+      files: [
+        { role: 'goggles_glb', path: 'wearables/forehead-goggles/forehead_goggles_desktop.glb', tier: 'desktop' },
+        { role: 'goggles_glb', path: 'wearables/forehead-goggles/forehead_goggles_mobile.glb', tier: 'mobile' },
+      ],
+    };
+    expect(mod.validateForeheadGogglesEntry(wave2Goggles)).toEqual({ wave2: true, glbCount: 2 });
+
+    const wave2GogglesWithFits = {
+      ...wave2Goggles,
+      files: [
+        ...wave2Goggles.files,
+        { role: 'fit_swept_part_glb', path: 'wearables/forehead-goggles/fits/swept_part/forehead_goggles_desktop.glb', tier: 'desktop' },
+      ],
+    };
+    expect(() => mod.validateForeheadGogglesEntry(wave2GogglesWithFits)).toThrow(/fits\/\*/);
+
+    const wave2GogglesTooMany = {
+      ...wave2Goggles,
+      files: [
+        ...wave2Goggles.files,
+        { role: 'goggles_glb', path: 'wearables/forehead-goggles/forehead_goggles_extra.glb', tier: 'desktop' },
+      ],
+    };
+    expect(() => mod.validateForeheadGogglesEntry(wave2GogglesTooMany)).toThrow(/at most 2/);
+
+    // 3. Explorer helmet metadata & GLB checks
+    const validHelmetEntry = {
+      id: 'explorer-helmet',
+      metadata: {
+        mount: 'rigid',
+        socket: 'Socket_Head',
+        hairModes: ['tuck', 'hide'],
+        visor: { minOpacity: 0.15, maxOpacity: 0.95 },
+      },
+      files: [
+        { role: 'helmet_glb', path: 'wearables/explorer-helmet/explorer_helmet_desktop.glb', tier: 'desktop' },
+        { role: 'helmet_glb', path: 'wearables/explorer-helmet/explorer_helmet_mobile.glb', tier: 'mobile' },
+      ],
+    };
+    expect(mod.validateExplorerHelmetEntry(validHelmetEntry)).toEqual({ glbCount: 2 });
+    expect(() =>
+      mod.validateExplorerHelmetEntry({
+        ...validHelmetEntry,
+        metadata: { ...validHelmetEntry.metadata, visor: { minOpacity: 0.2, maxOpacity: 0.95 } },
+      }),
+    ).toThrow(/minOpacity/);
+
+    const validHelmetTwoMeshGltf = {
+      nodes: [
+        { name: 'Explorer_Helmet', children: [1, 2], extras: { mount: 'rigid', socket: 'Socket_Head' } },
+        { name: 'Helmet_Shell', mesh: 0 },
+        { name: 'Helmet_Visor', mesh: 1 },
+      ],
+      meshes: [
+        { name: 'Helmet_Shell', primitives: [{ attributes: { POSITION: 0 } }] },
+        { name: 'Helmet_Visor', primitives: [{ attributes: { POSITION: 1 } }] },
+      ],
+    };
+    expect(mod.validateWave2WearableGlb('explorer-helmet', validHelmetTwoMeshGltf)).toMatchObject({
+      socket: 'Socket_Head',
+      shellPrimitives: 1,
+      visorPrimitives: 1,
+    });
+
+    const validHelmetTwoPrimGltf = {
+      nodes: [{ name: 'Explorer_Helmet', mesh: 0, extras: { mount: 'rigid', socket: 'Socket_Head' } }],
+      materials: [{ name: 'Helmet_Shell' }, { name: 'Helmet_Visor' }],
+      meshes: [
+        {
+          name: 'Explorer_Helmet',
+          primitives: [
+            { attributes: { POSITION: 0 }, material: 0 },
+            { attributes: { POSITION: 1 }, material: 1 },
+          ],
+        },
+      ],
+    };
+    expect(mod.validateWave2WearableGlb('explorer-helmet', validHelmetTwoPrimGltf)).toMatchObject({
+      socket: 'Socket_Head',
+      shellPrimitives: 1,
+      visorPrimitives: 1,
+    });
+
+    const singlePrimCheatHelmet = {
+      nodes: [{ name: 'Explorer_Helmet', mesh: 0, extras: { mount: 'rigid', socket: 'Socket_Head' } }],
+      materials: [{ name: 'Helmet_Visor' }],
+      meshes: [{ name: 'Helmet_Shell', primitives: [{ attributes: { POSITION: 0 }, material: 0 }] }],
+    };
+    expect(() => mod.validateWave2WearableGlb('explorer-helmet', singlePrimCheatHelmet)).toThrow(/distinct/);
+
+    const skinnedHelmet = { ...validHelmetTwoMeshGltf, skins: [{ joints: [0] }] };
+    expect(() => mod.validateWave2WearableGlb('explorer-helmet', skinnedHelmet)).toThrow(/0 skins/);
+
+    const wrongSocketHelmet = {
+      ...validHelmetTwoMeshGltf,
+      nodes: [
+        { name: 'Explorer_Helmet', children: [1, 2], extras: { mount: 'rigid', socket: 'Socket_Forehead' } },
+        { name: 'Helmet_Shell', mesh: 0 },
+        { name: 'Helmet_Visor', mesh: 1 },
+      ],
+    };
+    expect(() => mod.validateWave2WearableGlb('explorer-helmet', wrongSocketHelmet)).toThrow(/Socket_Head/);
+
+    // 4. Wave 2 Geometry Nodes hair GLB checks
+    const validWave2HairGltf = {
+      scenes: [{ name: 'SweptPart', nodes: [0, 2] }],
+      nodes: [
+        { name: 'head', children: [1] },
+        { name: 'Hair_Back_01' },
+        { name: 'Body_Hair', mesh: 0, skin: 0 },
+      ],
+      skins: [{ joints: [0, 1] }],
+      meshes: [
+        {
+          name: 'Body_Hair',
+          extras: { targetNames: ['hatTuck'], clearance: { foreheadOffsetM: [0, 0.012, 0.018] } },
+          primitives: [
+            {
+              attributes: { POSITION: 0, NORMAL: 1, _PROXY_NORMAL: 2 },
+              targets: [{ POSITION: 3 }],
+            },
+          ],
+        },
+      ],
+      extensionsUsed: ['VRMC_springBone', 'VRMC_springBone_limit'],
+      extensions: {
+        VRMC_springBone: {
+          specVersion: '1.0',
+          springs: [
+            {
+              name: 'Hair_Back',
+              joints: [
+                {
+                  node: 1,
+                  extensions: {
+                    VRMC_springBone_limit: {
+                      specVersion: '1.0',
+                      limit: { cone: { angle: 0.4, rotation: [0, 0, 0, 1] } },
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    expect(mod.validateWave2WearableGlb('protagonist-hair', validWave2HairGltf)).toMatchObject({
+      springBoneLimitCount: 1,
+      totalSkinJoints: 2,
+      foreheadOffsetM: [0, 0.012, 0.018],
+    });
+
+    // Clearance on scene.extras.foundryHair also passes
+    const sceneClearanceHair = structuredClone(validWave2HairGltf) as Record<string, unknown>;
+    ((sceneClearanceHair.meshes as Array<{ extras: Record<string, unknown> }>)[0]!.extras) = {
+      targetNames: ['hatTuck'],
+    };
+    ((sceneClearanceHair.scenes as Array<Record<string, unknown>>)[0]!.extras) = {
+      foundryHair: { foreheadOffsetM: [0, 0.01, 0.02] },
+    };
+    expect(mod.validateWave2WearableGlb('protagonist-hair', sceneClearanceHair)).toMatchObject({
+      foreheadOffsetM: [0, 0.01, 0.02],
+    });
+
+    // Reject non-POSITION-only hatTuck morph
+    const nonPosHair = structuredClone(validWave2HairGltf) as {
+      meshes: Array<{ primitives: Array<{ targets: Array<Record<string, number>> }> }>;
+    };
+    nonPosHair.meshes[0]!.primitives[0]!.targets[0] = { POSITION: 3, NORMAL: 4 };
+    expect(() => mod.validateWave2WearableGlb('protagonist-hair', nonPosHair)).toThrow(/POSITION-only/);
+
+    // Reject > 30 skin joints
+    const tooManyJointsHair = structuredClone(validWave2HairGltf) as {
+      skins: Array<{ joints: number[] }>;
+    };
+    tooManyJointsHair.skins[0]!.joints = Array.from({ length: 31 }, (_, i) => i);
+    expect(() => mod.validateWave2WearableGlb('protagonist-hair', tooManyJointsHair)).toThrow(/31 exceeds limit 30/);
+
+    // Reject missing clearance.foreheadOffsetM
+    const noClearanceHair = structuredClone(validWave2HairGltf) as {
+      meshes: Array<{ extras: Record<string, unknown> }>;
+    };
+    noClearanceHair.meshes[0]!.extras = { targetNames: ['hatTuck'] };
+    expect(() => mod.validateWave2WearableGlb('protagonist-hair', noClearanceHair)).toThrow(/foreheadOffsetM/);
   });
 });

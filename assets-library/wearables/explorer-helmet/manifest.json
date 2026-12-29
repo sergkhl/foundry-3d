@@ -1,0 +1,71 @@
+{
+  "id": "explorer-helmet",
+  "category": "wearable",
+  "version": "1.0.0",
+  "license": "CC-BY-4.0",
+  "description": "Open-neck ceramic explorer helmet with twin ear sensors, recessed crown vents and a curved electrochromic HUD visor.",
+  "source": "Foundry 3D / Blender 5.3 / Socket_Head",
+  "files": [
+    {
+      "role": "helmet_glb",
+      "path": "wearables/explorer-helmet/explorer_helmet_desktop.glb",
+      "sha256": "b8919f9bad41386b6a50a6b6ff048b4f096126e10caee169327486e167626ebd",
+      "sizeBytes": 600796,
+      "tier": "desktop"
+    },
+    {
+      "role": "tint_ktx2",
+      "path": "wearables/explorer-helmet/explorer_helmet_tint.ktx2",
+      "sha256": "42b99eeae0ec900b3fb7273664b46b14be65ca2a2ca4396d868fc83e1c6128a9",
+      "sizeBytes": 89746,
+      "tier": "desktop"
+    },
+    {
+      "role": "helmet_glb",
+      "path": "wearables/explorer-helmet/explorer_helmet_mobile.glb",
+      "sha256": "e8b1444ed7301ff5c186aea52b094d496598482d44aafd4b8a3cb1dafa4b95c9",
+      "sizeBytes": 332792,
+      "tier": "mobile"
+    },
+    {
+      "role": "tint_ktx2",
+      "path": "wearables/explorer-helmet/explorer_helmet_tint_mobile.ktx2",
+      "sha256": "38cf241615c9a926fbe2d6443bb3d75e1b872137304209c233333f0503d4e97a",
+      "sizeBytes": 53072,
+      "tier": "mobile"
+    }
+  ],
+  "metadata": {
+    "fits": {
+      "hero_tripo_p2": "protagonist-human"
+    },
+    "mount": "rigid",
+    "socket": "Socket_Head",
+    "parentBone": "head",
+    "hairModeDefault": "tuck",
+    "hairModes": [
+      "tuck",
+      "hide"
+    ],
+    "hairMorph": "hatTuck",
+    "helmetSafeTuck": 1.0,
+    "shell": "Helmet_Shell",
+    "tintMode": "garment-rgba",
+    "tintMaskRole": "tint_ktx2",
+    "tintChannels": {
+      "R": "suitPrimaryHex",
+      "G": "suitSecondaryHex",
+      "B": "suitAccentHex",
+      "A": "metalTrimHex"
+    },
+    "visor": {
+      "mesh": "Helmet_Visor",
+      "visorMaterial": true,
+      "minOpacity": 0.15,
+      "maxOpacity": 0.95,
+      "defaultOpacity": 0.25,
+      "hudMask": "emissiveTexture",
+      "hudEmissiveHexSource": "suitAccentHex"
+    }
+  }
+}

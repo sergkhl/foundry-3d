@@ -18,6 +18,21 @@ export const CANONICAL_HAIRSTYLE_IDS = Object.freeze([
 
 export type CanonicalHairstyleId = (typeof CANONICAL_HAIRSTYLE_IDS)[number];
 
+/** Electrochromic helmet visor opacity bounds (0.15 clear glass to 0.95 dark HUD). */
+export const VISOR_OPACITY_MIN = 0.15;
+export const VISOR_OPACITY_MAX = 0.95;
+export const DEFAULT_VISOR_OPACITY = 0.25;
+
+export const CANONICAL_HAIR_MODES = Object.freeze(['tuck', 'hide'] as const);
+export type AvatarHairMode = (typeof CANONICAL_HAIR_MODES)[number];
+export const DEFAULT_HAIR_MODE: AvatarHairMode = 'tuck';
+
+export const CANONICAL_HEAD_ACCESSORY_IDS = Object.freeze([
+  'goggles_forehead',
+  'helmet_explorer',
+] as const);
+export type CanonicalHeadAccessoryId = (typeof CANONICAL_HEAD_ACCESSORY_IDS)[number];
+
 export const BODY_TRAIT_IDS = Object.freeze([
   'muscle',
   'weight',
@@ -57,6 +72,18 @@ const CANONICAL_HAIRSTYLE_SET: ReadonlySet<string> = new Set(CANONICAL_HAIRSTYLE
 
 export function isCanonicalHairstyleId(value: unknown): value is CanonicalHairstyleId {
   return typeof value === 'string' && CANONICAL_HAIRSTYLE_SET.has(value);
+}
+
+const CANONICAL_HAIR_MODE_SET: ReadonlySet<string> = new Set(CANONICAL_HAIR_MODES);
+
+export function isCanonicalHairMode(value: unknown): value is AvatarHairMode {
+  return typeof value === 'string' && CANONICAL_HAIR_MODE_SET.has(value);
+}
+
+const CANONICAL_HEAD_ACCESSORY_SET: ReadonlySet<string> = new Set(CANONICAL_HEAD_ACCESSORY_IDS);
+
+export function isCanonicalHeadAccessoryId(value: unknown): value is CanonicalHeadAccessoryId {
+  return typeof value === 'string' && CANONICAL_HEAD_ACCESSORY_SET.has(value);
 }
 
 export interface AvatarBodyBones {
@@ -118,6 +145,8 @@ export interface AvatarWearables {
   headAccessory?: string | null;
   faceAccessory?: string | null;
   backAccessory?: string | null;
+  visorOpacity?: number;
+  hairMode?: AvatarHairMode;
 }
 
 export interface AvatarBakedAsset {
@@ -235,6 +264,8 @@ export const DEFAULT_AVATAR_RECIPE: AvatarRecipe = {
     headAccessory: null,
     faceAccessory: null,
     backAccessory: null,
+    visorOpacity: DEFAULT_VISOR_OPACITY,
+    hairMode: DEFAULT_HAIR_MODE,
   },
 };
 
@@ -392,6 +423,18 @@ export function parseAvatarRecipe(raw: unknown): AvatarRecipe {
     if (w[k] !== undefined) {
       wearables[k] = w[k] === null ? null : requiredString(w[k], k);
     }
+  }
+  if (w.visorOpacity !== undefined) {
+    if (typeof w.visorOpacity !== 'number' || !Number.isFinite(w.visorOpacity)) {
+      throw new TypeError('Invalid avatar visorOpacity');
+    }
+    wearables.visorOpacity = Math.max(VISOR_OPACITY_MIN, Math.min(VISOR_OPACITY_MAX, w.visorOpacity));
+  }
+  if (w.hairMode !== undefined) {
+    if (!isCanonicalHairMode(w.hairMode)) {
+      throw new TypeError(`Invalid avatar hairMode "${String(w.hairMode)}"`);
+    }
+    wearables.hairMode = w.hairMode;
   }
 
   const recipe: AvatarRecipe = {

@@ -5,7 +5,7 @@ modules load Blender only for native Hair Curves and Cycles operations.
 See NOTICE for the MIT attribution covering the adapted card math.
 """
 
-from . import atlas_baker, curves_groom
+from . import atlas_baker, curves_groom, scalp_groom
 from ._geometry import HairGuide, HairMesh, Scalp, bishop_frames, resample_guide
 
 __all__ = [
@@ -16,4 +16,5 @@ __all__ = [
     "bishop_frames",
     "curves_groom",
     "resample_guide",
+    "scalp_groom",
 ]
