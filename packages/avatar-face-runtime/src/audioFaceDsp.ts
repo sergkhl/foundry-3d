@@ -1,9 +1,9 @@
-import { ARKIT_COUNT, ARKIT_INDEX as I, clamp01 } from './arkitNames.js';
-import { createEmptyAudioFaceFrame, type AudioFaceFrame } from './audioFaceFrame.js';
-import { smooth } from './motionMath.js';
-import { compressSpeechAperture, constrainMouth } from './speechCalibration.js';
+import { ARKIT_COUNT, ARKIT_INDEX as I, clamp01 } from './arkitNames.ts';
+import { createEmptyAudioFaceFrame, type AudioFaceFrame } from './audioFaceFrame.ts';
+import { smooth } from './motionMath.ts';
+import { compressSpeechAperture, constrainMouth } from './speechCalibration.ts';
 
-export { createEmptyAudioFaceFrame, copyAudioFaceFrame, type AudioFaceFrame } from './audioFaceFrame.js';
+export { createEmptyAudioFaceFrame, copyAudioFaceFrame, type AudioFaceFrame } from './audioFaceFrame.ts';
 
 /** Band energies extracted from an FFT magnitude spectrum (normalized linear 0..1 per band). */
 export interface SpectralBands {

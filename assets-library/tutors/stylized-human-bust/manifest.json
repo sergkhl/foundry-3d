@@ -1,0 +1,86 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "stylized-human-bust",
+  "displayName": "Stylized Explorer",
+  "style": "stylized",
+  "version": "1.0.0",
+  "glbUrl": "stylized_human_bust.glb",
+  "privacyZone": "public_asset",
+  "sha256": "530596e11c3ec112f6c9a2b8ca81666131665729d6af16ee74ce02a28504a699",
+  "geometry": {
+    "headVertices": 4829,
+    "morphTargetCount": 52,
+    "morphVramMiB": 3.83160400390625,
+    "glbSizeMB": 4.936344,
+    "sceneVramBudgetMB": 21.245652,
+    "bodyBustMorphs": 0,
+    "hasHairCards": true,
+    "hasEyeCornea": false,
+    "hasTearLine": false,
+    "has3dLashes": true,
+    "has3dBrows": true
+  },
+  "rig": {
+    "standard": "humanoid-rig-v1-bust",
+    "bones": [
+      "root",
+      "hips",
+      "spine",
+      "chest",
+      "upperChest",
+      "neck",
+      "head",
+      "leftEye",
+      "rightEye",
+      "leftShoulder",
+      "rightShoulder",
+      "leftUpperArm",
+      "rightUpperArm",
+      "jaw",
+      "leftUpperArmTwist",
+      "rightUpperArmTwist",
+      "Hair_Fringe",
+      "Hair_Fringe_end",
+      "Hair_Sweep",
+      "Hair_Sweep_end",
+      "Hair_Temple",
+      "Hair_Temple_end",
+      "Hair_Nape",
+      "Hair_Nape_end"
+    ],
+    "hasGazeJoints": true,
+    "springBoneChains": [
+      "Fringe",
+      "Sweep",
+      "Temple",
+      "Nape"
+    ]
+  },
+  "clips": [
+    "idle",
+    "talk",
+    "talk_ask",
+    "explain",
+    "listen_think",
+    "nod",
+    "shake_no",
+    "think",
+    "shrug",
+    "surprised",
+    "wave"
+  ],
+  "framing": {
+    "eyeHeightM": 1.6157799542831324,
+    "crownHeightM": 1.7653,
+    "bustCenterY": 1.5689062602911212,
+    "defaultCameraDistM": 1.1812763275589766,
+    "cameraFovDeg": 22.0,
+    "supportsCatExtras": false
+  },
+  "materials": {
+    "skinShader": "avatar",
+    "eyeShader": "avatar",
+    "hairShader": "avatar-hair",
+    "defaultHairAlphaMode": "mask"
+  }
+}

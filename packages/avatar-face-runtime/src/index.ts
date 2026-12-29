@@ -1,14 +1,21 @@
-export * from './arkitNames.js';
-export * from './unifiedFaceFrame.js';
-export * from './audioFaceDsp.js';
-export * from './neuralFaceClient.js';
-export * from './vrmCoreSolver.js';
-export * from './avatarMaterialTsl.js';
-export * from './hairMaterialTsl.js';
-export * from './avatarCustomizerEngine.js';
-export * from './avatarRecipe.js';
-export * from './proportionSolver.js';
-export * from './tutorFaceDriver.js';
-export * from './realisticSkinMaterialTsl.js';
-export * from './realisticEyeMaterialTsl.js';
-export * from './portrait/index.js';
+export * from './arkitNames.ts';
+export * from './unifiedFaceFrame.ts';
+export * from './audioFaceDsp.ts';
+export * from './neuralFaceClient.ts';
+export * from './vrmCoreSolver.ts';
+export {
+  AvatarMaterial,
+  createAvatarMaterial,
+  createInkOutlineMaterial,
+  type AvatarMaterialOptions,
+  type AvatarSlotFactors,
+  type AvatarTintMode,
+} from './avatarMaterialTsl.ts';
+export * from './hairMaterialTsl.ts';
+export * from './avatarCustomizerEngine.ts';
+export * from './avatarRecipe.ts';
+export * from './proportionSolver.ts';
+export * from './tutorFaceDriver.ts';
+export * from './realisticSkinMaterialTsl.ts';
+export * from './realisticEyeMaterialTsl.ts';
+export * from './portrait/index.ts';

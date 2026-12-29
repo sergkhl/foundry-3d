@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { Bone, Euler, Quaternion, Vector3 } from 'three/webgpu';
-import { ALL_AVATAR_MORPHS, ARKIT_COUNT, ARKIT_INDEX, STYLIZED_EXTRA_MORPHS } from '../arkitNames.js';
-import { createEmptyAudioFaceFrame } from '../audioFaceDsp.js';
-import { NeuralBilabialDetector } from '../neuralBilabialDetector.js';
-import { NeuralFaceClient } from '../neuralFaceClient.js';
-import { OPENXR_COUNT, type UnifiedFaceFrame } from '../unifiedFaceFrame.js';
+import { ALL_AVATAR_MORPHS, ARKIT_COUNT, ARKIT_INDEX, STYLIZED_EXTRA_MORPHS } from '../arkitNames.ts';
+import { createEmptyAudioFaceFrame } from '../audioFaceDsp.ts';
+import { NeuralBilabialDetector } from '../neuralBilabialDetector.ts';
+import { NeuralFaceClient } from '../neuralFaceClient.ts';
+import { OPENXR_COUNT, type UnifiedFaceFrame } from '../unifiedFaceFrame.ts';
 import {
   TUTOR_REACTIONS, TUTOR_REACTION_IDS, TutorFaceDriver, effectiveMouthAperture,
   type TutorReactionId,
-} from '../tutorFaceDriver.js';
+} from '../tutorFaceDriver.ts';
 
 function tracked() {
   return {
@@ -159,13 +159,13 @@ describe('TutorFaceDriver study reactions', () => {
 
 describe('audio articulation', () => {
   it('honors the client handoff on reused buffers while enforcing the rig-aware aperture ceiling', () => {
-    const driver = new TutorFaceDriver({ speechProfile: 'realistic-female-v1/lam-int8' });
+    const driver = new TutorFaceDriver({ speechProfile: 'realistic-female/lam-int8' });
     const frame = audio('dsp', 0.8);
     frame.weights[ARKIT_INDEX.mouthFunnel] = 0.6;
     const sample = () => driver.update({ dt: 0, speech: frame, reducedMotion: true });
     // Over-open external DSP packet is cleanly clamped to <= 0.55 effective aperture and <= 0.38 funnel.
     const first = sample();
-    expect(effectiveMouthAperture(first.weights, 'realistic-female-v1/lam-int8')).toBeLessThanOrEqual(0.55 + 1e-6);
+    expect(effectiveMouthAperture(first.weights, 'realistic-female/lam-int8')).toBeLessThanOrEqual(0.55 + 1e-6);
     expect(first.weights.mouthFunnel).toBeLessThanOrEqual(0.38 + 1e-6);
     expect(first.neuralBlend).toBe(0);
 
@@ -357,8 +357,8 @@ describe('soft continuous neural bilabial detector and pre-dynamics closure', ()
 
   it('isolates LAM bilabial closure in NeuralFaceClient and feeds explicit bilabialContact pre-dynamics in TutorFaceDriver', () => {
     // Raw LAM sequence streamed through NeuralFaceClient -> TutorFaceDriver seals smoothly without snapping.
-    const client = new NeuralFaceClient({ speechProfile: 'realistic-female-v1/lam-int8' });
-    const driver = new TutorFaceDriver({ speechProfile: 'realistic-female-v1/lam-int8' });
+    const client = new NeuralFaceClient({ speechProfile: 'realistic-female/lam-int8' });
+    const driver = new TutorFaceDriver({ speechProfile: 'realistic-female/lam-int8' });
     const frames = new Float32Array(ARKIT_COUNT * 7);
     const set = (idx: number, f: ReturnType<typeof lam>) => frames.set(f.weights, idx * ARKIT_COUNT);
     const vowel = audio('neural', 0.18);
@@ -564,10 +564,10 @@ describe('binocular gaze, vergence, blink eye stability, tracking and rig applic
 });
 
 describe('calm resting smile and companion inspection parity', () => {
-  it('softens calm resting smile on realistic-female-v1/lam-int8 without changing stylized Neko or Explorer warmth', () => {
+  it('softens calm resting smile on realistic-female/lam-int8 without changing stylized Neko or Explorer warmth', () => {
     const realistic = new TutorFaceDriver({
       supportsCatExtras: false,
-      speechProfile: 'realistic-female-v1/lam-int8',
+      speechProfile: 'realistic-female/lam-int8',
     });
     const explorer = new TutorFaceDriver({ supportsCatExtras: false });
     const neko = new TutorFaceDriver({ supportsCatExtras: true });

@@ -10,10 +10,10 @@ from typing import Any
 import numpy as np
 import onnxruntime as ort
 import pytest
-from compute_fabric.app import create_app
+from compute_fabric.app import GnmMocapRequest, create_app
 from compute_fabric.avatar_bake import (
     AvatarBakeService,
-    DeterministicLocalBakeRunner,
+    BakeTier,
     compute_recipe_hash,
 )
 from compute_fabric.config import (
@@ -73,11 +73,11 @@ def _sample_valid_recipe() -> dict[str, Any]:
             "suitAccentHex": "#38BDF8",
         },
         "wearables": {
-            "hair": "hair_short_bob_v1",
-            "undersuit": "suit_pilot_v1",
-            "outerwear": "jacket_crop_v1",
+            "hair": "hair_swept_part",
+            "undersuit": "suit_pilot",
+            "outerwear": "explorer-tech-jacket",
             "gloves": None,
-            "boots": "boots_trek_v1",
+            "boots": "boots_trek",
             "headAccessory": None,
             "faceAccessory": None,
             "backAccessory": None,
@@ -104,15 +104,43 @@ def _generate_voiced_pcm16(duration_sec: float = 1.0, sample_rate: int = 16_000)
 # ---------------------------------------------------------------------------
 
 
+def _fake_gnm_runner(req: GnmMocapRequest) -> dict[str, Any]:
+    """Test double simulating a real non-zero local google/gnm extractor."""
+    frames = [
+        {
+            "schemaVersion": "1.0.0",
+            "timestampSec": round(idx / req.fps, 6),
+            "source": "gnm_jax_fitter" if req.use_jax_fitter else "gnm_metal_video",
+            "privacyZone": PrivacyZone.LOCAL_ONLY.value,
+            "confidence": 0.94,
+            "openxr63": [0.25 if ch == 24 else 0.0 for ch in range(63)],
+            "tongue": {"out": 0.0, "left": 0.0, "right": 0.0, "up": 0.0, "down": 0.0},
+            "gaze": {"leftYawRad": 0.05, "leftPitchRad": 0.0, "rightYawRad": 0.05, "rightPitchRad": 0.0},
+            "head": {"rotationQuat": [0.0, 0.0, 0.0, 1.0], "translationM": [0.0, 0.0, 0.0]},
+        }
+        for idx in range(req.frame_count)
+    ]
+    return {
+        "model": "google/gnm-gmr",
+        "accelerator": "metal_gpu",
+        "privacyZone": PrivacyZone.LOCAL_ONLY.value,
+        "videoPath": req.video_path,
+        "fps": req.fps,
+        "frameCount": len(frames),
+        "frames": frames,
+        "elapsedMs": 1.25,
+    }
+
+
 @pytest.mark.parametrize(
     ("endpoint", "expected_status"),
     [
-        (ComputeEndpoint.LOCAL_ONLY, 200),
+        (ComputeEndpoint.LOCAL_ONLY, 501),
         (ComputeEndpoint.VPS_SELF_HOSTED, 403),
         (ComputeEndpoint.CLOUD_GPU, 403),
     ],
 )
-def test_biometric_private_guard_mocap_gnm(
+def test_biometric_private_guard_mocap_gnm_unconfigured_fails_fast(
     tmp_path: Path,
     endpoint: ComputeEndpoint,
     expected_status: int,
@@ -139,11 +167,60 @@ def test_biometric_private_guard_mocap_gnm(
             assert body["error"] == BIOMETRIC_PRIVACY_ERROR_CODE
             assert body["privacyZone"] == endpoint.value
         else:
+            assert body["error"] == "gnm_runner_unconfigured"
+            assert body["privacyZone"] == "local_only"
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "expected_status"),
+    [
+        (ComputeEndpoint.LOCAL_ONLY, 200),
+        (ComputeEndpoint.VPS_SELF_HOSTED, 403),
+        (ComputeEndpoint.CLOUD_GPU, 403),
+    ],
+)
+def test_biometric_private_guard_mocap_gnm_with_runner(
+    tmp_path: Path,
+    endpoint: ComputeEndpoint,
+    expected_status: int,
+) -> None:
+    calls = 0
+
+    def tracked_runner(req: GnmMocapRequest) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        return _fake_gnm_runner(req)
+
+    cfg = ComputeFabricConfig(
+        endpoint=endpoint,
+        cache_dir=tmp_path,
+        lane2_idle_evict_sec=0.05,
+    )
+    app = create_app(cfg, gnm_runner=tracked_runner)
+    with TestClient(app) as client:
+        resp = client.post(
+            "/v1/mocap/gnm",
+            json={
+                "videoPath": "/tmp/local-face-take.mp4",
+                "frameCount": 2,
+                "fps": 30.0,
+                "sensitivity": "biometric_private",
+            },
+        )
+        assert resp.status_code == expected_status
+        body = resp.json()
+        if expected_status == 403:
+            assert body["error"] == BIOMETRIC_PRIVACY_ERROR_CODE
+            assert body["privacyZone"] == endpoint.value
+            assert calls == 0
+        else:
+            assert calls == 1
             assert body["model"] == "google/gnm-gmr"
             assert body["privacyZone"] == "local_only"
             assert body["frameCount"] == 2
             assert len(body["frames"]) == 2
             assert len(body["frames"][0]["openxr63"]) == 63
+            assert body["frames"][0]["openxr63"][24] == pytest.approx(0.25)
 
 
 @pytest.mark.parametrize("endpoint", [ComputeEndpoint.VPS_SELF_HOSTED, ComputeEndpoint.CLOUD_GPU])
@@ -844,10 +921,47 @@ def test_real_lam_int8_onnx_streaming_matches_whole_clip() -> None:
 # ---------------------------------------------------------------------------
 
 
+class _TestBakeRunner:
+    """Explicit test-double BakeRunner writing a tagged GLB payload."""
+
+    def run(
+        self,
+        recipe: dict[str, Any],
+        recipe_hash: str,
+        tier: BakeTier,
+        output_path: Path,
+    ) -> Path:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = f"{recipe['baseArchetype']}:{tier}:{recipe_hash}".encode()
+        output_path.write_bytes(b"glTF" + payload)
+        return output_path
+
+
+def test_avatar_bake_unconfigured_returns_501(tmp_path: Path) -> None:
+    cfg = ComputeFabricConfig(endpoint=ComputeEndpoint.VPS_SELF_HOSTED, cache_dir=tmp_path)
+    app = create_app(cfg)
+    recipe = _sample_valid_recipe()
+
+    with TestClient(app) as client:
+        resp = client.post("/v1/avatar/bake", json={"recipe": recipe, "tier": "desktop"})
+        assert resp.status_code == 501
+        assert resp.json()["error"] == "avatar_bake_unconfigured"
+
+        # Invalid recipes still fail with 422 before hitting the unconfigured backend.
+        legacy_version = {**recipe, "schemaVersion": "1.1.0"}
+        assert client.post("/v1/avatar/bake", json=legacy_version).status_code == 422
+
+        legacy_archetype = {**recipe, "baseArchetype": "mpfb2_anny_hm08"}
+        assert client.post("/v1/avatar/bake", json=legacy_archetype).status_code == 422
+
+        legacy_hair = {**recipe, "wearables": {**recipe["wearables"], "hair": "hair_short_bob_v1"}}
+        assert client.post("/v1/avatar/bake", json=legacy_hair).status_code == 422
+
+
 def test_avatar_bake_deterministic_hash_cache_hit_and_422_on_invalid(tmp_path: Path) -> None:
     bake_service = AvatarBakeService(
         cache_dir=tmp_path,
-        runner=DeterministicLocalBakeRunner(),
+        runner=_TestBakeRunner(),
     )
     cfg = ComputeFabricConfig(endpoint=ComputeEndpoint.VPS_SELF_HOSTED, cache_dir=tmp_path)
     app = create_app(cfg, bake_service=bake_service)

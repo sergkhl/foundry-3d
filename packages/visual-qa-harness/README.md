@@ -14,7 +14,7 @@ Shared visual QA, WebGPU browser preflight, worktree port hashing, and sharp-bas
 - `assertNotSandboxedForBrowser(env?, platform?)`: Fails fast with `SandboxBrowserError` when macOS `CODEX_SANDBOX` is active so browser WebGPU checks never crash on Mach port registration or silently fall back.
 - `findCachedChromiumExecutable(cacheDir?, options?)`: Finds the newest full `ms-playwright/chromium-<rev>` executable (macOS ARM64/x64, Linux, Windows), skipping incomplete cache directories and `chromium_headless_shell-*`.
 - `assertRealMetalWebGpuAdapter(adapterInfo, options?)`: Enforces `isFallbackAdapter === false`, rejects SwiftShader/llvmpipe/software adapters, and verifies Apple Metal hardware.
-- `GPU_TROUBLE_REGEX` and `attachGpuTroubleListeners(page, errors, options?)`: Traps WebGPU, Dawn, WGSL, pipeline, depth-stencil, `[Invalid ...]`, and Three.js TSL/NodeMaterial browser console errors/warnings plus unhandled `pageerror` exceptions.
+- `GPU_TROUBLE_PATTERN` (re-exported from `@foundry-3d/webgpu-kit/gpu-trouble`) and `attachGpuTroubleListeners(page, errors, options?)`: Traps WebGPU, Dawn, WGSL, pipeline, depth-stencil, `[Invalid ...]`, and Three.js TSL/NodeMaterial browser console errors/warnings plus unhandled `pageerror` exceptions.
 
 ### 3. Contact Sheets, Subtle Comparison Plates & Blind Mode (`src/contactSheet.ts`)
 Built directly on `sharp` (no Chromium launch required):
@@ -50,6 +50,11 @@ for (const speed of [1, 0.5] as const) {
 The caller owns the PNG directories. Without `requireWebGpu`, a 2D canvas can also be captured. Check `gpuSyncedFrames` on the result. Omit `comparison` to encode a single sequence.
 
 Encoding needs local `ffmpeg` with `libx264` and `ffprobe` on PATH. Each MP4 is verified before replacing the destination. Use `probeVideoFile(path)` to read metadata or `assertValidVideoFile(path, { fps, frameCount, width, height, durationSeconds })` to check an existing export.
+
+### 5. Live VRAM & GPUTimer Gates (`src/vramGate.ts`)
+- `collectLiveVramSnapshot(rendererInfo, options?)`: Parses Three.js r188 `renderer.info.resources` + `renderer.info.memory` (live `Set` or serialized Playwright array) into byte/MB totals, per-type breakdowns, top largest resources, and duplicate texture findings.
+- `assertLiveVramBudget(snapshot, options?)` and `assertNoVramLeak(before, after, options?)`: Enforces hard VRAM ceilings (default `22.0 MB` bust budget), duplicate texture checks (`texture.clone()` guard), and swap/toggle leak ceilings.
+- `assertFrameTimeBudget(avgMs, options?)`: Enforces `THREE.GPUTimer` GPU frame-time ceilings (`standard <= 3.5 ms`, `ultra <= 4.5 ms`, plus optional `p95Ms` and `minSamples` checks).
 
 ## CLI Usage
 

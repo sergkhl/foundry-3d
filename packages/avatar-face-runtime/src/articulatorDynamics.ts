@@ -1,6 +1,6 @@
 import { MAX_EYE_YAW_RAD } from '@foundry-3d/avatar-mocap-sdk';
-import { clamp01, type AvatarMorphName } from './arkitNames.js';
-import { lerp, smooth } from './motionMath.js';
+import { clamp01, type AvatarMorphName } from './arkitNames.ts';
+import { lerp, smooth } from './motionMath.ts';
 
 export const ARTICULATOR_OMEGA = Object.freeze({
   jaw: 18,

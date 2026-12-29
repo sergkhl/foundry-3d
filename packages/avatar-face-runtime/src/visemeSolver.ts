@@ -1,14 +1,14 @@
 import {
   ARKIT_COUNT, ARKIT_INDEX as I, ARKIT_NAMES, SPEECH_MOUTH_CHANNELS, clamp01, type ArkitName, type ArkitWeights,
-} from './arkitNames.js';
-import { copyAudioFaceFrame, createEmptyAudioFaceFrame, type AudioFaceFrame } from './audioFaceFrame.js';
-import { englishG2P, PHONE_VISEMES } from './englishG2p.js';
-import { lerp, smooth } from './motionMath.js';
+} from './arkitNames.ts';
+import { copyAudioFaceFrame, createEmptyAudioFaceFrame, type AudioFaceFrame } from './audioFaceFrame.ts';
+import { englishG2P, PHONE_VISEMES } from './englishG2p.ts';
+import { lerp, smooth } from './motionMath.ts';
 import {
   calibrateSpeechFrame, compressSpeechAperture, constrainMouth, isRawLam, type SpeechCalibrationProfile,
-} from './speechCalibration.js';
+} from './speechCalibration.ts';
 
-export { englishG2P, type EnglishPhoneme } from './englishG2p.js';
+export { englishG2P, type EnglishPhoneme } from './englishG2p.ts';
 
 export type TimedWord = { text: string; startSec: number; endSec: number };
 export type VisemeId = 'sil' | 'PP' | 'FF' | 'TH' | 'DD' | 'kk' | 'CH' | 'SS' | 'nn' | 'RR' | 'aa' | 'E' | 'ih' | 'oh' | 'ou';
@@ -21,7 +21,7 @@ function symmetric(shape: Partial<ArkitWeights>): Readonly<Partial<ArkitWeights>
   return Object.freeze(shape);
 }
 
-/** Calm conversational ARKit poses tuned for realistic_female_v1 (26.2 mm/unit jaw):
+/** Calm conversational ARKit poses tuned for realistic-female (26.2 mm/unit jaw):
  * stressed aa ~11.5 mm, mid vowels E/oh ~6-8 mm, closed vowels ih/ou ~3.5-4.5 mm. */
 export const VISEME_TARGETS: Readonly<Record<VisemeId, Readonly<Partial<ArkitWeights>>>> = Object.freeze({
   sil: symmetric({}),

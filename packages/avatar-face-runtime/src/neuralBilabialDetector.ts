@@ -1,7 +1,7 @@
-import { ARKIT_INDEX, clamp01 } from './arkitNames.js';
-import { smooth } from './motionMath.js';
-import { isRawLam } from './speechCalibration.js';
-import type { AudioFaceFrame } from './audioFaceFrame.js';
+import { ARKIT_INDEX, clamp01 } from './arkitNames.ts';
+import { smooth } from './motionMath.ts';
+import { isRawLam } from './speechCalibration.ts';
+import type { AudioFaceFrame } from './audioFaceFrame.ts';
 
 const ATTACK_SEC = 0.032; // 32 ms smooth closure ramp (25-35 ms target)
 const RELEASE_SEC = 0.046; // 46 ms smooth opening ramp (40-50 ms target)

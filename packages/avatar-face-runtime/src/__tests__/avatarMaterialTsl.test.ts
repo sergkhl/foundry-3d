@@ -1,28 +1,28 @@
 import { describe, expect, it } from 'vitest';
 import {
-  BackSide, Color, CompressedArrayTexture, DataArrayTexture, DirectionalLight, Float32BufferAttribute, LinearSRGBColorSpace,
-  Mesh, MeshBasicNodeMaterial, MeshStandardNodeMaterial, PerspectiveCamera, PlaneGeometry, RGBA_BPTC_Format, RGB_ETC2_Format,
+  AmbientLight, BackSide, Color, CompressedArrayTexture, DataArrayTexture, DirectionalLight, Float32BufferAttribute,
+  HemisphereLight, LinearSRGBColorSpace, Mesh, MeshStandardNodeMaterial, PerspectiveCamera, PlaneGeometry, RGBA_BPTC_Format, RGB_ETC2_Format,
   Scene, ShadowNode, SRGBColorSpace, Texture, Uint32BufferAttribute, Uint8BufferAttribute, Vector3, WebGPURenderer,
-  WGSLNodeBuilder, type Material,
+  WGSLNodeBuilder, type Light, type Material,
 } from 'three/webgpu';
-import { lights, uniform } from 'three/tsl';
-import { createAvatarMaterial, createInkOutlineMaterial, createPolarIrisNode } from '../index.js';
+import { lights } from 'three/tsl';
+import { createAvatarMaterial, createInkOutlineMaterial } from '../index.ts';
 
 /** Generate real WGSL on Node. Only device feature detection and bind group sharing require an initialized GPU. */
-function shader(material: Material) {
+function shader(material: Material, sceneLights: Light[] = [new DirectionalLight()]) {
   const geo = new PlaneGeometry();
   geo.setAttribute('_ink', new Float32BufferAttribute([0, 1, 1, 0], 1));
   geo.setAttribute('_region_id', new Uint32BufferAttribute([31, 31, 0, 0], 1));
   geo.setAttribute('aSlotLayer', new Uint32BufferAttribute([0, 0, 1, 1], 1));
   const renderer = new WebGPURenderer({ canvas: { width: 1, height: 1 } as HTMLCanvasElement });
   Object.assign(renderer, { hasFeature: () => false, _bindings: { getSharedBindGroup: (g: unknown) => g } });
-  // r187 exposes the builder at runtime but omits its build fields from @types/three.
+  // The builder's output fields are missing from @types/three.
   const builder = new WGSLNodeBuilder(new Mesh(geo, material), renderer) as WGSLNodeBuilder & {
     scene: Scene; lightsNode: ReturnType<typeof lights>; build(): void; vertexShader: string; fragmentShader: string;
   };
   builder.camera = new PerspectiveCamera();
   builder.scene = new Scene();
-  builder.lightsNode = lights([new DirectionalLight()]);
+  builder.lightsNode = lights(sceneLights);
   builder.build();
   return { vertex: builder.vertexShader, fragment: builder.fragmentShader };
 }
@@ -50,6 +50,17 @@ describe('Three.js WebGPU avatar materials', () => {
     expect(code.fragment).not.toContain('floor(');
     expect(code.fragment).toContain('directSpecular');
     expect(code.fragment).toContain('object.uCelStrength');
+  });
+
+  it('keeps ambient and hemisphere lights diffuse throughout the live PBR to cel blend', () => {
+    const fill = [new AmbientLight(), new HemisphereLight()];
+    // Control for the two new specular contributions in the r188 physical model.
+    const standard = shader(new MeshStandardNodeMaterial(), fill).fragment;
+    expect(standard.match(/\bradiance = \( radiance \+/g)).toHaveLength(2);
+    const { fragment } = shader(createAvatarMaterial({ mode: 'cel' }), fill);
+    expect(fragment.match(/\birradiance = \( irradiance \+/g)).toHaveLength(2);
+    expect(fragment).not.toMatch(/\bradiance = \( radiance \+/);
+    expect(fragment).toContain('indirectDiffuse = ( indirectDiffuse +');
   });
 
   it('applies a uint32 hide mask and all four independent filter-normalized linear tint channels', () => {
@@ -108,11 +119,10 @@ describe('Three.js WebGPU avatar materials', () => {
     expect(code.fragment).not.toContain('discard');
   });
 
-  it('uses only layer-aware albedo sampling in the WebGPU shadow pass', () => {
+  it('skips opaque shadow albedo and samples alpha-tested array layers exactly once', () => {
     const renderer = new WebGPURenderer({ canvas: { width: 1, height: 1 } as HTMLCanvasElement });
     const shadow = new ShadowNode(new DirectionalLight(), null).getShadowMaterial();
-    // Use r187's actual shadow override. Its implicit material.map lookup
-    // would add a second textureSample without the required layer index.
+    // An implicit material.map lookup would miss the required layer index.
     const overrides = renderer as WebGPURenderer & {
       _getShadowNodes(source: Material): Pick<typeof shadow, 'colorNode'>;
     };
@@ -120,23 +130,21 @@ describe('Three.js WebGPU avatar materials', () => {
       4, 4, 2, RGBA_BPTC_Format);
     for (const map of [compressed, new DataArrayTexture(new Uint8Array(32), 2, 2, 2)]) {
       const material = createAvatarMaterial({ map, liveRegions: false });
+      expect(overrides._getShadowNodes(material).colorNode).toBeNull();
+      shadow.alphaTest = material.alphaTest = 0.5;
       shadow.colorNode = overrides._getShadowNodes(material).colorNode;
       const code = shader(shadow);
       const samples = code.fragment.split('\n').filter(line => /texture(?:Sample|Load)\(/.test(line));
       expect(samples).toHaveLength(1);
       expect(samples[0]).toContain('vSlotLayer');
+      expect(code.fragment).toContain('discard');
       expect(material.sourceMaps.map).toBe(map);
     }
     const single = new Texture();
     expect(createAvatarMaterial({ map: single }).map).toBe(single);
   });
 
-  it('builds the procedural iris including angular fibers and the semantic inverted ink hull', () => {
-    const iris = new MeshBasicNodeMaterial();
-    iris.colorNode = createPolarIrisNode({ color: uniform(new Color('#3399bb')), rimColor: 0x002244 });
-    const eye = shader(iris);
-    expect(eye.fragment).toContain('atan2(');
-    expect(eye.fragment).toContain('smoothstep(');
+  it('builds the semantic inverted ink hull', () => {
     const ink = createInkOutlineMaterial({ thickness: 0.0016, color: 0x000011 });
     expect(ink.side).toBe(BackSide);
     expect(ink.positionNode?.isNode).toBe(true);

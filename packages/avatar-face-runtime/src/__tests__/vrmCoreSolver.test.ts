@@ -4,8 +4,8 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import rig from '../../../../contracts/humanoid-rig-v1.schema.json' with { type: 'json' };
 import {
   computeConedLookAt, DEFAULT_CONED_LOOK_AT_OPTIONS, extractRollTwist, findHumanoidBone,
-  MIXAMO_TO_VRM_CORE, resolveHumanoidBone, VrmCoreSolver,
-} from '../index.js';
+  resolveHumanoidBone, VRM_CORE_BONES, VrmCoreSolver,
+} from '../index.ts';
 
 const x = new Vector3(1, 0, 0), y = new Vector3(0, 1, 0), z = new Vector3(0, 0, 1);
 const rotate = (axis: Vector3, angle: number) => new Quaternion().setFromAxisAngle(axis, angle);
@@ -79,11 +79,11 @@ describe('VRM core reader and roll constraints', () => {
     expect(() => new VrmCoreSolver(scene)).toThrow(/Cyclic/);
   });
 
-  it('covers all canonical humanoid names in the temporary bridge', () => {
-    expect(MIXAMO_TO_VRM_CORE['mixamorig:LeftHandThumb1']).toBe('leftThumbMetacarpal');
-    expect(MIXAMO_TO_VRM_CORE['mixamorig:RightHandPinky3']).toBe('rightLittleDistal');
-    expect(MIXAMO_TO_VRM_CORE['mixamorig:LeftForeArm']).toBe('leftLowerArm');
-    expect(new Set(Object.values(MIXAMO_TO_VRM_CORE))).toEqual(
+  it('covers all canonical humanoid names in VRM_CORE_BONES', () => {
+    expect(VRM_CORE_BONES).toContain('leftThumbMetacarpal');
+    expect(VRM_CORE_BONES).toContain('rightLittleDistal');
+    expect(VRM_CORE_BONES).toContain('leftLowerArm');
+    expect(new Set(VRM_CORE_BONES)).toEqual(
       new Set(['root', 'jaw', ...rig['x-canonical-bones'].core54]),
     );
   });
@@ -247,24 +247,27 @@ describe('VRMC_springBone Verlet chains', () => {
 });
 
 describe('resolveHumanoidBone and computeConedLookAt', () => {
-  it('resolves VRM-Core, PascalCase and mixamorig aliases from MIXAMO_TO_VRM_CORE', () => {
+  it('resolves canonical VRM-Core humanoid names and rejects legacy Mixamo or PascalCase aliases', () => {
     expect(resolveHumanoidBone('hips')).toBe('hips');
-    expect(resolveHumanoidBone('Hips')).toBe('hips');
-    expect(resolveHumanoidBone('mixamorig:Hips')).toBe('hips');
-    expect(resolveHumanoidBone('mixamorig_Hips')).toBe('hips');
-    expect(resolveHumanoidBone('Spine1')).toBe('chest');
-    expect(resolveHumanoidBone('Spine2')).toBe('upperChest');
-    expect(resolveHumanoidBone('LeftHandPinky2')).toBe('leftLittleIntermediate');
-    expect(resolveHumanoidBone('mixamorig1:RightForeArm')).toBe('rightLowerArm');
+    expect(resolveHumanoidBone('chest')).toBe('chest');
+    expect(resolveHumanoidBone('upperChest')).toBe('upperChest');
+    expect(resolveHumanoidBone('leftLittleIntermediate')).toBe('leftLittleIntermediate');
+    expect(resolveHumanoidBone('rightLowerArm')).toBe('rightLowerArm');
+    expect(resolveHumanoidBone('Hips')).toBeUndefined();
+    expect(resolveHumanoidBone('Spine1')).toBeUndefined();
+    expect(resolveHumanoidBone('mixamorig:Hips')).toBeUndefined();
+    expect(resolveHumanoidBone('mixamorig_Hips')).toBeUndefined();
+    expect(resolveHumanoidBone('mixamorig1:RightForeArm')).toBeUndefined();
     expect(resolveHumanoidBone('Hair_Strand_01')).toBeUndefined();
 
     const bones = new Map<string, Bone>([
       ['chest', new Bone()],
-      ['LeftHand', new Bone()],
+      ['leftHand', new Bone()],
     ]);
-    expect(findHumanoidBone(bones, 'Spine1')).toBe(bones.get('chest'));
-    expect(findHumanoidBone(bones, 'mixamorig:Spine1')).toBe(bones.get('chest'));
-    expect(findHumanoidBone(bones, 'leftHand')).toBe(bones.get('LeftHand'));
+    expect(findHumanoidBone(bones, 'chest')).toBe(bones.get('chest'));
+    expect(findHumanoidBone(bones, 'leftHand')).toBe(bones.get('leftHand'));
+    expect(findHumanoidBone(bones, 'Spine1')).toBeUndefined();
+    expect(findHumanoidBone(bones, 'mixamorig:Spine1')).toBeUndefined();
     expect(findHumanoidBone(bones, 'nonexistent')).toBeUndefined();
   });
 

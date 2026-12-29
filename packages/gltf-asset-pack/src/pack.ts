@@ -7,7 +7,7 @@ import {
   EXTTextureWebP,
   KHRTextureBasisu,
 } from '@gltf-transform/extensions';
-import sharp from 'sharp';
+import sharp, { type Sharp } from 'sharp';
 import {
   pruneStaticAnimationChannels,
   type AnimPruneOptions,
@@ -126,7 +126,7 @@ function removeUnusedImageExtension(doc: Document, extName: string): void {
   }
 }
 
-async function prepareSharpPipeline(imageBytes: Uint8Array, maxSize: number): Promise<sharp.Sharp> {
+async function prepareSharpPipeline(imageBytes: Uint8Array, maxSize: number): Promise<Sharp> {
   const buf = Buffer.from(imageBytes.buffer, imageBytes.byteOffset, imageBytes.byteLength);
   const meta = await sharp(buf).metadata();
   let pipeline = sharp(buf);

@@ -19,7 +19,7 @@ from avatar_rig_kit import (
     sync_shared_assets,
     verify_catalog,
 )
-from avatar_rig_kit._gltf import _chunks
+from avatar_rig_kit._gltf import read_glb_chunks
 from avatar_rig_kit.hair_card_gen import (
     HairGuide,
     HairMesh,
@@ -34,7 +34,7 @@ from jsonschema import Draft202012Validator, FormatChecker
 
 ROOT = Path(__file__).resolve().parents[3]
 LIBRARY = ROOT / "assets-library"
-ASSET = "fixture-v1"
+ASSET = "fixture"
 ROLE = "rig_glb"
 
 
@@ -83,7 +83,7 @@ def test_cache_resolution_hash_and_tiers(cache, monkeypatch, tmp_path):
     assert resolve_foundry_assets_dir("cache") == cache
     assert load_catalog(cache)["assets"][ASSET] == resolve_asset_entry(ASSET)
     path = resolve_asset_file(ASSET, ROLE)
-    assert path == cache / "bases/fixture-v1/desktop.glb"
+    assert path == cache / "bases/fixture/desktop.glb"
     assert compute_sha256(path) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     assert resolve_asset_file(ASSET, ROLE, tier="mobile").read_bytes() == b"xyz"
     with pytest.raises(KeyError):
@@ -136,7 +136,7 @@ def test_schema_rejects_invalid_catalog(cache, level, key, bad):
     _save(cache, catalog)
     # Neither a bad catalog nor a checksum error can be hidden by a fallback.
     with pytest.raises(ValueError):
-        resolve_asset_file(ASSET, ROLE, legacy_fallback=cache / "bases/fixture-v1/mobile.glb")
+        resolve_asset_file(ASSET, ROLE, legacy_fallback=cache / "bases/fixture/mobile.glb")
 
 
 def test_missing_fields_duplicate_keys_and_non_json_numbers(cache):
@@ -191,7 +191,7 @@ def test_symlinks_cannot_escape_or_alias_private_files(cache, tmp_path, private)
     _save(cache, catalog)
     with pytest.raises(ValueError):
         resolve_asset_file(
-            ASSET, ROLE, verify_sha256=False, legacy_fallback=cache / "bases/fixture-v1/mobile.glb"
+            ASSET, ROLE, verify_sha256=False, legacy_fallback=cache / "bases/fixture/mobile.glb"
         )
     assert verify_catalog()["issues"][0]["code"] == "invalid_path"
 
@@ -208,7 +208,7 @@ def test_detects_same_size_and_length_tampering(cache, tmp_path):
     path.write_bytes(b"truncated")
     with pytest.raises(ValueError, match="Size mismatch"):
         resolve_asset_file(ASSET, ROLE, legacy_fallback=fallback)
-    (cache / "bases/fixture-v1/mobile.glb").unlink()
+    (cache / "bases/fixture/mobile.glb").unlink()
     result = verify_catalog()
     assert not result["ok"] and result["checkedFiles"] == 2
     assert [i["code"] for i in result["issues"]] == ["size_mismatch", "sha256_mismatch", "missing_file"]
@@ -239,7 +239,7 @@ def test_explicit_legacy_fallback_only_on_absence(cache, tmp_path, missing):
         (cache / "catalog.json").unlink()
     elif missing == "file":
         resolve_asset_file(ASSET, ROLE).unlink()
-    key = "missing-v1" if missing == "entry" else ASSET
+    key = "missing" if missing == "entry" else ASSET
     role = "missing" if missing == "role" else ROLE
     with pytest.warns(DeprecationWarning, match="legacy fallback"):
         assert resolve_asset_file(key, role, legacy_fallback=fallback) == fallback
@@ -271,7 +271,7 @@ def test_sync_rejects_destination_in_read_only_checkout(tmp_path):
 
 @pytest.mark.parametrize("obstruction", ["directory", "symlink"])
 def test_sync_preflights_every_destination_before_installing(cache, obstruction):
-    key = "neko-scholar-v1"
+    key = "neko-scholar"
     plan = sync_shared_assets._Promotion()
     plan.entries = {key: plan.entries[key]}
     plan.add(key, "rig_glb", b"rig", name="rig.glb")
@@ -293,7 +293,7 @@ def test_sync_preflights_every_destination_before_installing(cache, obstruction)
 def test_staged_sync_is_repeatable_and_rejects_source_drift(cache, tmp_path):
     src = tmp_path / "raw.glb"
     src.write_bytes(b"new")
-    asset_id = "protagonist-human-v1"
+    asset_id = "protagonist-human"
 
     def plan():
         p = sync_shared_assets._Promotion()
@@ -340,7 +340,7 @@ def test_staged_sync_is_repeatable_and_rejects_source_drift(cache, tmp_path):
 
 
 def test_sync_preserves_future_sculpt_basis_and_refuses_a_downgrade(cache):
-    asset_id = "protagonist-human-v1"
+    asset_id = "protagonist-human"
 
     def plan():
         p = sync_shared_assets._Promotion()
@@ -349,7 +349,7 @@ def test_sync_preserves_future_sculpt_basis_and_refuses_a_downgrade(cache):
         return p
 
     previous = plan()
-    previous.add(asset_id, "sculpt_bin", b"sculpt", "shared", name="sculpt_v1.sculpt.bin")
+    previous.add(asset_id, "sculpt_bin", b"sculpt", "shared", name="sculpt.sculpt.bin")
     metadata = previous.entries[asset_id]["metadata"]
     metadata["sculptBasis"] = {"role": "sculpt_bin", "version": "1.0.0"}
     metadata["futureKey"] = True
@@ -375,13 +375,15 @@ def test_tracked_catalog_contract_and_manifests():
     schema = json.loads((ROOT / "contracts/shared-asset-library.schema.json").read_text())
     Draft202012Validator(schema, format_checker=FormatChecker()).validate(catalog)
     expected = {
-        "protagonist-human-v1",
-        "neko-scholar-v1",
-        "explorer-tech-jacket-v1",
-        "forehead-goggles-v1",
-        "protagonist-hair-v1",
+        "protagonist-human",
+        "neko-scholar",
+        "explorer-tech-jacket",
+        "forehead-goggles",
+        "protagonist-hair",
     }
     assert expected <= catalog["assets"].keys()
+    assert not any(key.endswith("-v1") for key in catalog["assets"])
+    assert "mpfb2-anny-hm08" not in catalog["assets"]
     assert "mpfb2-anny-hm08-v1" not in catalog["assets"]
     assert "hair-hybrid-cards-v1" not in catalog["assets"]
     for name in expected:
@@ -390,10 +392,10 @@ def test_tracked_catalog_contract_and_manifests():
         assert json.loads((LIBRARY / prefix / "manifest.json").read_text()) == entry
         assert all(f["path"].startswith(prefix + "/") for f in entry["files"])
         assert len({(f["role"], f["tier"]) for f in entry["files"]}) == len(entry["files"])
-    fabric = catalog["assets"]["explorer-tech-jacket-v1"]["metadata"]["fabricDeformation"]
+    fabric = catalog["assets"]["explorer-tech-jacket"]["metadata"]["fabricDeformation"]
     assert set(fabric["tier1"]["colliders"]) == {"sphere", "capsule"}
     assert not fabric["tier1"]["keyframeSpringChains"]
-    hair_meta = catalog["assets"]["protagonist-hair-v1"]["metadata"]
+    hair_meta = catalog["assets"]["protagonist-hair"]["metadata"]
     assert hair_meta["styles"] == [
         "hair_swept_part",
         "hair_textured_crop",
@@ -404,7 +406,7 @@ def test_tracked_catalog_contract_and_manifests():
 
 @pytest.mark.parametrize(
     "key",
-    ["neko-scholar-bust-v1", "stylized-human-bust-v1", "realistic-female-v1"],
+    ["neko-scholar-bust", "stylized-human-bust", "realistic-female"],
 )
 def test_tutor_catalog_tracks_the_baked_manifest_and_only_deliverables(key):
     entry = resolve_asset_entry(key, LIBRARY)
@@ -430,7 +432,7 @@ def test_tutor_catalog_tracks_the_baked_manifest_and_only_deliverables(key):
 
 @pytest.fixture
 def tutor_bake(cache, monkeypatch):
-    key = "neko-scholar-bust-v1"
+    key = "neko-scholar-bust"
     folder = cache / "tutors" / key
     folder.mkdir(parents=True)
     runtime = json.loads((LIBRARY / "tutors" / key / "manifest.json").read_text())
@@ -473,7 +475,7 @@ def test_sync_preserves_runtime_manifest_bytes_and_ignores_reference(cache, tuto
         sync_shared_assets._tutor_sources(sync_shared_assets._Promotion(), cache)
 
 
-@pytest.mark.parametrize("file", ["neko_scholar_bust_v1.glb", "qa_sheet.png", "qa_report.json"])
+@pytest.mark.parametrize("file", ["neko_scholar_bust.glb", "qa_sheet.png", "qa_report.json"])
 def test_sync_rejects_tutor_bake_drift(cache, tutor_bake, file):
     target = tutor_bake / file
     if file == "qa_report.json":
@@ -508,10 +510,10 @@ def synced():
 
 @pytest.mark.usefixtures("synced")
 @pytest.mark.parametrize("tier", ["desktop", "mobile"])
-@pytest.mark.parametrize("base", ["protagonist-human-v1", "neko-scholar-v1"])
+@pytest.mark.parametrize("base", ["protagonist-human", "neko-scholar"])
 def test_released_motion_matches_npz(tier, base):
     glb = resolve_asset_file(base, "runtime_glb", tier=tier)
-    doc = json.loads(dict(_chunks(glb.read_bytes()))[b"JSON"])
+    doc, _ = read_glb_chunks(glb)
     animations = {a["name"]: a for a in doc["animations"]}
     springs = doc["extensions"]["VRMC_springBone"]["springs"]
     spring_nodes = {j["node"] for chain in springs for j in chain["joints"]}
@@ -529,9 +531,9 @@ def test_released_motion_matches_npz(tier, base):
 @pytest.mark.usefixtures("synced")
 @pytest.mark.parametrize("tier", ["desktop", "mobile"])
 def test_jacket_sidecars_and_rigid_mount(tier):
-    key = "explorer-tech-jacket-v1"
+    key = "explorer-tech-jacket"
     path = resolve_asset_file(key, "jacket_glb", tier=tier)
-    doc = json.loads(dict(_chunks(path.read_bytes()))[b"JSON"])
+    doc, _ = read_glb_chunks(path)
     extras = next(n["extras"] for n in doc["nodes"] if "mesh" in n)
     slots = {"cage": "cage_bin", "deleteGroup": "delete_json", "tintMask": "tint_ktx2"}
     for field, role in slots.items():
@@ -539,8 +541,8 @@ def test_jacket_sidecars_and_rigid_mount(tier):
     index = doc["meshes"][0]["primitives"][0]["attributes"]["POSITION"]
     assert (path.parent / extras["cage"]).stat().st_size == 20 * doc["accessors"][index]["count"]
     for role in ("goggles_glb", "fit_swept_part_glb", "fit_textured_crop_glb", "fit_feathered_layers_glb", "fit_bound_knot_glb"):
-        goggles = resolve_asset_file("forehead-goggles-v1", role, tier=tier)
-        mount = json.loads(dict(_chunks(goggles.read_bytes()))[b"JSON"])
+        goggles = resolve_asset_file("forehead-goggles", role, tier=tier)
+        mount, _ = read_glb_chunks(goggles)
         assert not mount.get("skins") and len(mount["nodes"]) == 1
         assert mount["nodes"][0]["extras"]["mount"] == "rigid"
         assert mount["nodes"][0]["extras"]["socket"] == "Socket_Head"
@@ -554,9 +556,8 @@ def test_jacket_sidecars_and_rigid_mount(tier):
     ["hair_swept_part", "hair_textured_crop", "hair_feathered_layers", "hair_bound_knot"],
 )
 def test_protagonist_hair_deliverables(tier, style_id):
-    delivery = resolve_asset_file("protagonist-hair-v1", f"{style_id}_glb", tier=tier)
-    chunks = dict(_chunks(delivery.read_bytes()))
-    doc = json.loads(chunks[b"JSON"])
+    delivery = resolve_asset_file("protagonist-hair", f"{style_id}_glb", tier=tier)
+    doc, _ = read_glb_chunks(delivery)
     body_hair = next(m for m in doc["meshes"] if m["name"] == "Body_Hair")
     assert "_PROXY_NORMAL" in body_hair["primitives"][0]["attributes"]
     if style_id == "hair_swept_part":

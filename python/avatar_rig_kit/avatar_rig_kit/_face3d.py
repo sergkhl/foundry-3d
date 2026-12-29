@@ -3,18 +3,34 @@
 from __future__ import annotations
 
 import json
+import os
 import tomllib
 from copy import deepcopy
 from pathlib import Path
 
 import numpy as np
 
-_CONTRACTS = Path(__file__).resolve().parent / "contracts"
-if not _CONTRACTS.is_dir():
-    _CONTRACTS = Path(__file__).resolve().parents[3] / "contracts"
 
-ARKIT_NAMES = tuple(json.loads((_CONTRACTS / "arkit52.json").read_text())["channels"])
-_RIG = json.loads((_CONTRACTS / "humanoid-rig-v1.schema.json").read_text())
+def contracts_dir() -> Path:
+    env_dir = (os.environ.get("FOUNDRY_CONTRACTS_DIR") or "").strip()
+    if env_dir:
+        candidate = Path(env_dir).expanduser().resolve()
+        if (candidate / "arkit52.json").is_file():
+            return candidate
+    here = Path(__file__).resolve()
+    local = here.parent / "contracts"
+    if (local / "arkit52.json").is_file():
+        return local
+    for parent in here.parents:
+        candidate = parent / "contracts"
+        if (candidate / "arkit52.json").is_file():
+            return candidate
+    raise FileNotFoundError("Could not locate contracts/arkit52.json from avatar_rig_kit")
+
+
+_CONTRACTS = contracts_dir()
+ARKIT_NAMES = tuple(json.loads((_CONTRACTS / "arkit52.json").read_text(encoding="utf-8"))["channels"])
+_RIG = json.loads((_CONTRACTS / "humanoid-rig-v1.schema.json").read_text(encoding="utf-8"))
 CORE_BONES = frozenset(_RIG["x-canonical-bones"]["core54"])
 LIMITS = {k: v["const"] for k, v in _RIG["properties"]["limits"]["properties"].items()}
 SIDES = ((1, "Left"), (-1, "Right"))
@@ -32,39 +48,29 @@ FACE_GROUPS = (
     "_face_no_ink",
 )
 
-# First choice is the v1 default. The two legacy schemas differ in geometry,
-# not in runtime channel names or axes (+X left, -Y forward, +Z up).
+# Canonical sculpted face rig modes (+X left, -Y forward, +Z up).
 MODES = {
-    "eye_mode": ("disc_slide", "spherical_eyeball"),
-    "lash_mode": ("ribbon", "sculpted_rim"),
-    "lip_seam": ("parted_roll", "sealed_recess"),
-    "brow_mode": ("floating_ribbon", "surface_skin"),
-    "shader_mode": ("cel", "stylized-pbr"),
+    "eye_mode": ("spherical_eyeball",),
+    "lash_mode": ("sculpted_rim",),
+    "lip_seam": ("sealed_recess",),
+    "brow_mode": ("surface_skin",),
+    "shader_mode": ("stylized-pbr", "cel"),
 }
 
 
 def normalize_config(settings: dict) -> dict:
-    """Return independent, validated settings. Preserve all authored landmarks.
-
-    v2 puts the five switches in [rig]. Top-level keys and [face] are also
-    accepted. The legacy UV lining layout is identified by its landmarks,
-    never by a character name or a path.
-    """
+    """Return independent, validated sculpted face settings preserving all authored landmarks."""
     cfg = deepcopy(settings)
+    if "lining" in cfg:
+        raise ValueError("Legacy UV-lining [lining] configs are no longer supported")
     for table in ("rig", "head", "clean", "face", "parts", "eye", "mouth", "brow", "shading"):
         if not isinstance(cfg.setdefault(table, {}), dict):
             raise TypeError(f"[{table}] must be a table")
     rig, clean = cfg["rig"], cfg["clean"]
-    # Unversioned legacy files have neither of the new cleanup controls.
-    has_new_controls = any(k in clean for k in ("defect_inpaint", "stylized_porcelain_flatten")) or any(
-        name in section
-        for name in MODES
-        for section in (rig, cfg, cfg["face"], cfg["eye"], cfg["mouth"], cfg["brow"], cfg["shading"])
-    )
-    version = cfg.get("version", cfg.get("schema_version", rig.get("version", 2 if has_new_controls else 1)))
-    if type(version) is not int or version not in (1, 2):
-        raise ValueError(f"Unsupported face3d.toml version {version!r}. Expected 1 or 2")
-    cfg["version"] = version
+    version = cfg.get("version", cfg.get("schema_version", rig.get("version", 2)))
+    if type(version) is not int or version != 2:
+        raise ValueError(f"Unsupported face3d.toml version {version!r}. Expected 2")
+    cfg["version"] = 2
     cfg["head"].setdefault("bone", "head")
     cfg["head"].setdefault("midline", cfg["parts"].get("center_x", 0.0))
     tables = {
@@ -85,17 +91,13 @@ def normalize_config(settings: dict) -> dict:
     for flag in (
         "defect_inpaint",
         "stylized_porcelain_flatten",
-        "flatten_normal",
         "clean_sclera",
         "clean_glasses_projection",
     ):
         if flag in clean and type(clean[flag]) is not bool:
             raise ValueError(f"clean.{flag} must be a boolean")
     clean.setdefault("defect_inpaint", True)
-    clean.setdefault(
-        "stylized_porcelain_flatten",
-        clean.get("flatten_normal", version == 1 and rig["shader_mode"] == "cel"),
-    )
+    clean.setdefault("stylized_porcelain_flatten", False)
     clean.setdefault("clean_sclera", True)
     clean.setdefault("clean_glasses_projection", True)
     return cfg

@@ -3,9 +3,8 @@ import {
   type Skeleton,
 } from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { ARKIT_COUNT, ARKIT_NAMES } from './arkitNames.js';
-import { MIXAMO_TO_VRM_CORE } from './vrmCoreSolver.js';
-import type { TriangleIndices } from './cage.js';
+import { ARKIT_COUNT, ARKIT_NAMES } from './arkitNames.ts';
+import type { TriangleIndices } from './cage.ts';
 
 /** Triangle IDs refer to the unpruned body. JSON form is emitted by avatar_rig_kit. */
 export type DeleteGroup = Iterable<number> | {
@@ -33,7 +32,7 @@ function skinIndices(part: SkinnedMesh, shared: Skeleton) {
   const src = part.skeleton ?? shared;
   const palette = src.bones.map((bone, i) => {
     if (bone === shared.bones[i]) return i;
-    const name = MIXAMO_TO_VRM_CORE[bone.name] ?? bone.name;
+    const name = bone.name;
     return shared.bones.findIndex(b => b === bone || (name && b.name === name));
   });
   let remap: Uint16BufferAttribute | undefined;

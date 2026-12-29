@@ -537,7 +537,7 @@ def test_blender_soma_retarget_and_replay(full, points_only, tmp_path):
         assert abs(clip.rot_xyzw[0, ring, 3]) < abs(clip.rot_xyzw[0, index, 3])
 
 
-@pytest.mark.parametrize("preset", ["scholar", "explorer", "human", "mpfb"])
+@pytest.mark.parametrize("preset", ["scholar", "explorer", "human"])
 @pytest.mark.parametrize("mode", ["walk", "run"])
 def test_locomotion_presets_are_independent_and_configurable(preset, mode):
     from avatar_motion_rig import LocomotionProfile, get_locomotion_profile
@@ -546,7 +546,7 @@ def test_locomotion_presets_are_independent_and_configurable(preset, mode):
     assert isinstance(p, LocomotionProfile)
     assert (p.preset, p.mode) == (preset, mode)
     if mode == "walk":
-        assert (1.4 if preset == "mpfb" else 1.8) <= p.speed_mps <= 1.9
+        assert 1.8 <= p.speed_mps <= 1.9
         assert 0.18 <= 2 * p.support_fraction - 1 <= 0.24
     else:
         assert 4.8 <= p.speed_mps <= 5.2
@@ -562,6 +562,8 @@ def test_locomotion_invalid_inputs_fail_before_attaching():
 
     with pytest.raises(ValueError, match="preset"):
         get_locomotion_profile("typo", "walk")
+    with pytest.raises(ValueError, match="preset"):
+        get_locomotion_profile("mpfb", "walk")
     with pytest.raises(ValueError, match="mode"):
         bake_locomotion_cycle(None, "swim")
     with pytest.raises(ValueError, match="mode"):
@@ -569,9 +571,9 @@ def test_locomotion_invalid_inputs_fail_before_attaching():
     with pytest.raises(ValueError, match="positive"):
         bake_locomotion_cycle(None, fps=0)
     with pytest.raises(ValueError, match="finite"):
-        bake_locomotion_cycle(None, profile=get_locomotion_profile("mpfb", heel_deg=np.nan))
+        bake_locomotion_cycle(None, profile=get_locomotion_profile("human", heel_deg=np.nan))
     with pytest.raises(ValueError, match="support_fraction"):
-        bake_locomotion_cycle(None, profile=get_locomotion_profile("mpfb", support_fraction=0.4))
+        bake_locomotion_cycle(None, profile=get_locomotion_profile("human", support_fraction=0.4))
     with pytest.raises(ValueError, match="arm_mode"):
         retarget_soma_to_control_rig(None, "absent", "absent", arm_mode="bad")
 
@@ -696,7 +698,7 @@ def test_blender_soma_explicit_hand_ik(tmp_path):
     _blender("soma_ik", tmp_path)
 
 
-def test_blender_mpfb_speed_override_in_memory_and_offset_start(tmp_path):
+def test_blender_human_speed_override_in_memory_and_offset_start(tmp_path):
     _blender("override", tmp_path)
 
 
@@ -705,10 +707,9 @@ def test_blender_mpfb_speed_override_in_memory_and_offset_start(tmp_path):
     [
         ("scholar", 30),
         ("explorer", 30),
-        ("mpfb", 30),
         ("human", 30),
-        ("mpfb", 60),
-        ("mpfb", 120),
+        ("human", 60),
+        ("human", 120),
         ("human", 24),
     ],
 )
@@ -775,11 +776,11 @@ def test_whole_cycle_plant_cancels_drift_without_breaking_the_seam():
 
 @pytest.mark.parametrize("names", [("walk", "run"), ("jump", "fall", "land"), ("idle", "idle_happy")])
 def test_blender_protagonist_clips(tmp_path, names):
-    glb = ROOT / "assets-sources/bases/protagonist-human-v1/p0b_protagonist_vrm_core.glb"
+    glb = ROOT / "assets-sources/bases/protagonist-human/p0b_protagonist_vrm_core.glb"
     if not glb.is_file():
-        glb = ROOT / "assets-library/bases/protagonist-human-v1/p0b_protagonist_vrm_core.glb"
+        glb = ROOT / "assets-library/bases/protagonist-human/p0b_protagonist_vrm_core.glb"
     if not glb.is_file():
-        pytest.skip("Sync protagonist-human-v1 to test reference clips")
+        pytest.skip("Sync protagonist-human to test reference clips")
     _blender("protagonist", tmp_path, *names, glb=glb)
     clips = {name: load_clip_npz(tmp_path / (name + ".npz")) for name in names}
     if "idle" in clips:

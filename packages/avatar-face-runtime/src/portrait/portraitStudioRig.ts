@@ -1,13 +1,16 @@
 import {
-  AgXToneMapping, CustomToneMapping, DataTexture, DataUtils, DirectionalLight, EquirectangularReflectionMapping,
-  Group, HalfFloatType, HemisphereLight, LinearFilter, LinearSRGBColorSpace, MathUtils, PMREMGenerator,
-  PerspectiveCamera, RGBAFormat, Scene, Vector3,
-  type CubeRenderTarget, type Node, type ToneMapping, type WebGPURenderer,
+  AgXToneMapping, CubeRenderTarget, CustomToneMapping, DataTexture, DataUtils, DirectionalLight, EquirectangularReflectionMapping,
+  Group, HalfFloatType, HemisphereLight, LinearFilter, LinearMipmapLinearFilter, LinearSRGBColorSpace, MathUtils, PMREMGenerator,
+  BasicShadowMap, PCFShadowMap, PerspectiveCamera, RepeatWrapping, RGBAFormat, Scene, Vector3, VSMShadowMap,
+  type Node, type ToneMapping, type WebGPURenderer,
 } from 'three/webgpu';
 import {
-  Fn, clamp as tslClamp, dot, float, fract, log2, mat3, max, mix, mul, pow, smoothstep, vec2, vec3,
-  viewportCoordinate, viewportUV,
+  BasicShadowFilter, Fn, PCFShadowFilter, VSMShadowFilter, clamp as tslClamp, dot, float, fract,
+  interleavedGradientNoise, log2, mat3, max, mix, mul, pow, reference, renderGroup, screenCoordinate,
+  smoothstep, texture, vec2, vec3, viewportCoordinate, viewportUV,
 } from 'three/tsl';
+
+import { StudioKeyShadow } from './studioDepth.ts';
 
 const { clamp, degToRad } = MathUtils;
 
@@ -16,9 +19,10 @@ export const DEFAULT_MAX_ORBIT_PITCH_RAD = degToRad(14);
 export const DEFAULT_PORTRAIT_HEADROOM_RATIO = 0.038;
 /** True portrait studio vertical FOV (~114 mm eq desktop portrait / ~76 mm eq mobile strip). */
 export const DEFAULT_PORTRAIT_STUDIO_FOV_DEG = 18;
-/** Realistic PCF shadow radius: tighter in Standard (no TRAA) to avoid 5-sample IGN stipple, wider in Ultra. */
-export const DEFAULT_PORTRAIT_SHADOW_RADIUS_STANDARD = 9.5;
-export const DEFAULT_PORTRAIT_SHADOW_RADIUS_ULTRA = 13;
+const DEFAULT_SHADOW_MAP_SIZE = 1024;
+/** PCF radius in texels at 1024. Standard has no TRAA to filter a wide penumbra. */
+export const DEFAULT_PORTRAIT_SHADOW_RADIUS_STANDARD = 4.75;
+export const DEFAULT_PORTRAIT_SHADOW_RADIUS_ULTRA = 6.5;
 /** Blender 5.x OCIO AgX Medium-High Contrast log-space contrast slope around middle gray (0.18 -> 10/16.5). */
 export const AGX_MEDIUM_HIGH_CONTRAST = 1.16;
 export const AGX_MIDDLE_GRAY_LOG_PIVOT = 10 / 16.5;
@@ -204,7 +208,7 @@ export const WARM_STUDIO_LIGHTING_PRESET: PortraitStudioLightingPreset = Object.
       { position: [-0.51, 0.60, -0.80], width: 0.80, height: 0.24, power: 2.8, rgb: [1.0, 0.82, 0.58], shape: 'rect', gridFalloff: 0.30 },
     ],
   },
-  // Additive single-lobe Eye_Cornea reflects Fresnel F0 (~0.025) through PMREM mip 0:
+  // Additive single-lobe Eye_Cornea reflects Fresnel F0 (~0.025) at the sharpest level.
   // a 340-radiance warm studio octabox reaches ~4.5 linear (~0.97 sRGB under AgX Med-High
   // in both Standard and Desktop Ultra) while low wet ambient keeps the pupil jet-black.
   eyeSoftboxes: [
@@ -297,7 +301,7 @@ export interface PortraitStudioRigOptions {
   preset?: PortraitStudioLightingPreset;
   /** Custom scene background node. Defaults to warm editorial studio sweep; pass null to disable. */
   backgroundNode?: Node | null;
-  /** Square key shadow map resolution in texels (default 2048). */
+  /** Square key shadow map resolution in texels (default 1024). */
   shadowMapSize?: number;
   /** Maximum drag-to-peek yaw offset in radians (default 28 deg). */
   maxYawRad?: number;
@@ -493,13 +497,6 @@ export function createPortraitStudioBackdrop(
   return lit.mul(ign.mul(0.055).add(1.0)).max(vec3(0.002));
 }
 
-/** Backwards-compatible alias for `createPortraitStudioBackdrop`. */
-export function createSmokedGlassBackdrop(
-  preset: PortraitStudioLightingPreset = WARM_STUDIO_LIGHTING_PRESET,
-): Node {
-  return createPortraitStudioBackdrop(preset);
-}
-
 interface SoftboxPanel {
   readonly nx: number;
   readonly ny: number;
@@ -560,16 +557,45 @@ export function createStudioReflection(
   style: PortraitStyle = 'stylized',
   preset: PortraitStudioLightingPreset = WARM_STUDIO_LIGHTING_PRESET,
 ): CubeRenderTarget {
-  // Diffuse/rough studio IBL feeds a 256x256 PMREM mip pyramid, so 512x256 equirectangular
-  // provides full coverage at 4x lower startup CPU cost; wet cornea reflections keep 1024x512
-  // for crisp octabox catchlight silhouettes.
-  const width = wet ? 1024 : 512;
-  const height = wet ? 512 : 256;
+  const source = studioSource(wet, style, preset, wet ? 1024 : 512);
+  // Info records the name on first upload. Supply a named destination with
+  // r188's 256..8 GGX levels before the generator renders the first face.
+  const target = new CubeRenderTarget(256, {
+    minFilter: LinearMipmapLinearFilter, generateMipmaps: false,
+    type: HalfFloatType, colorSpace: LinearSRGBColorSpace, depthBuffer: false,
+  });
+  target.texture.name = wet ? 'PMREM_Eye' : 'PMREM_Studio';
+  target.texture.isPMREMTexture = true;
+  const levels: { width: number; height: number }[] = target.texture.mipmaps;
+  for (let size = 256; size >= 8; size >>= 1) levels.push({ width: size, height: size });
+  const generator = new PMREMGenerator(renderer);
+  try {
+    return generator.fromEquirectangular(source, target);
+  } catch (error) {
+    target.dispose();
+    throw error;
+  } finally {
+    source.dispose();
+    generator.dispose();
+  }
+}
+
+interface EyeSample {
+  x: number; y: number; z: number;
+  r: number; g: number; b: number;
+}
+
+const EYE_AMBIENT = 0.42;
+
+function studioSource(
+  wet: boolean, style: PortraitStyle, preset: PortraitStudioLightingPreset, width: number, samples?: EyeSample[],
+): DataTexture {
+  const height = width / 2;
   const pixels = new Uint16Array(width * height * 4);
   const styleSpec = preset[style];
   const panels = buildSoftboxPanels(wet ? preset.eyeSoftboxes : styleSpec.softboxes);
   const panelCount = panels.length;
-  const ambient = wet ? 0.42 : styleSpec.ambientScale;
+  const ambient = wet ? EYE_AMBIENT : styleSpec.ambientScale;
   const [baseR, baseG, baseB] = preset.pmremAmbientBase;
   const [gradR, gradG, gradB] = preset.pmremAmbientGradient;
   const negFill = !wet && styleSpec.negativeFill
@@ -645,6 +671,15 @@ export function createStudioReflection(
         g += gain * box.g;
         b += gain * box.b;
       }
+      if (samples && (r !== rowR * ambScale || g !== rowG * ambScale || b !== rowB * ambScale)) {
+        const area = horizontal * (2 * Math.PI ** 2 / (width * height));
+        samples.push({
+          x: rx, y: ry, z: rz,
+          r: (r - rowR * ambScale) * area,
+          g: (g - rowG * ambScale) * area,
+          b: (b - rowB * ambScale) * area,
+        });
+      }
       pixels[i++] = half(r);
       pixels[i++] = half(g);
       pixels[i++] = half(b);
@@ -656,13 +691,63 @@ export function createStudioReflection(
   source.minFilter = source.magFilter = LinearFilter;
   source.colorSpace = LinearSRGBColorSpace;
   source.needsUpdate = true;
-  const generator = new PMREMGenerator(renderer);
-  try {
-    return generator.fromEquirectangular(source);
-  } finally {
-    source.dispose();
-    generator.dispose();
+  return source;
+}
+
+// The cornea needs a sharp highlight, but the tear film uses a derivative-
+// filtered roughness and the caruncle also needs diffuse irradiance. Integrate
+// only the luminous panel texels once at bind time. A plain box mip would mix
+// a 340-radiance softbox into the wrong side of the eye at high roughness.
+function filterEyeReflection(map: DataTexture, samples: EyeSample[], preset: PortraitStudioLightingPreset): void {
+  const { width, height, data } = map.image;
+  const levels = [{ width, height, data: data! }];
+  const base = preset.pmremAmbientBase, gradient = preset.pmremAmbientGradient;
+  const half = DataUtils.toHalfFloat;
+  // Stop at 16x8 to retain directional diffuse light across the tear duct.
+  const maxLod = 4;
+  for (let lod = 1; lod <= maxLod; lod++) {
+    const w = width >> lod, h = height >> lod;
+    const pixels = new Uint16Array(w * h * 4);
+    // r188 GGX for V=N, with weight mu / (a - b*mu)^2. The zeroth
+    // and first moments over the hemisphere normalize the panel integral
+    // and filter the linear sky gradient without sampling the empty studio.
+    const slope2 = (1 - Math.sqrt(1 - lod / maxLod)) ** 4;
+    // Bilinear reconstruction adds a tent filter with angular variance
+    // (2*pi/w)^2 / 6. Compensate in half-angle space on glossy levels,
+    // tapering the correction to zero at the cosine-weighted diffuse level.
+    const alpha2 = slope2 - (1 - slope2) * (Math.PI / w) ** 2 / 6;
+    const a = 1 + alpha2, b = 1 - alpha2, c = 2 * alpha2;
+    const log = Math.log(c / a);
+    const mass = b === 0 ? 1 / 8 : (b / c + log) / (b * b);
+    const moment = b === 0 ? 1 / 12 : (a * a / c + 2 * a * log - c) / (b ** 3);
+    const scale = 1 / (2 * Math.PI * mass);
+    let i = 0;
+    for (let y = 0; y < h; y++) {
+      const lat = ((y + 0.5) / h - 0.5) * Math.PI;
+      const ny = Math.sin(lat), horizontal = Math.cos(lat);
+      const sky = ny * moment / mass;
+      for (let x = 0; x < w; x++) {
+        const lon = ((x + 0.5) / w - 0.5) * 2 * Math.PI;
+        const nx = horizontal * Math.cos(lon), nz = horizontal * Math.sin(lon);
+        let r = 0, g = 0, blue = 0;
+        for (const s of samples) {
+          const mu = nx * s.x + ny * s.y + nz * s.z;
+          if (mu <= 0) continue;
+          const d = a - b * mu;
+          const weight = mu / (d * d);
+          r += weight * s.r;
+          g += weight * s.g;
+          blue += weight * s.b;
+        }
+        pixels[i++] = half(r * scale + EYE_AMBIENT * (base[0] + sky * gradient[0]));
+        pixels[i++] = half(g * scale + EYE_AMBIENT * (base[1] + sky * gradient[1]));
+        pixels[i++] = half(blue * scale + EYE_AMBIENT * (base[2] + sky * gradient[2]));
+        pixels[i++] = half(1);
+      }
+    }
+    levels.push({ width: w, height: h, data: pixels });
   }
+  map.mipmaps = levels;
 }
 
 function makeStudioLight(name: string, parent: Group): DirectionalLight {
@@ -670,6 +755,35 @@ function makeStudioLight(name: string, parent: Group): DirectionalLight {
   light.name = name;
   parent.add(light, light.target);
   return light;
+}
+
+// Use the same five Vogel disk taps and interleaved gradient noise as r188
+// PCF. Rotate the disk as a unit so each fragment needs one sine/cosine pair.
+function studioShadowFilter(renderer: WebGPURenderer, light: DirectionalLight) {
+  type Filter = NonNullable<typeof light.shadow.filterNode>;
+  const radius = reference('radius', 'float', light.shadow).setGroup(renderGroup);
+  const mapSize = reference('mapSize', 'vec2', light.shadow).setGroup(renderGroup);
+  const filter: Filter = inputs => {
+    const { depthTexture, shadowCoord } = inputs;
+    const type = renderer.shadowMap.type;
+    if (type !== PCFShadowMap || depthTexture.isArrayTexture) {
+      // r188 accepts one object here. The declarations still use positional arguments.
+      const native = type === VSMShadowMap ? VSMShadowFilter : type === BasicShadowMap ? BasicShadowFilter : PCFShadowFilter;
+      return (native as unknown as Filter)({ depthTexture, shadowCoord, shadow: inputs.shadow, depthLayer: inputs.depthLayer });
+    }
+    const phi = interleavedGradientNoise(screenCoordinate.xy).mul(2 * Math.PI);
+    const rotation = vec2(phi.cos(), phi.sin());
+    const scale = vec2(radius).div(mapSize);
+    const x = rotation.mul(scale), y = vec2(rotation.y.negate(), rotation.x).mul(scale);
+    const tap = (i: number) => {
+      const r = Math.sqrt((i + 0.5) / 5);
+      const theta = i * 2.399963229728653;
+      const offset = x.mul(r * Math.cos(theta)).add(y.mul(r * Math.sin(theta)));
+      return texture(depthTexture, shadowCoord.xy.add(offset)).compare(shadowCoord.z);
+    };
+    return tap(0).add(tap(1)).add(tap(2)).add(tap(3)).add(tap(4)).mul(0.2);
+  };
+  return filter;
 }
 
 function applyLightSpec(light: DirectionalLight, spec: StudioLightSpec, scale: number): void {
@@ -695,10 +809,14 @@ export class PortraitStudioRig {
   readonly rimLight: DirectionalLight;
   readonly hairRimLight: DirectionalLight;
   private readonly renderer: WebGPURenderer;
+  /** @internal WebGPU depth scheduling for this rig's render list. */
+  readonly keyShadow: StudioKeyShadow;
   private readonly ownedBackground?: Node;
   private readonly fovOverrideDeg?: number;
   private environment?: CubeRenderTarget;
   private environmentStyle?: PortraitStyle;
+  private eyeTexture?: DataTexture;
+  private eyeUsers = 0;
   private framing?: PortraitFraming;
   private frame?: PortraitFrameResult;
   private focusZ = 0;
@@ -729,29 +847,60 @@ export class PortraitStudioRig {
       this.scene.backgroundNode = options.backgroundNode;
     }
 
-    const shadowMapSize = options.shadowMapSize ?? 2048;
+    const shadowMapSize = options.shadowMapSize ?? DEFAULT_SHADOW_MAP_SIZE;
     this.keyLight.castShadow = true;
     this.keyLight.shadow.mapSize.set(shadowMapSize, shadowMapSize);
     this.keyLight.shadow.bias = -0.000061;
+    this.keyLight.shadow.filterNode = studioShadowFilter(renderer, this.keyLight);
+    this.keyLight.shadow.shadowNode = this.keyShadow = new StudioKeyShadow(this.keyLight, this);
   }
 
   get currentFrame(): Readonly<PortraitFrameResult> | undefined {
     return this.frame;
   }
 
-  /** Owned by the realistic bust binding and released with its eye materials. */
-  createEyeReflection(): CubeRenderTarget {
-    return createStudioReflection(this.renderer, true, this.environmentStyle ?? 'realistic', this.preset);
+  /** Overlapping bust bindings can share the same pixels. Rotation is per material. */
+  createEyeReflection(): { readonly texture: DataTexture; dispose(): void } {
+    if (!this.eyeTexture) {
+      const samples: EyeSample[] = [];
+      const texture = studioSource(true, this.environmentStyle ?? 'realistic', this.preset, 256, samples);
+      texture.name = 'EyeReflection_Equirect';
+      texture.userData.eyeReflectionGGX = true;
+      texture.wrapS = RepeatWrapping;
+      texture.minFilter = LinearMipmapLinearFilter;
+      filterEyeReflection(texture, samples, this.preset);
+      this.eyeTexture = texture;
+    }
+    const texture = this.eyeTexture;
+    this.eyeUsers++;
+    let released = false;
+    return {
+      texture,
+      dispose: () => {
+        if (released) return;
+        released = true;
+        if (--this.eyeUsers === 0) {
+          this.eyeTexture = undefined;
+          texture.dispose();
+        }
+      },
+    };
   }
 
   /** Adjust realistic PCF penumbra radius for Standard (no TRAA) vs Desktop Ultra (TRAA). */
   setQualityMode(mode: 'standard' | 'desktop-ultra'): void {
     this.qualityMode = mode;
-    if (this.environmentStyle === 'realistic') {
-      this.keyLight.shadow.radius = mode === 'desktop-ultra'
-        ? DEFAULT_PORTRAIT_SHADOW_RADIUS_ULTRA
+    this.updateShadowRadius();
+  }
+
+  private updateShadowRadius(): void {
+    // r188 multiplies shadow.radius by 1 / mapSize. Keep penumbra widths
+    // fixed in world space, including for explicit 512 and 2048 overrides.
+    const radius = this.environmentStyle !== 'realistic' ? 3.75
+      : this.qualityMode === 'desktop-ultra' ? DEFAULT_PORTRAIT_SHADOW_RADIUS_ULTRA
         : DEFAULT_PORTRAIT_SHADOW_RADIUS_STANDARD;
-    }
+    const shadow = this.keyLight.shadow;
+    shadow.radius = radius * shadow.mapSize.x / DEFAULT_SHADOW_MAP_SIZE;
   }
 
   configure(config: PortraitRigConfig, width: number, height: number): void {
@@ -780,12 +929,10 @@ export class PortraitStudioRig {
 
     const shadow = this.keyLight.shadow;
     const radius = real ? 0.31 : 0.43;
-    shadow.radius = real
-      ? (this.qualityMode === 'desktop-ultra'
-        ? DEFAULT_PORTRAIT_SHADOW_RADIUS_ULTRA
-        : DEFAULT_PORTRAIT_SHADOW_RADIUS_STANDARD)
-      : 7.5;
+    this.updateShadowRadius();
     shadow.intensity = real ? 0.44 : 0.64;
+    // Both the depth interval and the physical filter footprint are unchanged.
+    // On the realistic bust 0.42 mm plus the 0.16 mm depth bias stays subtexel.
     shadow.normalBias = real ? 0.00042 : 0.0006;
     Object.assign(shadow.camera, {
       left: -radius, right: radius, top: radius, bottom: -radius, near: 0.55, far: 3.1,
@@ -834,6 +981,7 @@ export class PortraitStudioRig {
   }
 
   dispose(): void {
+    this.keyShadow.attach();
     this.scene.environment = null;
     this.scene.backgroundNode = null;
     this.environment?.dispose();

@@ -1,4 +1,4 @@
-import type { PartialMorphWeights } from './arkitNames.js';
+import type { PartialMorphWeights } from './arkitNames.ts';
 
 interface ReactionPose {
   readonly weights: Readonly<PartialMorphWeights>;

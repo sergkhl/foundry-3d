@@ -7,16 +7,16 @@ import {
 import {
   Fn, If, ambientOcclusion, atan, attribute, cross, diffuseContribution, dot, float, luminance, materialOpacity, mix, modelViewMatrix,
   normalLocal, normalView, normalViewGeometry, positionGeometry, positionView, positionViewDirection,
-  reference, referenceBuffer, smoothstep, tangentGeometry, tangentLocal, texture, uint, uniform, uv, varying, vec3, vec4,
+  reference, referenceBuffer, smoothstep, tangentGeometry, tangentLocal, texture, uint, uniform, uv, varying, vec2, vec3, vec4,
 } from 'three/tsl';
 import {
   DEFAULT_HAIR_ALPHA_CUTOFF,
   resolveHairAlphaMode,
   type HairAlphaResolution,
 } from '@foundry-3d/webgpu-kit';
-import { clamp01 } from './arkitNames.js';
-import { AvatarMaterial, type AvatarMaterialOptions } from './avatarMaterialTsl.js';
-import { AvatarLightingModel, assertTextureFormat, slotLayer } from './avatarMaterialNodes.js';
+import { clamp01 } from './arkitNames.ts';
+import { AvatarMaterial, type AvatarMaterialOptions } from './avatarMaterialTsl.ts';
+import { AvatarLightingModel, assertTextureFormat, slotLayer } from './avatarMaterialNodes.ts';
 
 export type AvatarHairAlphaMode = 'opaque' | 'mask' | 'alphaHash' | 'blend';
 
@@ -47,11 +47,14 @@ export interface AvatarHairMaterialOptions extends Omit<AvatarMaterialOptions,
   fiberDetail?: number;
   alphaMode?: AvatarHairAlphaMode;
   alphaCutoff?: number;
-  /** Start of the 0.04-wide coverage ramp on hashed cards. Zero preserves the authored alpha. */
+  /** Start of the 0.04-wide edge ramp for hash or MSAA coverage. Zero preserves the authored alpha. */
   hashAlphaFloor?: number;
   /** Deterministic rejection in the shadow pass of hashed or blended cards. */
   shadowAlphaCutoff?: number;
   alphaToCoverage?: boolean;
+  /** Fixed dielectric studio cards with no cel bands. General grooms
+   * with editable metalness, cel strength or a mixed mask use the full model. */
+  studioCards?: boolean;
   /** Optional vertex weight for a mesh that also contains non-hair surfaces. */
   hairMask?: Node<'float'>;
 }
@@ -70,6 +73,14 @@ function safeNormalize3(v: Node<'vec3'>, fallback: Node<'vec3'>): Node<'vec3'> {
   return lengthSq.greaterThan(1e-10).select(unit, fallback);
 }
 
+// Keep the fallback finite on degenerate UV frames without divergent control
+// flow in the overlapping studio cards. A zero-length input never reaches rsqrt.
+function cardDirection(v: Node<'vec3'>, fallback: Node<'vec3'>): Node<'vec3'> {
+  const d = dot(v, v);
+  const unit = v.mul(d.max(1e-12).inverseSqrt());
+  return vec3(d).greaterThan(vec3(1e-10)).select(unit, fallback);
+}
+
 function transferNormal(hair: AvatarHairMaterial, weight: Node<'float'>, hasProxy: boolean) {
   const radii = hair.uHairRadii.abs().max(1e-5);
   const proxy = hasProxy ? attribute('proxyNormal', 'vec3') :
@@ -86,7 +97,7 @@ function cranialAxis(mesh: SkinnedMesh) {
   const down = vec4(0, -1, 0, 0);
   if (!mesh.isSkinnedMesh) return down;
   const joints = attribute('skinIndex', 'uvec4'), weights = attribute('skinWeight', 'vec4');
-  // The r187 ReferenceNode declaration omits its buffer element accessor.
+  // The ReferenceNode declaration omits its buffer element accessor.
   const buffer = referenceBuffer('skeleton.boneMatrices', 'mat4', mesh.skeleton.bones.length, null);
   const bones = buffer as typeof buffer & { element(i: Node<'uint'>): Node<'mat4'> };
   const axis = reference('bindMatrix', 'mat4', null).mul(down);
@@ -111,7 +122,19 @@ function strandTangent(builder: NodeBuilder, hair: AvatarHairMaterial, hasTangen
   let axisU: Node<'vec3'>, axisV: Node<'vec3'>;
   if (hasTangent) {
     // tangentLocal has already passed through Three's skinning and instancing.
-    const t = varying(modelViewMatrix.mul(vec4(tangentLocal, 0)).xyz, 'vHairTangent');
+    const view = modelViewMatrix.mul(vec4(tangentLocal, 0)).xyz;
+    if (hair.studioCards && flowMap) {
+      const frame = varying(vec4(view, tangentGeometry.w), 'vHairTangent');
+      const t = frame.xyz;
+      // Store the authored handedness with the tangent in one slot. Keep
+      // the crown fallback on degenerate tangents and mirrored UV seams.
+      const fallback = cardDirection(cross(n, cross(down, n)), cross(n, pole).normalize());
+      const u = cardDirection(t.sub(n.mul(dot(n, t))), fallback);
+      const v = cardDirection(cross(n, u).mul(frame.w), fallback);
+      const flow = texture(flowMap, uv()).rg.mul(2).sub(1);
+      return cardDirection(u.mul(flow.x).add(v.mul(flow.y)), v);
+    }
+    const t = varying(view, 'vHairTangent');
     axisU = safeNormalize3(t.sub(n.mul(dot(n, t))), crown);
     if (!flowMap) return axisU;
     axisV = safeNormalize3(cross(n, axisU).mul(tangentGeometry.w), crown);
@@ -136,7 +159,7 @@ function strandTangent(builder: NodeBuilder, hair: AvatarHairMaterial, hasTangen
 function fiberSurface(material: AvatarMaterial, hair: AvatarHairMaterial, weight: Node<'float'>, source?: BufferGeometry) {
   // Merging can synthesize tangents and pad UVs. Keep the source groom's frame.
   const hasUV = source?.hasAttribute('uv'), hasTangent = source?.hasAttribute('tangent');
-  const useUV = (builder: NodeBuilder) => hair.rootMode === 'uv' && (hasUV ?? builder.geometry.hasAttribute('uv'));
+  const useUV = (builder: NodeBuilder) => hair.rootMode === 'uv' && (hasUV ?? builder.geometry?.hasAttribute('uv'));
   const tip = Fn(builder => {
     if (useUV(builder)) return uv().y.clamp();
     const height = positionGeometry.y.sub(hair.uHairCenter.y).div(hair.uHairRadii.y.abs().max(1e-5));
@@ -174,10 +197,16 @@ function fiberSurface(material: AvatarMaterial, hair: AvatarHairMaterial, weight
   const value = detail.mul(0.16).add(strand.mul(0.42)).mul(weight).add(1);
   material.colorNode = vec4(albedo.rgb.mul(value), albedo.a);
   const groove = hair.depthMap ? relief.sub(0.5).mul(0.16).mul(hair.uFiberDetail.clamp()) : float(0);
-  const tangent = Fn(builder => strandTangent(builder, hair, hasTangent ?? builder.geometry.hasAttribute('tangent')))();
+  const tangent = Fn(builder => strandTangent(builder, hair, hasTangent ?? builder.geometry?.hasAttribute('tangent') ?? false))();
   const shift = detail.mul(0.055).add(groove).add(strand.mul(0.19));
-  const r = safeNormalize3(tangent.add(normalView.mul(hair.uPrimaryShift.add(shift))), tangent);
-  const trt = safeNormalize3(tangent.add(normalView.mul(hair.uSecondaryShift.sub(shift.mul(1.2)))), tangent);
+  // A studio card has no normal map. Shifting its unit tangent along the
+  // orthogonal surface normal cannot collapse either lobe to zero.
+  const shifted = (amount: Node<'float'>) => {
+    const axis = tangent.add(normalView.mul(amount));
+    return hair.studioCards ? axis.normalize() : safeNormalize3(axis, tangent);
+  };
+  const r = shifted(hair.uPrimaryShift.add(shift));
+  const trt = shifted(hair.uSecondaryShift.sub(shift.mul(1.2)));
 
   // TT takes a shorter path through pigment. Lift linear luminance toward its
   // square root with one gain for all channels, preserving dye hue and black.
@@ -196,17 +225,24 @@ function fiberSurface(material: AvatarMaterial, hair: AvatarHairMaterial, weight
   };
 }
 
-function strandSpecular(t: Node<'vec3'>, h: Node<'vec3'>, exponent: Node<'float'>) {
+function strandSpecular(t: Node<'vec3'>, h: Node<'vec3'>, exponent: Node<'float'>, card: boolean) {
   const th = dot(t, h).clamp(-1, 1);
-  const sinTH = th.mul(th).oneMinus().max(1e-4).sqrt();
-  return smoothstep(-1, 0, th).mul(sinTH.pow(exponent));
+  const sinSquared = th.mul(th).oneMinus().max(1e-4);
+  // Match the ribbon lobe on overlapping cards. The half exponent consumes
+  // squared sin(theta) directly, avoiding two square roots per studio light.
+  const lobe = card ? sinSquared.pow(exponent.mul(0.5)) : sinSquared.sqrt().pow(exponent);
+  return smoothstep(-1, 0, th).mul(lobe);
 }
 
 class HairLightingModel extends AvatarLightingModel {
   private readonly hair: AvatarHairMaterial;
   private surface: ReturnType<typeof fiberSurface>;
-  private readonly cel: UniformNode<'float', number>;
+  private readonly cel: Node<'float'>;
   private readonly mask: Node<'float'> | null;
+  private readonly sharpness: Node<'float'>;
+  private readonly sheenColor: Node<'vec3'>;
+  private readonly glintColor: Node<'vec3'>;
+  private readonly cards: LightingModelDirectInput[] = [];
 
   constructor(
     hair: AvatarHairMaterial,
@@ -217,8 +253,12 @@ class HairLightingModel extends AvatarLightingModel {
     super(cel);
     this.hair = hair;
     this.surface = surface;
-    this.cel = cel;
+    this.cel = cel.clamp();
     this.mask = mask;
+    this.sharpness = hair.uSpecSharpness.max(4);
+    this.sheenColor = mix(vec3(1, 0.97, 0.92), diffuseContribution, 0.18).mul(0.24);
+    this.glintColor = diffuseContribution.mul(2.8).add(vec3(0.14, 0.09, 0.05))
+      .mul(hair.uSecondaryStrength.max(0)).mul(this.cel.mul(0.65).oneMinus());
   }
 
   override start(builder: NodeBuilder): void {
@@ -239,7 +279,8 @@ class HairLightingModel extends AvatarLightingModel {
     const light = input.lightColor as Node<'vec3'>;
     const mask = this.mask;
     if (!mask) {
-      this.directHair(input, light);
+      if (!this.hair.studioCards) this.directHair(input, light);
+      else this.cards.push(input);
       return;
     }
     // Keep the accumulators outside conditional blocks so Three initializes
@@ -257,32 +298,81 @@ class HairLightingModel extends AvatarLightingModel {
     (input.reflectedLight.directSpecular as Node<'vec3'>).addAssign(directSpecular);
   }
 
+  override indirect(builder: NodeBuilder): void {
+    // r188 calls indirect after visiting the analytic lights. Evaluate the
+    // studio's four directions together before adding the environment.
+    const lights = this.cards;
+    if (lights.length === 4) this.directCards(lights);
+    else for (const light of lights) this.directHair(light, light.lightColor as Node<'vec3'>);
+    super.indirect(builder);
+  }
+
+  private directCards(lights: LightingModelDirectInput[]): void {
+    const { hair, surface } = this;
+    const directions = lights.map(input => (input.lightDirection as Node<'vec3'>).toConst());
+    // Light colors already carry per-light attenuation and PCF visibility.
+    const rgb = lights.map(input => (input.lightColor as Node<'vec3'>).toConst());
+    const v = positionViewDirection;
+    const half = directions.map(l => cardDirection(l.add(v), surface.tangent).toConst());
+    const project = (axis: Node<'vec3'>, vectors: Node<'vec3'>[]) =>
+      vec4(dot(axis, vectors[0]!), dot(axis, vectors[1]!), dot(axis, vectors[2]!), dot(axis, vectors[3]!));
+    const nl = project(normalView, directions).toConst();
+    const lobe = (axis: Node<'vec3'>, exponent: Node<'float'>) => {
+      const d = project(axis, half).toConst();
+      const sine = d.pow2().oneMinus().max(1e-4);
+      return smoothstep(vec4(-1), vec4(0), d).mul(sine.pow(vec4(exponent.mul(0.5))));
+    };
+    const wrap = nl.add(0.32).mul(1 / 1.32).clamp();
+    const primary = lobe(surface.r, this.sharpness);
+    const secondary = lobe(surface.trt, this.sharpness.mul(0.45));
+
+    // Accumulate each lobe in light space first. Apply dye, exposure and AO
+    // once per fiber, including on both sides of the translucent undercoat.
+    const sum = (weight: Node<'vec4'>, colors: Node<'vec3'>[] = rgb) =>
+      colors[0]!.mul(weight.x).add(colors[1]!.mul(weight.y)).add(colors[2]!.mul(weight.z)).add(colors[3]!.mul(weight.w));
+    const diffuse = sum(wrap).mul(diffuseContribution).mul(1 / Math.PI);
+    const back = project(v, directions).negate().clamp().pow2();
+    const tt = back.mul(smoothstep(vec4(-0.45), vec4(0.2), nl));
+    const neutral = rgb.map(light => vec3(luminance(light)).min(light.mul(3)));
+    const transmission = mix(sum(tt, neutral), sum(tt), surface.warmth).mul(surface.rim);
+    const gate = nl.add(0.32).clamp();
+    const specular = sum(primary.mul(gate)).mul(this.sheenColor).add(sum(secondary.mul(gate)).mul(this.glintColor));
+    const { directDiffuse, directSpecular } = lights[0]!.reflectedLight;
+    (directDiffuse as Node<'vec3'>).addAssign(diffuse.add(transmission).mul(ambientOcclusion));
+    (directSpecular as Node<'vec3'>).addAssign(
+      specular.mul(hair.uAnisotropy.max(0)).mul(surface.exposure).mul(ambientOcclusion),
+    );
+  }
+
   private directHair(input: LightingModelDirectInput, lightColor: Node<'vec3'>): void {
     const { hair, surface } = this;
     const n = normalView, v = positionViewDirection, l = input.lightDirection as Node<'vec3'>;
     const h = safeNormalize3(l.add(v), surface.tangent);
     const nl = dot(n, l);
-    const cel = this.cel.clamp();
+    const cel = this.cel;
     const wrap = nl.add(0.32).div(1.32).clamp();
-    const bands = smoothstep(0.29, 0.31, wrap).mul(0.54).add(smoothstep(0.68, 0.7, wrap).mul(0.46));
-    const albedo = diffuseContribution;
-    const diffuse = albedo.mul(mix(wrap, bands, cel)).mul(1 / Math.PI);
 
     // Scheuermann's two shifted Kajiya-Kay lobes. The broad TRT reflection
     // passes through pigment twice. The narrower surface reflection stays clean.
-    const sharpness = hair.uSpecSharpness.max(4);
-    const primary = strandSpecular(surface.r, h, sharpness);
-    const secondary = strandSpecular(surface.trt, h, sharpness.mul(0.45));
-    const ring = smoothstep(0.54, 0.66, primary);
-    const sheen = mix(vec3(1, 0.97, 0.92), albedo, 0.18).mul(mix(primary, ring, cel)).mul(0.24);
-    const glint = albedo.mul(2.8).add(vec3(0.14, 0.09, 0.05))
-      .mul(secondary).mul(hair.uSecondaryStrength.max(0)).mul(cel.mul(0.65).oneMinus());
+    const card = hair.alphaMode !== 'opaque';
+    const primary = strandSpecular(surface.r, h, this.sharpness, card);
+    const secondary = strandSpecular(surface.trt, h, this.sharpness.mul(0.45), card);
+    const weights = vec2(wrap, primary).toVar();
+    // The uniform is live, but at zero the entire draw can skip the three cel bands.
+    If(cel.greaterThan(0), () => {
+      const bands = smoothstep(0.29, 0.31, weights.x).mul(0.54).add(smoothstep(0.68, 0.7, weights.x).mul(0.46));
+      const ring = smoothstep(0.54, 0.66, weights.y);
+      weights.assign(mix(weights, vec2(bands, ring), cel));
+    });
+    const diffuse = diffuseContribution.mul(weights.x).mul(1 / Math.PI);
+    const sheen = this.sheenColor.mul(weights.y);
+    const glint = this.glintColor.mul(secondary);
     const gate = nl.add(0.32).clamp().mul(surface.exposure);
     const specular = sheen.add(glint).mul(hair.uAnisotropy.max(0)).mul(gate);
 
     // Approximate Marschner TT forward scattering. Light color already includes
     // distance, spot falloff and shadows. Occlusion also suppresses buried fibers.
-    const back = dot(l.negate(), v).clamp().pow(2);
+    const back = dot(l.negate(), v).clamp().pow2();
     const light = lightColor.mul(ambientOcclusion);
     // Keep cool and silver dyes legible under warm backlights. Limit the
     // correction per channel so a saturated light cannot supply a missing hue.
@@ -316,6 +406,7 @@ export class AvatarHairMaterial extends AvatarMaterial {
   readonly depthMapChannels: 'r' | 'rgb';
   readonly tangentMode: 'auto' | 'cranial';
   readonly rootMode: 'uv' | 'height';
+  readonly studioCards: boolean;
   readonly hairMask: Node<'float'> | null;
   private readonly surface: ReturnType<typeof fiberSurface>;
 
@@ -343,6 +434,9 @@ export class AvatarHairMaterial extends AvatarMaterial {
     this.tangentMode = options.tangentMode ?? 'auto';
     this.rootMode = options.rootMode ?? 'uv';
     this.hairMask = options.hairMask?.clamp() ?? null;
+    this.studioCards = !!options.studioCards && this.alphaMode !== 'opaque' && !!this.flowMap &&
+      !this.normalMap && !this.hairMask && !options.ormMap && this.metalness === 0 && this.uCelStrength.value === 0;
+    if (this.studioCards) this.metalnessNode = float(0);
     if (options.hairCenter) this.uHairCenter.value.copy(options.hairCenter);
     if (options.hairRadii) this.uHairRadii.value.copy(options.hairRadii);
     this.uNormalTransfer.value = clamp01(options.normalTransfer ?? this.uNormalTransfer.value);
@@ -356,12 +450,15 @@ export class AvatarHairMaterial extends AvatarMaterial {
     this.uFiberDetail.value = clamp01(options.fiberDetail ?? this.uFiberDetail.value);
     this.uStrandIdVariation.value = clamp01(options.strandIdVariation ?? this.uStrandIdVariation.value);
     this.uShadowAlphaCutoff.value = clamp01(options.shadowAlphaCutoff ?? this.uShadowAlphaCutoff.value);
+    // Keep alpha independent of fiberSurface's RGB computations. Otherwise
+    // even discarded texels evaluate the strand relief and procedural grain.
+    const baseAlpha = (this.colorNode as Node<'vec4'>).a;
     this.surface = fiberSurface(this, this, this.hairMask ?? float(1));
-    if (this.alphaMode !== 'opaque') this.setupCoverage(clamp01(options.hashAlphaFloor ?? 0));
+    if (this.alphaMode !== 'opaque') this.setupCoverage(baseAlpha, clamp01(options.hashAlphaFloor ?? 0));
   }
 
-  private setupCoverage(hashFloor: number): void {
-    // Renderer._getShadowNodes in r187 multiplies map.a * colorNode.a but
+  private setupCoverage(baseAlpha: Node<'float'>, hashFloor: number): void {
+    // For alpha coverage Renderer._getShadowNodes multiplies map.a * colorNode.a but
     // ignores opacityNode. Move the shared albedo alpha to opacityNode for
     // the beauty pass, leaving the renderer's single map factor in shadows.
     const albedo = this.colorNode as Node<'vec4'>;
@@ -371,30 +468,39 @@ export class AvatarHairMaterial extends AvatarMaterial {
     const alpha = !map ? float(1) : this.map ? texture(map, uv()).a : texture(map, uv()).depth(slotLayer).a;
     const shadowFactor = Fn(builder => {
       const opacity = reference('opacity', 'float', this);
-      return this.vertexColors && builder.geometry.getAttribute('color')?.itemSize === 4
+      return this.vertexColors && builder.geometry?.getAttribute('color')?.itemSize === 4
         ? opacity.mul(attribute('color', 'vec4').a) : opacity;
     })();
     this.colorNode = Fn(builder => {
-      if ('isShadowPassMaterial' in builder.material) {
+      if (builder.material && 'isShadowPassMaterial' in builder.material) {
         return vec4(0, 0, 0, this.map ? shadowFactor : shadowFactor.mul(alpha));
       }
       return vec4(albedo.rgb, 1);
     })();
-    // Keep hashing within the edge transition. Low nonzero mip texels
-    // otherwise pop up at full brightness against the dark background.
-    let coverage = albedo.a;
-    if (this.alphaHash && hashFloor > 0) {
+    // Confine stochastic or MSAA coverage to the same narrow transition.
+    // The interior of a combed lock must cover every sample, even over white.
+    let coverage = baseAlpha;
+    if ((this.alphaHash || this.alphaToCoverage) && hashFloor > 0) {
       const start = Math.min(hashFloor, 0.96);
       // Prefilter the coverage by just under one mip. Color and strand
       // relief still use the original footprint, as does shadow coverage.
-      const matte = this.map ? texture(this.map, uv()).bias(float(0.8)).a : albedo.a;
+      const matte = this.map ? texture(this.map, uv()).bias(float(0.8)).a : baseAlpha;
       coverage = smoothstep(start, start + 0.04, matte);
+      // r188 runs maskNode before diffuse color and the stochastic threshold.
+      // Transparent gutters cannot pass either test, so reject them up front.
+      this.maskNode = coverage.greaterThan(0);
+      if (this.alphaMode === 'mask') {
+        // r188 would widen the ramp again with fwidth(alphaTest). Use the
+        // authored, unbiased cutoff only in the single-sample shadow pass.
+        this.maskShadowNode = alpha.mul(shadowFactor).greaterThan(this.alphaTest);
+        this.alphaTest = 0;
+      }
     }
     this.opacityNode = materialOpacity.mul(coverage);
     if (this.alphaMode === 'blend') {
       // MRT velocity does not blend. Empty texels must leave the visible
       // surface's vector intact. Three applies COLOR_0.a to beauty separately.
-      this.maskNode = albedo.a.mul(shadowFactor).greaterThan(1 / 255);
+      this.maskNode = baseAlpha.mul(shadowFactor).greaterThan(1 / 255);
     }
     // The shadow override copies alphaTest, but neither alphaHash nor
     // alphaToCoverage. maskShadowNode discards depth without requiring
@@ -405,7 +511,7 @@ export class AvatarHairMaterial extends AvatarMaterial {
   }
 
   protected override setupBindNormal(builder: NodeBuilder): void {
-    transferNormal(this, this.hairMask ?? float(1), builder.geometry.hasAttribute('proxyNormal'));
+    transferNormal(this, this.hairMask ?? float(1), builder.geometry?.hasAttribute('proxyNormal') ?? false);
   }
 
   override tintAlbedo(base: Node<'vec4'>, rgba: Node<'vec4'>): Node<'vec4'> {

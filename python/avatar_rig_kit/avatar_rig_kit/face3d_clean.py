@@ -19,7 +19,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from avatar_rig_kit._face3d import check_paths, load_config, mix, open_base, ramp
-from avatar_rig_kit._face3d_parts import LinedFace, classify
+from avatar_rig_kit._face3d_parts import classify
 from avatar_rig_kit._face3d_texture import (
     dilate_mask,
     encode_png,
@@ -132,198 +132,6 @@ def harmonic_inpaint(
     return out
 
 
-def iris_color(pts, cfg, sign):
-    """Restore the warm/cool iris gradients in local polar coordinates."""
-    a, b = cfg["center"]
-    rx, rz = cfg["radii"]
-    u, v = (pts[:, 0] - sign * a) / rx, (pts[:, 2] - b) / rz
-    ink, deep, jewel, glow = cfg["left" if sign > 0 else "right"]
-    r = np.hypot(u, v)
-    angle = np.arctan2(v, u)
-    base = mix(deep, jewel, ramp(0.62, -0.13, v))
-    base = mix(base, glow, ramp(-0.05, -0.84, v))
-    rays = 0.48 * np.sin(29 * angle + 6 * r) + 0.28 * np.cos(41 * angle - 13 * r) + 0.24 * np.cos(16 * angle)
-    base += (13 * rays * np.exp(-(((r - 0.70) / 0.19) ** 2)))[:, None]
-    base = mix(base, ink, 0.65 * ramp(0.22, 0.96, v))
-    base = mix(base, deep, 0.69 * ramp(0.76, 0.96, r))
-    base = mix(base, ink, ramp(0.885, 0.988, r))
-    px, pz = cfg["pupil"]
-    pupil = np.hypot(u / px, (v - 0.035) / pz)
-    base = mix(base, deep, 0.45 * ramp(1.55, 0.96, pupil))
-    base = mix(base, np.array(ink) * 0.63, ramp(1.1, 0.89, pupil))
-    moon = np.exp(-(((r - 0.66) / 0.054) ** 2)) * ramp(-0.31, -0.63, v)
-    base = mix(base, [255, 254, 221], 0.51 * moon)
-    # Underlight and pinpoint flecks. The larger reflections are actual discs.
-    for dx, dz, w, h, k in [
-        (0.36, -0.56, 0.092, 0.062, 0.94),
-        (0.54, -0.38, 0.04, 0.06, 0.94),
-        (-0.49, -0.45, 0.056, 0.04, 0.78),
-        (0.23, 0.42, 0.063, 0.046, 0.9),
-    ]:
-        base = mix(base, [255] * 3, k * ramp(1.3, 0.5, np.hypot((u - dx) / w, (v - dz) / h)))
-    return base
-
-
-def complexion(pts, ring, lip_dist, cfg):
-    c = cfg["clean"]
-    x, y, z = pts.T
-    x = np.abs(x)
-
-    def spot(center, radii):
-        return np.exp(-(((x - center[0]) / radii[0]) ** 2) - ((z - center[1]) / radii[1]) ** 2)
-
-    # Reconstruct a continuous low-frequency complexion across UV cuts, even
-    # under the fringe. Local tints have independent falloff in physical space.
-    depth = ramp(-200, -78, y)
-    base = mix(c["skin"], c["temple"], 0.60 * depth + 0.18 * ramp(1350, 1440, z))
-    base = mix(base, c["neck"], ramp(1247, 1225, z))
-    base = mix(base, c["cheek"], c["blush"] * spot(c["cheek_center"], c["cheek_radius"]))
-    base = mix(base, [253, 176, 150], 0.30 * spot(c["nose"], [9, 6]))
-    base = mix(base, [184, 107, 88], 0.47 * spot(c["nose"], [1.12, 1.32]))
-    base = mix(base, [255, 251, 239], 0.50 * spot([0, c["nose"][1] + 3.3], [1.33, 2.24]))
-    # Lip colour follows the chart edge, not the normal of the folded seam.
-    lip = spot([0, cfg["mouth"]["center"][2]], [16.0, 4.8]) * ramp(-179, -195, y)
-    base = mix(base, c["lip"], 0.31 * lip)
-    end = cfg["mouth"]["corner"]
-    taper = 1 - 0.80 * ramp(end - 2.7, end + 0.55, x)
-    base = mix(base, c["lip_line"], 0.93 * taper * ramp(1.95, 0.03, lip_dist))
-    rim = ring - cfg["eye"]["sclera_rings"]
-    shadow = ramp(cfg["eye"]["center"][1] - 8.3, cfg["eye"]["center"][1] + 22.7, z)
-    sclera = mix(c["sclera"], c["sclera_shadow"], shadow)
-    base = mix(base, [183, 91, 85], 0.54 * np.exp(-(((rim - 1.36) / 0.78) ** 2)))
-    return mix(sclera, base, ramp(0.72, 1.31, rim))
-
-
-def paint(name, pts, attrs, cfg):
-    c = cfg["clean"]
-    x, y, _ = pts.T
-    rough = c["matte"]
-    if name == "skin":
-        rgb = complexion(pts, attrs[:, 0], attrs[:, 1], cfg)
-    elif name == "iris":
-        rgb = iris_color(pts, cfg["eye"], np.sign(x.mean()))
-        rough = c["iris_roughness"]
-    elif name in ("glint", "back_glint"):
-        rgb = [255] * 3
-    elif name == "lash":
-        rgb = mix(c["lash"], [102, 34, 35], 0.63 * ramp(59, 93, abs(x)))
-    elif name == "teeth":
-        rgb = mix(c["enamel"], [204, 136, 139], 0.75 * ramp(-189, -174, y))
-    elif name == "tongue":
-        rgb = mix(c["tongue"], [145, 37, 64], ramp(-187, -156, y))
-        rgb = mix(
-            rgb, [255, 179, 175], 0.54 * np.exp(-(((y + 183) / 3.8) ** 2) - ((abs(x) - 3.5) / 2.1) ** 2)
-        )
-    elif name == "cavity":
-        rgb = mix(c["cavity"], [131, 46, 54], 0.6 * ramp(-170, -195, y))
-    elif name == "back_eye":
-        rgb = c["sclera"]
-    else:
-        rgb = c[name]
-    return rgb, round(rough * 255)
-
-
-def lip_distance(face, pixels, tags):
-    """Distance to the open UV boundary in texels, independent of edge length.
-
-    Two loops can share a position on the welded input yet have different
-    coordinates along the lip. Use the boundary of the skin chart itself.
-    """
-    n = face.cfg["clean"]["size"]
-    junction = set(np.intersect1d(face.skin, face.cavity))
-    edges = []
-    for fi in face.skin_faces:
-        ids = face.faces[fi]
-        for a, b in zip(ids, ids[1:] + ids[:1]):
-            if face.vert[a] in junction and face.vert[b] in junction:
-                edges.append((a, b))
-    lines = face.uv[edges] * n
-    d = np.full(len(pixels), 1.0e4)
-    uv = np.column_stack((pixels % n, pixels // n)) + 0.5
-    ids = np.flatnonzero(
-        (tags == "skin")
-        & np.all(uv >= lines.min((0, 1)) - 4, axis=1)
-        & np.all(uv <= lines.max((0, 1)) + 4, axis=1)
-    )
-    for a, b in lines:
-        edge = b - a
-        delta = uv[ids] - a
-        t = np.clip((delta @ edge) / max(edge @ edge, 1.0e-12), 0, 1)
-        d[ids] = np.minimum(d[ids], np.linalg.norm(delta - t[:, None] * edge, axis=1))
-    return d
-
-
-def _paint_charts(face):
-    """Sample visible charts and edge padding via closest barycentric projection.
-
-    Padding seeds include subpixel triangles. Interior samples always take
-    priority over the margin of a different island.
-    """
-    size = face.cfg["clean"]["size"]
-    uv = face.uv * size
-    steps = face.cfg["clean"]["padding"]
-    # Store only the triangle number and barycentrics for each accepted sample.
-    triangles = np.array([tri.loops[:] for tri in face.me.loop_triangles])
-    labels = face.chart[[tri.polygon_index for tri in face.me.loop_triangles]]
-    dist = np.full(size * size, np.inf, np.float32)
-    tri = np.full(size * size, -1, np.int32)
-    weight = np.empty((size * size, 3), np.float32)
-    for j in np.flatnonzero(labels != "rigid"):
-        a, b, c = corners = uv[triangles[j]]
-        i0, j0 = np.maximum(np.floor(corners.min(0)).astype(int) - steps, 0)
-        i1, j1 = np.minimum(np.ceil(corners.max(0)).astype(int) + steps, size)
-        yy, xx = np.mgrid[j0:j1, i0:i1].reshape(2, -1)
-        ii = yy * size + xx
-        samples = np.column_stack((xx + 0.5, yy + 0.5))
-        ab, ac = b - a, c - a
-        det = ab[0] * ac[1] - ab[1] * ac[0]
-        if abs(det) < 1e-9:
-            continue
-        dx, dy = (samples - a).T
-        u, w = (dx * ac[1] - dy * ac[0]) / det, (dy * ab[0] - dx * ab[1]) / det
-        bary = np.column_stack((1 - u - w, u, w))
-        # Euclidean distance to the nearest edge if outside.
-        outside = bary.min(1) < 0
-        d = np.zeros(len(ii))
-        if outside.any():
-            q = samples[outside]
-            best = np.full(len(q), np.inf)
-            value = np.zeros((len(q), 3))
-            for k in range(3):
-                other = (k + 1) % 3
-                edge = corners[other] - corners[k]
-                delta = q - corners[k]
-                t = np.clip((delta @ edge) / (edge @ edge), 0, 1)
-                err = ((delta - t[:, None] * edge) ** 2).sum(1)
-                mask = err < best
-                best[mask] = err[mask]
-                value[mask] = 0
-                value[mask, k] = 1 - t[mask]
-                value[mask, other] = t[mask]
-            d[outside] = best
-            bary[outside] = value
-        use = (d < dist[ii]) & (d <= steps**2)
-        pos = ii[use]
-        dist[pos], tri[pos], weight[pos] = d[use], j, bary[use]
-
-    pixels = np.flatnonzero(tri >= 0)
-    corners = triangles[tri[pixels]]
-    ids = face.vert[corners]
-    w = weight[pixels]
-    pts = np.einsum("ij,ijk->ik", w, face.p[ids])
-    tags = labels[tri[pixels]]
-    attrs = np.column_stack(((face.eye_ring[ids] * w).sum(1), lip_distance(face, pixels, tags)))
-    rgb = np.zeros((len(pixels), 3))
-    rough = np.zeros(len(pixels), np.uint8)
-    for name in sorted(set(tags)):
-        mask = tags == name
-        for side in [1, -1] if name == "iris" else [0]:
-            sel = mask & (pts[:, 0] * side >= 0)
-            rgb[sel], rough[sel] = paint(name, pts[sel], attrs[sel], face.cfg)
-    sclera = (tags == "back_eye") | ((tags == "skin") & (attrs[:, 0] <= face.cfg["eye"]["sclera_rings"]))
-    return pixels, np.clip(rgb.round(), 0, 255).astype(np.uint8), rough, sclera
-
-
 def stylized_porcelain_flatten(nrm, rgh, mtl, mask, clean):
     """Set the requested cel finish only on the supplied shell and UV gutter."""
     nrm[mask] = (128, 128, 255)
@@ -371,13 +179,10 @@ def _local_residual(values, domain, radius):
 
 
 def _defects(face, rgb, nrm, rgh, mtl, xyz, editable):
-    """Classify PBR outliers independently from the cel albedo thresholds."""
+    """Classify local PBR outliers independently of skin tone."""
     c = face.cfg["clean"]
     rf, gf, bf = rgb.astype(np.float32).transpose(2, 0, 1)
     lum = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf
-    rg, gb = rf - gf, gf - bf
-    sx, sy, sz = xyz.transpose(2, 0, 1)
-    sx = sx - face.mid
     dev = np.linalg.norm(nrm.astype(np.float32) - np.array([128, 128, 255], np.float32), axis=2)
     rough = rgh.astype(np.float32) / 255
     near = np.zeros_like(editable)
@@ -385,70 +190,17 @@ def _defects(face, rgb, nrm, rgh, mtl, xyz, editable):
         near = _projection_mask(face, xyz, editable, c.get("glasses_band_mm", 6.5))
     n_limit = c.get("normal_defect_thresh", 7.5)
     r_limit = c.get("roughness_defect_thresh", 0.72)
-    if (
-        face.cfg["version"] == 2
-        or face.cfg["rig"]["shader_mode"] == "stylized-pbr"
-        or not c["stylized_porcelain_flatten"]
-    ):
-        # A curved normal map and globally satin finish are valid skin. Use
-        # local evidence for scars and glossy rings, independent of skin tone.
-        radius = max(1, int(c.get("local_radius_px", 5)))
-        nr = _local_residual(dev, editable, radius)
-        rr = _local_residual(rough, editable, radius)
-        lr = _local_residual(lum, editable, radius)
-        normal = editable & (nr >= n_limit)
-        gloss = editable & (rough < r_limit) & (rr < -c.get("roughness_drop", 0.12))
-        glasses = near & ((lr < -c.get("glasses_lum_drop", 6.5)) | (nr > 4) | (rr < -0.06))
-        hair = editable & (lr < -c.get("forehead_lum_drop", 6.5)) & ((nr > 4) | (rr < -0.06))
-        speck = editable & (_local_residual(mtl.astype(np.float32), editable, radius) > 24)
-    else:
-        # Original matte reference palette. Keep both blush fields intact.
-        ref = editable & (dev < 3) & (rough > 0.82) & (sz > 1285) & (sz < 1330) & (sy < -175) & (lum > 215)
-        baseline = float(np.median(lum[ref])) if ref.any() else 227.0
-        blush = (
-            editable
-            & (sz >= 1320)
-            & (sz <= 1358)
-            & (abs(sx) >= 24)
-            & (abs(sx) <= 66)
-            & (sy < -172)
-            & (rf >= 226)
-            & (rg >= 17.5)
-            & (gb <= 9.5)
-            & (dev < 6)
-        )
-        normal = editable & (dev >= n_limit)
-        glasses = (
-            near
-            & ~blush
-            & (sy < -165)
-            & (sz > 1310)
-            & (sz < 1415)
-            & (
-                (lum < baseline - c.get("glasses_lum_drop", 6.5))
-                | (rg < c.get("glasses_rg_min", 15.5))
-                | (gb > c.get("glasses_gb_max", 10.5))
-                | (dev >= 5)
-            )
-        )
-        gloss = editable & ~blush & (rough < r_limit) & ((lum < baseline - 8.5) | (rg < 15) | (gb > 10.5))
-        zone = (
-            (sz >= c.get("forehead_z_mm", 1384))
-            | (abs(sx) >= c.get("temple_x_mm", 62))
-            | (sy >= c.get("rear_y_mm", -166))
-        )
-        hair = (
-            editable
-            & zone
-            & (
-                (lum < baseline - c.get("forehead_lum_drop", 6.5))
-                | (rf < 230)
-                | (rg < 14)
-                | (dev >= 5)
-                | (rough < 0.76)
-            )
-        )
-        speck = editable & ((lum < 208) | ((gb > 12.5) & (rg < 15)))
+    # A curved normal map and globally satin finish are valid skin. Use
+    # local evidence for scars and glossy rings, independent of skin tone.
+    radius = max(1, int(c.get("local_radius_px", 5)))
+    nr = _local_residual(dev, editable, radius)
+    rr = _local_residual(rough, editable, radius)
+    lr = _local_residual(lum, editable, radius)
+    normal = editable & (nr >= n_limit)
+    gloss = editable & (rough < r_limit) & (rr < -c.get("roughness_drop", 0.12))
+    glasses = near & ((lr < -c.get("glasses_lum_drop", 6.5)) | (nr > 4) | (rr < -0.06))
+    hair = editable & (lr < -c.get("forehead_lum_drop", 6.5)) & ((nr > 4) | (rr < -0.06))
+    speck = editable & (_local_residual(mtl.astype(np.float32), editable, radius) > 24)
     signals = {"normal": normal, "glasses": glasses, "rough_bleed": gloss, "hair": hair, "speck": speck}
     mask = dilate_mask(np.logical_or.reduce(list(signals.values())), c.get("defect_dilate_px", 3)) & editable
     return mask, {f"sig_{name}_texels": int(m.sum()) for name, m in signals.items()}
@@ -599,32 +351,7 @@ def clean_pbr_maps(obj, cfg: dict, diag_dir: Path | None = None) -> dict:
         "parts": {},
     }
 
-    # Fused charts have authored object-space tints and exact edge padding.
-    # Only apply that complete repaint when explicitly using the cel finish.
-    legacy_palette = face.cfg["version"] == 1 and face.cfg["rig"]["shader_mode"] == "cel"
-    if isinstance(face, LinedFace) and legacy_palette and flatten:
-        if (w, h) != (c["size"], c["size"]):
-            raise ValueError("Atlas dimensions differ from clean.size")
-        idx, color, rough, sclera = _paint_charts(face)
-        mask = np.zeros((h, w), bool)
-        mask.flat[idx] = True
-        stylized_porcelain_flatten(nrm, rgh, mtl, mask, c)
-        rgh.flat[idx] = rough
-        stats.update(flatten_texels=len(idx), skin_texels=len(idx))
-        if repair:
-            paint_mask = ~sclera | c["clean_sclera"]
-            if diag_dir:
-                y, x = np.divmod(idx, w)
-                crop = np.s_[y.min() : y.max() + 1, x.min() : x.max() + 1]
-                before = rgb[crop].copy()
-            rgb.reshape(-1, 3)[idx[paint_mask]] = color[paint_mask]
-            stats["painted_chart_texels"] = int(paint_mask.sum())
-            stats["sclera_texels"] = int((paint_mask & sclera).sum())
-            if diag_dir:
-                pinned = np.zeros_like(mask)
-                pinned.flat[idx[~paint_mask]] = True
-                _diagnostics(diag_dir, before, rgb[crop], mask[crop] & ~pinned[crop], pinned[crop])
-    elif repair or flatten:
+    if repair or flatten:
         shell = face.shell_set
         other, _ = rasterize_uv_triangles(me, set(range(len(me.vertices))) - shell, w, h)
         if repair:

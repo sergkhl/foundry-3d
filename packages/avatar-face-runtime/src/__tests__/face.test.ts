@@ -9,7 +9,7 @@ import {
   STYLIZED_EXTRA_MORPHS, clamp01, composeAvatarFaceFrame, createEmptyAudioFaceFrame,
   createZeroArkitWeights, hasArkitMorphSet, projectUnifiedFrameToArkit52,
   type ArkitName, type UnifiedFaceFrame,
-} from '../index.js';
+} from '../index.ts';
 
 function neutral() {
   return {

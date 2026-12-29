@@ -1,8 +1,7 @@
 import {
   ClampToEdgeWrapping, Color, DataTexture, LinearFilter, LinearSRGBColorSpace, Matrix4,
-  MeshStandardMaterial, MeshStandardNodeMaterial, PhysicalLightingModel,
-  RGBAFormat, UnsignedByteType, Vector2, Vector3, Vector4, type ColorRepresentation, type LightingModelDirectInput,
-  type Material, type Node, type NodeBuilder, type Texture, type TextureNode,
+  MeshStandardMaterial, RGBAFormat, UnsignedByteType, Vector2, Vector3, Vector4,
+  type ColorRepresentation, type LightingModelDirectInput, type Material, type Node, type NodeBuilder, type Texture, type TextureNode,
 } from 'three/webgpu';
 import {
   D_GGX, F_Schlick, Fn, V_GGX_SmithCorrelated, ambientOcclusion, cameraViewMatrix, diffuseContribution,
@@ -10,7 +9,7 @@ import {
   overrideNode, positionGeometry, positionView, positionViewDirection, positionWorld, roughness, smoothstep,
   specularColorBlended, specularF90, texture, textureLoad, textureSize, uniform, uv, vec2, vec3, vec4,
 } from 'three/tsl';
-import { assertTextureFormat } from './avatarMaterialNodes.js';
+import { StudioLightingModel, StudioStandardNodeMaterial, assertTextureFormat } from './avatarMaterialNodes.ts';
 
 /** World units are meters. The projection uses WebGPU depth in [0, 1]. */
 export interface RimDepthTransmissionConfig {
@@ -154,11 +153,10 @@ export function createPreIntegratedSkinLutTexture(): DataTexture {
   return lut;
 }
 
-// Use r187's distribution and correlated Smith visibility for both lobes,
+// Use Three's distribution and correlated Smith visibility for both lobes,
 // sharing the same safely normalized half vector and dielectric Fresnel.
-function ggx(r: Node<'float'>, dotNH: Node<'float'>, dotNL: Node<'float'>, dotNV: Node<'float'>) {
-  const alpha = r.clamp(0.045, 1).pow2();
-  // r187 declares the BSDF functions as untyped OperatorNode results.
+function ggx(alpha: Node<'float'>, dotNH: Node<'float'>, dotNL: Node<'float'>, dotNV: Node<'float'>) {
+  // The BSDF functions are declared as untyped OperatorNode results.
   const distribution = D_GGX({ alpha, dotNH }) as Node as Node<'float'>;
   const visibility = V_GGX_SmithCorrelated({ alpha, dotNL, dotNV }) as Node as Node<'float'>;
   return distribution.mul(visibility);
@@ -172,7 +170,7 @@ function reorient(base: Node<'vec3'>, detail: Node<'vec3'>) {
 }
 
 function dimensions(map: TextureNode) {
-  // TextureSizeNode returns uvec2 for 2D textures, untyped in @types/three r187.
+  // TextureSizeNode returns uvec2 for 2D textures, untyped in @types/three.
   return vec2(textureSize(map) as Node as Node<'uvec2'>);
 }
 
@@ -182,7 +180,14 @@ function lipMask(packed: Node<'vec4'>) {
   return smoothstep(0.68, 0.88, packed.a).mul(glossy.max(smoothstep(0.83, 0.97, packed.a)));
 }
 
-function detailNodes(skin: RealisticSkinMaterial, packed: Node<'vec4'>, lips: Node<'float'>) {
+interface SkinDetail {
+  ao: Node<'float'>;
+  surfaceRoughness: Node<'float'>;
+  normal: Node<'vec3'>;
+}
+
+function detailNodes(skin: RealisticSkinMaterial, packed: Node<'vec4'>, lips: Node<'float'>):
+  SkinDetail & { creaseShade?: Node<'float'>; withoutPores?: SkinDetail } {
   const scale = uniform(skin.normalScale).mul(skin.uPoreNormalStrength.max(0));
   const baseMap = skin.normalMap && texture(skin.normalMap, uv());
   let ao = mix(float(1), packed.r, skin.uCavityStrength.clamp());
@@ -211,13 +216,17 @@ function detailNodes(skin: RealisticSkinMaterial, packed: Node<'vec4'>, lips: No
     // A high signal is a depression. Its positive gradient tilts the normal inward.
     const strength = skin.uWrinkleStrength.clamp();
     const crevice = center.clamp().mul(strength);
-    tangent = reorient(tangent, vec3(vec2(dx, dy).mul(strength), 1).normalize());
+    // RNM is linear in the detail vector up to its final normalization.
+    tangent = reorient(tangent, vec3(vec2(dx, dy).mul(strength), 1));
     surfaceRoughness = surfaceRoughness.add(crevice.mul(0.12));
     ao = ao.mul(crevice.mul(0.36).oneMinus());
     // Indirect AO alone gets lost under the key. Keep the diffuse shadow
     // inside the crease, with a linear response to each live ARKit weight.
     creaseShade = dot(mask.pow2(), weights).clamp().mul(strength).mul(0.4).oneMinus();
   }
+  // Keep a branch of the graph before the pore lookup. A zero strength
+  // uniform alone still samples the tile and evaluates its gradients and RNM.
+  const withoutPores = { ao, surfaceRoughness, normal: normalMap(tangent.mul(0.5).add(0.5)) };
   if (skin.microPoreMap) {
     const tiled = uv().mul(skin.uMicroPoreTiling.max(0.01));
     // Use unwrapped gradients so mip selection remains continuous at tile seams
@@ -235,9 +244,9 @@ function detailNodes(skin: RealisticSkinMaterial, packed: Node<'vec4'>, lips: No
     tangent = reorient(tangent, detail);
     ao = ao.mul(mix(float(1), pores.b, amount.mul(skin.uCavityStrength.clamp())));
     surfaceRoughness = surfaceRoughness.add(pores.a.mul(amount).mul(0.10));
+    return { ao, surfaceRoughness, creaseShade, withoutPores, normal: normalMap(tangent.mul(0.5).add(0.5)) };
   }
-  // Let r187 handle both authored tangents and the derivative TBN fallback.
-  return { ao, surfaceRoughness, creaseShade, normal: normalMap(tangent.mul(0.5).add(0.5)) };
+  return { ...withoutPores, creaseShade };
 }
 
 function rimTransmission(skin: RealisticSkinMaterial, map: TextureNode, thickness: Node<'float'>) {
@@ -306,18 +315,23 @@ function skinSurface(skin: RealisticSkinMaterial, packed: Node<'vec4'>) {
   const wet = skin.lipZone.mul(skin.uLipWetStrength.clamp()).mul(mix(0.35, 1, edge.max(packed.a)));
   const coated = mix(skin.uSecondaryRoughness, skin.uLipWetRoughness, wet.mul(3).min(1));
   const secondary = mix(coated, roughness, dryDown);
+  // The area-light broadening is already in squared-roughness space.
+  // Share the GGX slopes across all lights without sqrt then squaring again.
+  const dry = wet.oneMinus();
+  const broadAlpha = roughness.mul(roughness).add(dry.mul(0.010)).clamp(0.045 ** 2, 1);
+  const oilAlpha = secondary.mul(secondary).add(dry.mul(0.014)).clamp(0.045 ** 2, 1);
   const nv = dot(normalView, positionViewDirection).clamp();
   // Cavity AO in the indirect BRDF alone leaves a hard glint where the
   // raking light catches the underside of the nostril. Filter both GGX lobes.
   const cavity = smoothstep(0.95, 1, packed.r).oneMinus().mul(skin.uCavityStrength.clamp());
   const specVisibility = smoothstep(0.48, 0.86, nv).oneMinus().mul(cavity).mul(0.76).oneMinus();
-  const velvet = skin.uPeachFuzzColor.rgb.mul(nv.oneMinus().pow(4))
+  const velvet = skin.uPeachFuzzColor.rgb.mul(nv.oneMinus().pow2().pow2())
     .mul(skin.uPeachFuzzStrength.clamp()).mul(ambientOcclusion).mul(skin.lipZone.oneMinus());
   const rim = skin.rimDepthNode && rimTransmission(skin, skin.rimDepthNode, packed.b);
-  return { tint, wrap, curvature, weight, oil: mix(oil, float(1), wet), secondary, wet, innerLip, nv, specVisibility, velvet, rim };
+  return { tint, wrap, curvature, weight, oil: mix(oil, float(1), wet), broadAlpha, oilAlpha, innerLip, nv, specVisibility, velvet, rim };
 }
 
-export class RealisticSkinLightingModel extends PhysicalLightingModel {
+export class RealisticSkinLightingModel extends StudioLightingModel {
   private readonly skin: RealisticSkinMaterial;
   private readonly surface: ReturnType<typeof skinSurface>;
 
@@ -345,7 +359,8 @@ export class RealisticSkinLightingModel extends PhysicalLightingModel {
     // The endpoint samples are at texel centers. This LUT has only level zero.
     const lut = texture(skin.skinLutMap, lutUV.mul((LUT_SIZE - 1) / LUT_SIZE).add(0.5 / LUT_SIZE), 0);
     const cosine = mix(vec3(nl.clamp()), lut.rgb, s.weight);
-    let rim = nl.negate().clamp().mul(dot(l.negate(), v).clamp().pow(3));
+    const backlit = dot(l.negate(), v).clamp();
+    let rim = nl.negate().clamp().mul(backlit.pow2().mul(backlit));
     if (s.rim) {
       // The measured rim replaces the matching light's approximate backscatter, and
       // suppresses unoccluded analytic backscatter from high hair-rim kickers behind the groom.
@@ -365,12 +380,9 @@ export class RealisticSkinLightingModel extends PhysicalLightingModel {
     // Partition the reflected energy between the two microfacet populations, applying
     // subtle sphere-area roughness broadening on dry/satin skin so directional studio
     // lights read like a soft ~30 deg octabox while wet lip meniscus stays crisp.
-    // PhysicalLightingModel.start supplies r187's multi-scattering compensation.
-    const dryMask = s.wet.oneMinus();
-    const areaBroad = roughness.mul(roughness).add(dryMask.mul(0.010)).sqrt().min(1);
-    const areaOil = s.secondary.mul(s.secondary).add(dryMask.mul(0.014)).sqrt().min(1);
-    const broad = ggx(areaBroad, dotNH, dotNL, s.nv);
-    const oil = ggx(areaOil, dotNH, dotNL, s.nv);
+    // PhysicalLightingModel.start supplies the multi-scattering compensation.
+    const broad = ggx(s.broadAlpha, dotNH, dotNL, s.nv);
+    const oil = ggx(s.oilAlpha, dotNH, dotNL, s.nv);
     const specular = fresnel.mul(mix(broad, oil, s.oil)).mul(this.multiScatteringCompensation as Node<'vec3'>);
     const directSpecular = input.reflectedLight.directSpecular as Node<'vec3'>;
     directSpecular.addAssign(specular.mul(light).mul(dotNL).mul(s.specVisibility));
@@ -399,7 +411,7 @@ function unit(v: number): number {
 }
 
 /** Opaque skin. All supplied textures and the shared default LUT are borrowed. */
-export class RealisticSkinMaterial extends MeshStandardNodeMaterial {
+export class RealisticSkinMaterial extends StudioStandardNodeMaterial {
   readonly isRealisticSkinMaterial = true;
   readonly uSssStrength = uniform(0.55).setName('uSssStrength');
   readonly uSssWrap = uniform(0.42).setName('uSssWrap');
@@ -439,6 +451,8 @@ export class RealisticSkinMaterial extends MeshStandardNodeMaterial {
   rimDepthNode: TextureNode | null = null;
   private rimStrength = 0.85;
   private packed!: Node<'vec4'>;
+  private detail!: ReturnType<typeof detailNodes>;
+  private poresEnabled = true;
 
   constructor(options: RealisticSkinMaterialOptions = {}) {
     super();
@@ -496,22 +510,36 @@ export class RealisticSkinMaterial extends MeshStandardNodeMaterial {
     const projected = this.map && texture(this.map, uv()).rgb;
     this.lipZone = lipMask(packed);
     const base = projected ? albedo.mul(projected) : albedo;
-    const detail = detailNodes(this, packed, this.lipZone);
+    const detail = this.detail = detailNodes(this, packed, this.lipZone);
     const color = base.mul(mix(vec3(1), vec3(1.07, 1.01, 1.10), this.lipZone.mul(this.lipGlossScale)));
     this.colorNode = detail.creaseShade ? color.mul(detail.creaseShade) : color;
-    this.normalNode = detail.normal;
-    this.aoNode = detail.ao;
-    this.roughnessNode = detail.surfaceRoughness.clamp();
-    // r187 EnvironmentNode uses normalWorld for PMREM irradiance and normalView
+    this.applySkinDetail();
+    // EnvironmentNode uses normalWorld for PMREM irradiance and normalView
     // for reflected radiance. This also smooths hemisphere and SH probe lighting.
     this.contextNode = overrideNode(normalWorld, this.diffuseNormal.transformNormalByInverseViewMatrix(cameraViewMatrix));
   }
 
+  private applySkinDetail(): void {
+    const detail = this.poresEnabled ? this.detail : this.detail.withoutPores ?? this.detail;
+    this.normalNode = detail.normal;
+    this.aoNode = detail.ao;
+    this.roughnessNode = detail.surfaceRoughness.clamp();
+  }
+
+  /** Switch the three correlated pore channels together, preserving oral and crease shading. */
+  setMicroPoreEnabled(enabled: boolean): void {
+    if (!this.detail.withoutPores || this.poresEnabled === enabled) return;
+    this.poresEnabled = enabled;
+    this.applySkinDetail();
+    this.needsUpdate = true;
+  }
+
   override copy(source: Material): this {
     if (!(source instanceof RealisticSkinMaterial)) return super.copy(source);
-    // r187 NodeMaterial.copy calls Texture.copy on existing textures (including
+    // NodeMaterial.copy calls Texture.copy on existing textures (including
     // the singleton) and aliases uniform nodes. Copy standard state and rewire.
     MeshStandardMaterial.prototype.copy.call(this, source);
+    this.envNode = source.envNode;
     Object.assign(this, {
       ormSssMap: source.ormSssMap, skinLutMap: source.skinLutMap, microPoreMap: source.microPoreMap,
       microPoreMaskMap: source.microPoreMaskMap, wrinkleMap: source.wrinkleMap,
@@ -532,6 +560,7 @@ export class RealisticSkinMaterial extends MeshStandardNodeMaterial {
     this.uRimDepthNearFar.value.copy(source.uRimDepthNearFar.value);
     this.uRimLightViewProj.value.copy(source.uRimLightViewProj.value);
     this.rimStrength = source.rimStrength;
+    this.poresEnabled = source.poresEnabled;
     this.rimDepthNode = source.rimDepthMap && texture(source.rimDepthMap);
     this.setupSkinNodes();
     this.needsUpdate = true;

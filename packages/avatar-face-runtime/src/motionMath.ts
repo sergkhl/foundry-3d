@@ -1,4 +1,4 @@
-import { clamp01 } from './arkitNames.js';
+import { clamp01 } from './arkitNames.ts';
 
 export function smooth(u: number): number {
   const t = clamp01(u);

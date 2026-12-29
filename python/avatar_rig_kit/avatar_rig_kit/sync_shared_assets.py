@@ -12,7 +12,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from ._gltf import _chunks
+from ._gltf import read_glb_chunks
 from .asset_library import (
     _asset_path,
     _validate_catalog,
@@ -23,11 +23,11 @@ from .asset_library import (
 )
 
 _ROOT = Path(__file__).resolve().parents[3]
-_HERO = "protagonist-human-v1"
-_NEKO = "neko-scholar-v1"
-_JACKET = "explorer-tech-jacket-v1"
-_GOGGLES = "forehead-goggles-v1"
-_HAIR = "protagonist-hair-v1"
+_HERO = "protagonist-human"
+_NEKO = "neko-scholar"
+_JACKET = "explorer-tech-jacket"
+_GOGGLES = "forehead-goggles"
+_HAIR = "protagonist-hair"
 _TIERS = ("desktop", "mobile")
 
 # Verified locomotion and hair release. Use its UTC commit time so a restored
@@ -50,11 +50,11 @@ _EXTERNAL_SHA = {
 }
 # Wave 2 bake time. No private input paths or directory scans enter the promotion.
 _TUTORS_AT = "2026-12-26T15:15:38Z"
-_REALISTIC = "realistic-female-v1"
+_REALISTIC = "realistic-female"
 _TUTOR_GLBS = {
-    "neko-scholar-bust-v1": "neko_scholar_bust_v1.glb",
-    "stylized-human-bust-v1": "stylized_human_bust_v1.glb",
-    _REALISTIC: "realistic_female_v1.glb",
+    "neko-scholar-bust": "neko_scholar_bust.glb",
+    "stylized-human-bust": "stylized_human_bust.glb",
+    _REALISTIC: "realistic_female.glb",
 }
 
 
@@ -256,15 +256,10 @@ def _wearable_sources(plan: _Promotion, root: Path) -> None:
         "source_tint_ktx2": "w1_tint_mask.ktx2",
         "source_delete_json": "w1_delete_group.json",
         "protagonist_basis": "support/protagonist_basis.npz",
-        "mpfb2_basis": "support/mpfb2_basis.npz",
         "w1_cage": "w1_jacket.cage.bin",
         "w2_cage": "w2_jacket.cage.bin",
         "w1_glb_basis": "support/w1_glb_basis.npz",
         "w2_glb_basis": "support/w2_glb_basis.npz",
-        "w1_mpfb2_cage": "support/w1_mpfb2.cage.bin",
-        "w2_mpfb2_cage": "support/w2_mpfb2.cage.bin",
-        "w1_mpfb2_fit": "support/w1_mpfb2_fit.npz",
-        "w2_mpfb2_fit": "support/w2_mpfb2_fit.npz",
     }.items():
         plan.add(_JACKET, role, gear / name, name=name, expected=sums[name])
 
@@ -273,9 +268,7 @@ def _hair(plan: _Promotion, path: Path, tier: str, digest: str) -> None:
     # Both roles share the canonical verified GLB bytes without duplicating payloads on disk.
     plan.add(_HAIR, "cards_glb", path, tier, expected=digest)
     plan.add(_HAIR, "hybrid_glb", path, tier, expected=digest)
-    chunks = dict(_chunks(path.read_bytes()))
-    data = json.loads(chunks[b"JSON"])
-    binary = chunks[b"BIN\0"]
+    data, binary = read_glb_chunks(path)
     roles = {
         "Scalp_Color": "scalp_color",
         "Scalp_TintMask": "scalp_tint",

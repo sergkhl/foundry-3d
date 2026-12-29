@@ -1,5 +1,4 @@
 import { BufferAttribute, Matrix3, Matrix4, Vector3, type SkinnedMesh } from 'three/webgpu';
-import { MIXAMO_TO_VRM_CORE } from './vrmCoreSolver.js';
 
 /** Joint deltas from the garment's original bind pose into the shared rest pose, in glTF meters. */
 export type RestPoseTransforms = Readonly<Record<string, Matrix4>>;
@@ -17,7 +16,7 @@ export function fitGarmentRestPose(mesh: SkinnedMesh, transforms: RestPoseTransf
   }
   const inverse = mesh.bindMatrix.clone().invert();
   const palette = mesh.skeleton.bones.map(bone => {
-    const change = transforms[MIXAMO_TO_VRM_CORE[bone.name] ?? bone.name];
+    const change = transforms[bone.name];
     return change ? inverse.clone().multiply(change).multiply(mesh.bindMatrix) : new Matrix4();
   });
   const positions = new Float32Array(pos.count * 3);

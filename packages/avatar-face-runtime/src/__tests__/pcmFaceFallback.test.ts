@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ARKIT_COUNT, ARKIT_INDEX as I, AudioFaceDsp, DeterministicPcmA2F, NeuralFaceClient, PcmFaceFallback, TutorFaceDriver,
   copyAudioFaceFrame, createEmptyAudioFaceFrame, effectiveMouthAperture, type SpectralBands,
-} from '../index.js';
+} from '../index.ts';
 
 function tone(hz: number, rate = 24000, samples = rate, amplitude = 0.3) {
   return Int16Array.from({ length: samples }, (_, i) => 32767 * amplitude * Math.sin(2 * Math.PI * hz * i / rate));
@@ -39,7 +39,7 @@ describe('linear spectral analysis', () => {
     const open = speechBlock(rms, [170, 0.3], [800, 1], [1250, 0.42]);
     const aa = sustain(open);
     // Effective aperture of open vowel /a/ sits naturally in ~0.38-0.48 (10-12.5 mm).
-    const effA = effectiveMouthAperture(aa, 'realistic-female-v1/lam-int8');
+    const effA = effectiveMouthAperture(aa, 'realistic-female/lam-int8');
     expect(effA).toBeGreaterThan(0.36);
     expect(effA).toBeLessThan(0.50);
 
@@ -224,7 +224,7 @@ describe('DeterministicPcmA2F and PcmFaceFallback', () => {
     expect(bytes[6 * 52 + I.mouthClose]).toBeLessThan(200);
     for (const hz of [30, 60, 120]) {
       const client = new NeuralFaceClient();
-      const driver = new TutorFaceDriver({ speechProfile: 'realistic-female-v1/lam-int8' });
+      const driver = new TutorFaceDriver({ speechProfile: 'realistic-female/lam-int8' });
       client.injectFrames('t', 0, bytes, { source: 'dsp' });
       let preJaw = 0, dipJaw = 1, dipClose = 0, postJaw = 0;
       for (let cursor = 0; cursor <= 9600; cursor += 24000 / hz) {

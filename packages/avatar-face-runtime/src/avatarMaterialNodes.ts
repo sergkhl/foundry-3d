@@ -1,9 +1,14 @@
 import {
-  LinearSRGBColorSpace, NoColorSpace, PhysicalLightingModel, RGB_BPTC_SIGNED_Format, RGB_BPTC_UNSIGNED_Format,
+  EnvironmentNode, LinearSRGBColorSpace, MeshPhysicalNodeMaterial, MeshStandardNodeMaterial,
+  NoColorSpace, PhysicalLightingModel, RGB_BPTC_SIGNED_Format, RGB_BPTC_UNSIGNED_Format,
   RGBAFormat, RGBA_ASTC_4x4_Format, RGBA_BPTC_Format, RGBA_ETC2_EAC_Format, RGBA_S3TC_DXT5_Format,
-  UnsignedByteType, type LightingModelDirectInput, type Node, type NodeBuilder, type Texture, type UniformNode,
+  UnsignedByteType, type LightingModelDirectInput, type Material, type Node, type NodeBuilder, type Texture, type UniformNode,
 } from 'three/webgpu';
-import { attribute, diffuseContribution, mix, normalView, smoothstep, varying, vec3 } from 'three/tsl';
+import {
+  EnvironmentBRDF, EnvironmentBRDF_MultiScattering, attribute, clearcoatNormalView, clearcoatRoughness,
+  diffuseColor, diffuseContribution, float, metalness, mix, normalView, positionViewDirection, roughness,
+  smoothstep, specularColorBlended, specularF90, varying, vec3,
+} from 'three/tsl';
 
 /** GPU texture formats carrying four independent RGBA channels (including UASTC transcodes). */
 export const RGBA_TEXTURE_FORMATS: ReadonlySet<number> = new Set<number>([
@@ -59,7 +64,128 @@ export function assertTextureFormat(
   }
 }
 
-export class AvatarLightingModel extends PhysicalLightingModel {
+interface StudioLightContext {
+  irradiance: Node<'vec3'>;
+  radiance: Node<'vec3'>;
+  ambientOcclusion: Node<'float'>;
+  reflectedLight: { indirectDiffuse: Node<'vec3'>; indirectSpecular: Node<'vec3'> };
+  indirectDiffuse?: Node<'vec4'>;
+  indirectSpecular?: Node<'vec4'>;
+  lightingModel: StudioLightingModel;
+}
+
+/** Reuse the diffuse PMREM sample for the broad multiple-scattering lobe.
+ * Taking the difference at the environment node keeps fill lights and light
+ * maps out of that lobe regardless of light order, with no extra texture fetch. */
+class StudioEnvironmentNode extends EnvironmentNode {
+  override setup(builder: NodeBuilder) {
+    const { irradiance, lightingModel } = builder.context as StudioLightContext;
+    const before = irradiance.toConst();
+    const result = super.setup(builder);
+    lightingModel.diffuseEnvironment = irradiance.sub(before).mul(1 / Math.PI).toConst('diffuseEnvironment');
+    return result;
+  }
+}
+
+// NodeMaterial.copy calls destination.copy(value) for populated slots. Clear
+// only the borrowed texture slots that it will overwrite so it assigns the
+// source references without modifying or re-uploading the previous textures.
+function detachBorrowedMaps(target: Material, source: Material): void {
+  for (const [key, value] of Object.entries(target)) {
+    if (value?.isTexture && Reflect.get(source, key) !== undefined) Reflect.set(target, key, null);
+  }
+}
+
+export class StudioStandardNodeMaterial extends MeshStandardNodeMaterial {
+  override copy(source: Material): this {
+    if (source === this) return this;
+    detachBorrowedMaps(this, source);
+    return super.copy(source);
+  }
+
+  override setupEnvironment(builder: NodeBuilder): EnvironmentNode | null {
+    const env = super.setupEnvironment(builder);
+    return env && new StudioEnvironmentNode(env.envNode);
+  }
+
+  override setupLightingModel(): PhysicalLightingModel {
+    return new StudioLightingModel();
+  }
+}
+
+export class StudioPhysicalNodeMaterial extends MeshPhysicalNodeMaterial {
+  override copy(source: Material): this {
+    if (source === this) return this;
+    detachBorrowedMaps(this, source);
+    return super.copy(source);
+  }
+
+  override setupEnvironment(builder: NodeBuilder): EnvironmentNode | null {
+    const env = super.setupEnvironment(builder);
+    return env && new StudioEnvironmentNode(env.envNode);
+  }
+
+  override setupLightingModel(): StudioLightingModel {
+    return new StudioLightingModel(this.useClearcoat, this.useSheen, this.useIridescence, this.useAnisotropy,
+      this.useTransmission, this.useDispersion, this.useRetroreflection, this.useDiffuseRoughness);
+  }
+}
+
+/** Preserve the studio's calibrated response while using r188's unified irradiance. */
+export class StudioLightingModel extends PhysicalLightingModel {
+  // PhysicalLightingModel.start sets this in r188. The type declarations
+  // still list separate single and multiple scattering terms.
+  declare readonly totalScatteringDielectric: Node<'vec3'>;
+  diffuseEnvironment?: Node<'vec3'>;
+
+  override indirectRadiance(
+    _radianceAt: Parameters<PhysicalLightingModel['indirectRadiance']>[0], _builder: NodeBuilder,
+  ): void {
+    // In r188 ambient and hemisphere lights have already added to irradiance
+    // here. EnvironmentNode writes PMREM radiance independently of this hook.
+  }
+
+  override indirect(builder: NodeBuilder): void {
+    const context = builder.context as StudioLightContext;
+    // Delegate optional physical lobes and custom indirect coverage to Three.
+    if (this.sheen || this.iridescence || this.diffuseRoughness || context.indirectDiffuse || context.indirectSpecular) {
+      return super.indirect(builder);
+    }
+    const { irradiance, radiance, ambientOcclusion: ao, reflectedLight } = context;
+    const dielectric = this.totalScatteringDielectric;
+    // The portrait maps encode scalar visibility. Multi-bounce AO would lift
+    // bright sclera, skin creases and dyed fibers a second time.
+    const diffuse = irradiance.mul(diffuseContribution.mul(1 / Math.PI)).mul(dielectric.oneMinus());
+    reflectedLight.indirectDiffuse.addAssign(diffuse.mul(ao));
+
+    // The r187 studio used the rough reflection for single scattering and
+    // the cosine-weighted environment for multiple scattering. Reuse r188's
+    // split-sum LUT and energy compensation, including on metallic slots.
+    const dfg = this.dfg as Node<'vec2'>;
+    const single = specularColorBlended.rgb.mul(dfg.x).add(specularF90.mul(dfg.y));
+    let specular = radiance.mul(single);
+    if (this.diffuseEnvironment) {
+      const metallic = EnvironmentBRDF_MultiScattering({ specularColor: diffuseColor.rgb, specularF90, dfg });
+      const multiple = mix(dielectric, metallic, metalness).sub(single);
+      specular = specular.add(this.diffuseEnvironment.mul(multiple));
+    }
+    const nv = normalView.dot(positionViewDirection).clamp();
+    const exponent = roughness.mul(-16).sub(1).exp2();
+    const visibility = ao.sub(nv.add(ao).pow(exponent).oneMinus()).clamp();
+    reflectedLight.indirectSpecular.addAssign(specular.mul(visibility));
+
+    if (this.clearcoat) {
+      const coat = EnvironmentBRDF({
+        dotNV: clearcoatNormalView.dot(positionViewDirection).clamp(),
+        specularColor: vec3(0.04), specularF90: float(1), roughness: clearcoatRoughness,
+      }) as Node as Node<'vec3'>;
+      const coatLight = this.clearcoatSpecularIndirect as Node<'vec3'>;
+      coatLight.addAssign((this.clearcoatRadiance as Node<'vec3'>).mul(coat).mul(ao));
+    }
+  }
+}
+
+export class AvatarLightingModel extends StudioLightingModel {
   private readonly strength: UniformNode<'float'>;
 
   constructor(strength: UniformNode<'float'>) {

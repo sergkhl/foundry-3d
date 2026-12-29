@@ -20,7 +20,7 @@ export {
   DEFAULT_WEBGPU_CHROMIUM_ARGS,
   findCachedChromiumExecutable,
   getDefaultPlaywrightCacheDir,
-  GPU_TROUBLE_REGEX,
+  GPU_TROUBLE_PATTERN,
   isSandboxedForBrowser,
   SandboxBrowserError,
   SOFTWARE_ADAPTER_REGEX,
@@ -83,3 +83,31 @@ export {
 } from './videoCapture.ts';
 
 export { runCli, type CliResult } from './cli.ts';
+
+export {
+  assertFrameTimeBudget,
+  assertLiveVramBudget,
+  assertNoVramLeak,
+  BYTES_PER_MB,
+  collectLiveVramSnapshot,
+  DEFAULT_FRAME_TIME_BUDGET_MS,
+  DEFAULT_PORTRAIT_VRAM_BUDGET_MB,
+  detectDuplicateResources,
+  diffLiveVramSnapshots,
+  formatLiveVramReport,
+  FrameTimeBudgetError,
+  VramBudgetError,
+  type CollectLiveVramOptions,
+  type DuplicateResourceFinding,
+  type FrameTimeBudgetOptions,
+  type FrameTimeTier,
+  type GpuResourceEntry,
+  type GpuResourceEntryLike,
+  type GpuResourceTypeBreakdown,
+  type LiveVramBudgetOptions,
+  type LiveVramDiff,
+  type LiveVramSnapshot,
+  type RendererInfoLike,
+  type RendererMemoryInfoLike,
+  type VramLeakBudgetOptions,
+} from './vramGate.ts';

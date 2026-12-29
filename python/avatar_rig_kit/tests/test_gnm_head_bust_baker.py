@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 from avatar_rig_kit import _gnm_hair
 from avatar_rig_kit import gnm_head_bust_baker as baker
-from avatar_rig_kit._gltf import DTYPES, WIDTHS, Document, hierarchy
+from avatar_rig_kit._gltf import DTYPES, WIDTHS, Document, hierarchy, read_glb_chunks
 from avatar_rig_kit._gnm_qa import piercing_depth_mm
 from avatar_rig_kit._gnm_runtime import EXTRA_DEPENDENCIES, THREE_LOAD
 from avatar_rig_kit.cage_baker import verify_linear_uastc_tint_mask
@@ -28,10 +28,10 @@ from jsonschema import Draft202012Validator
 from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[3]
-FOLDER = ROOT / "assets-library/tutors/realistic-female-v1"
+FOLDER = ROOT / "assets-library/tutors/realistic-female"
 PHOTO = FOLDER / "reference/reference_front_side.jpg"
 STYLE = PHOTO.with_name("reference_hair_style.jpg")
-GLB = FOLDER / "realistic_female_v1.glb"
+GLB = FOLDER / "realistic_female.glb"
 CHANNELS = json.loads((ROOT / "contracts/arkit52.json").read_text())["channels"]
 CLIPS = [
     "idle",
@@ -73,15 +73,9 @@ def digest(path):
 
 
 def parse_glb(raw):
-    magic, version, size, n, kind = struct.unpack_from("<4sIII4s", raw)
-    assert (magic, version, size, kind) == (b"glTF", 2, len(raw), b"JSON")
-    assert n % 4 == 0 and 20 + n + 8 < size
-    m, kind = struct.unpack_from("<I4s", raw, 20 + n)
-    assert kind == b"BIN\0" and m % 4 == 0 and size == 28 + n + m
-    doc = json.loads(raw[20 : 20 + n])
-    assert doc["asset"]["version"] == "2.0"
-    assert 0 <= m - doc["buffers"][0]["byteLength"] <= 3
-    return Document(doc, raw[28 + n :])
+    doc, binary = read_glb_chunks(raw)
+    assert 0 <= len(binary) - doc["buffers"][0]["byteLength"] <= 3
+    return Document(doc, binary)
 
 
 @pytest.fixture(scope="module")
@@ -254,7 +248,9 @@ def test_baker_sources_have_no_network_clients():
             "smtplib",
         }
     )
-    assert "--offline-mode" in source and "--permission" in source and "--allow-net" not in source
+    tooling_source = path.with_name("_tooling.py").read_text(encoding="ascii")
+    assert "offline=True" in source and "--offline-mode" in tooling_source
+    assert "--permission" in source and "--allow-net" not in source
     assert "HF_HUB_OFFLINE" in source and "process.permission.has('net')" in source
 
 
@@ -357,7 +353,7 @@ def test_manifest_schema_identity_and_real_byte_budget(packed, manifest, qa):
     schema = json.loads((ROOT / "contracts/tutor-bust.schema.json").read_text())
     Draft202012Validator.check_schema(schema)
     Draft202012Validator(schema).validate(manifest)
-    assert manifest["id"] == FOLDER.name == "realistic-female-v1"
+    assert manifest["id"] == FOLDER.name == "realistic-female"
     assert manifest["style"] == "realistic" and manifest["privacyZone"] == "public_asset"
     assert manifest["glbUrl"] == GLB.name and manifest["materials"] == SHADERS
     n = GLB.stat().st_size
@@ -2506,6 +2502,7 @@ import { MicroStrandRibbons } from './packages/avatar-face-runtime/src/portrait/
 import {
   TutorFaceDriver, TUTOR_REACTIONS, TUTOR_REACTION_IDS,
 } from './packages/avatar-face-runtime/src/tutorFaceDriver';
+import { SPEECH_CALIBRATION_PROFILES } from './packages/avatar-face-runtime/src/speechCalibration';
 
 // Check numerical content after Basis decoding, including alpha in linear
 // data textures. This catches swapped channels that valid headers cannot.
@@ -2782,7 +2779,10 @@ function checkStrandRoots() {
 }
 // Pass the same supplier-owned neural packet through each path. Only
 // the unscaled portrait profile can apply gain. Contact survives smoothing.
-const portraitOptions = { ...options, speechProfile: 'realistic-female-v1/lam-int8' };
+const realisticProfile = Object.hasOwn(SPEECH_CALIBRATION_PROFILES, 'realistic-female/lam-int8')
+  ? 'realistic-female/lam-int8'
+  : 'realistic-female-v1/lam-int8';
+const portraitOptions = { ...options, speechProfile: realisticProfile };
 const speech = {source:'neural', speaking:true, energy:0.7, prosody:0.9, weights:new Float32Array(52)};
 for (const [name, value] of Object.entries({jawOpen:0.18, mouthLowerDownLeft:0.23, mouthUpperUpRight:0.20})) {
   speech.weights[channels.indexOf(name)] = value;

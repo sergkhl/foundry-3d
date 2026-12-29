@@ -1,5 +1,5 @@
-import { ARKIT_COUNT, ARKIT_INDEX as I, clamp01 } from './arkitNames.js';
-import { monotoneCubic } from './motionMath.js';
+import { ARKIT_COUNT, ARKIT_INDEX as I, clamp01 } from './arkitNames.ts';
+import { monotoneCubic } from './motionMath.ts';
 
 export type AudioFaceCalibration = 'raw-lam-int8' | 'lam-int8' | 'full-scale';
 

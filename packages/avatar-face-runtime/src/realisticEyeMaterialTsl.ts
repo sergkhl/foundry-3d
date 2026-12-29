@@ -1,15 +1,18 @@
 import {
-  AdditiveBlending, Color, MeshPhysicalNodeMaterial, MeshStandardMaterial, MeshStandardNodeMaterial, PhysicalLightingModel,
-  Vector2, type ColorRepresentation, type LightingModelDirectInput, type Material, type Node, type NodeBuilder,
-  type Texture, type UniformNode,
+  AdditiveBlending, Color, EquirectangularReflectionMapping, MeshStandardMaterial, Node, Vector2,
+  type ColorRepresentation, type LightingModelDirectInput, type Material, type MeshPhysicalNodeMaterial,
+  type MeshStandardNodeMaterial, type NodeBuilder, type Texture, type UniformNode,
 } from 'three/webgpu';
 import {
-  atan, attribute, bitangentView, diffuseContribution, dot, float, materialNormal, materialOpacity, materialRoughness,
+  atan, attribute, bitangentView, diffuseContribution, dot, equirectUV, float, materialEnvRotation,
+  materialNormal, materialOpacity, materialRoughness,
   mix, normalView, normalViewGeometry, parallaxDirection, positionGeometry, positionViewDirection,
-  smoothstep, tangentView, texture, uniform, uv, vec2, vec3,
+  smoothstep, tangentView, texture, uniform, uv, vec2, vec3, vec4,
 } from 'three/tsl';
-import { clamp01 } from './arkitNames.js';
-import { assertTextureFormat } from './avatarMaterialNodes.js';
+import { clamp01 } from './arkitNames.ts';
+import {
+  StudioLightingModel, StudioPhysicalNodeMaterial, StudioStandardNodeMaterial, assertTextureFormat,
+} from './avatarMaterialNodes.ts';
 
 export interface RealisticEyeMaterialOptions {
   /** One projected sRGB iris/sclera tile, using glTF UVs with V = 0 at the top. */
@@ -153,18 +156,30 @@ interface EyeLightingContext {
  * - Matte iris stroma (`F0 ~ 0.008`, `roughness ~ 0.44`) separated from moist sclera
  * - Proper orbital-space eyelid cast shadow on direct & indirect lighting
  */
-export class RealisticEyeLightingModel extends PhysicalLightingModel {
-  private readonly eye: RealisticEyeMaterial;
+export class RealisticEyeLightingModel extends StudioLightingModel {
   private readonly ctx: EyeLightingContext;
+  private readonly radial: Node<'vec3'>;
+  private readonly concaveNormal: Node<'vec3'>;
+  private readonly stromaColor: Node<'vec3'>;
+  private readonly specScale: Node<'float'>;
 
   constructor(eye: RealisticEyeMaterial, ctx: EyeLightingContext) {
     super();
-    this.eye = eye;
     this.ctx = ctx;
+    // The iris frame, stroma pigmentation and eyelid occlusion are independent
+    // of light direction. Share them across the key, fill and both rim lights.
+    const { point, irisMask, stromaRing, lidShadow, socketShade } = ctx;
+    const tView = tangentView as unknown as Node<'vec3'>;
+    const bView = bitangentView as unknown as Node<'vec3'>;
+    this.radial = tView.mul(point.x).add(bView.mul(point.y));
+    this.concaveNormal = normalViewGeometry.sub(this.radial.mul(0.42)).normalize();
+    this.stromaColor = diffuseContribution.mul(vec3(1.16, 1.01, 0.84))
+      .mul(stromaRing).mul(eye.uIrisSssStrength.clamp()).mul(1 / Math.PI);
+    this.specScale = mix(float(0.65), float(0.14), irisMask).mul(lidShadow).mul(socketShade);
   }
 
   override direct(input: LightingModelDirectInput, builder: NodeBuilder): void {
-    const { irisMask, stromaRing, point, lidShadow, socketShade } = this.ctx;
+    const { irisMask, lidShadow, socketShade } = this.ctx;
     const directDiffuse = input.reflectedLight.directDiffuse as Node<'vec3'>;
     const directSpecular = input.reflectedLight.directSpecular as Node<'vec3'>;
     const beforeDiff = directDiffuse.toVar();
@@ -178,26 +193,18 @@ export class RealisticEyeLightingModel extends PhysicalLightingModel {
     // Refract light through the corneal dome onto the opposite side of the concave iris.
     const l = input.lightDirection as Node<'vec3'>;
     const light = input.lightColor as Node<'vec3'>;
-    const tView = tangentView as unknown as Node<'vec3'>;
-    const bView = bitangentView as unknown as Node<'vec3'>;
-    const radial = tView.mul(point.x).add(bView.mul(point.y));
-    const concaveNormal = normalViewGeometry.sub(radial.mul(0.42)).normalize();
-    const concaveNL = dot(concaveNormal, l).clamp();
+    const concaveNL = dot(this.concaveNormal, l).clamp();
     const irisDiffuse = diffuseContribution.mul(concaveNL).mul(light).mul(1 / Math.PI);
 
     // Opposite-side focused translucent caustic across iris stroma (never inside the black pupil).
-    const lPlane = vec2(dot(l, tView), dot(l, bView));
-    const opposite = dot(point.negate(), lPlane).clamp();
+    const opposite = dot(this.radial, l).negate().clamp();
     const frontLit = smoothstep(-0.15, 0.45, dot(normalViewGeometry, l));
-    const caustic = diffuseContribution.mul(vec3(1.16, 1.01, 0.84)).mul(light)
-      .mul(opposite.mul(opposite.sqrt())).mul(frontLit).mul(stromaRing)
-      .mul(this.eye.uIrisSssStrength.clamp()).mul(1 / Math.PI);
+    const caustic = this.stromaColor.mul(light).mul(opposite.mul(opposite.sqrt())).mul(frontLit);
 
     const finalDiff = mix(addedDiff, irisDiffuse.add(caustic), irisMask).mul(lidShadow).mul(socketShade);
     // Suppress plastic F0 specular haze over iris/pupil behind the cornea (F0 ~ 0.008).
-    const specScale = mix(float(0.65), float(0.14), irisMask).mul(lidShadow).mul(socketShade);
     directDiffuse.assign(beforeDiff.add(finalDiff));
-    directSpecular.assign(beforeSpec.add(addedSpec.mul(specScale)));
+    directSpecular.assign(beforeSpec.add(addedSpec.mul(this.specScale)));
   }
 
   override indirect(builder: NodeBuilder): void {
@@ -214,7 +221,7 @@ export class RealisticEyeLightingModel extends PhysicalLightingModel {
 }
 
 /** One instance per eye, so a wink or gaze can shadow either lash line independently. */
-export class RealisticEyeMaterial extends MeshStandardNodeMaterial {
+export class RealisticEyeMaterial extends StudioStandardNodeMaterial {
   readonly uIrisParallaxDepth = uniform(0.036).setName('uIrisParallaxDepth');
   readonly uIrisUvCenter = uniform(new Vector2(0.5, 0.5)).setName('uIrisUvCenter');
   readonly uIrisUvRadius = uniform(0.24).setName('uIrisUvRadius');
@@ -274,6 +281,7 @@ export class RealisticEyeMaterial extends MeshStandardNodeMaterial {
   override copy(source: Material): this {
     if (!(source instanceof RealisticEyeMaterial)) return super.copy(source);
     MeshStandardMaterial.prototype.copy.call(this, source);
+    this.envNode = source.envNode;
     this.irisUvLinear = source.irisUvLinear;
     for (const key of [
       'uIrisParallaxDepth', 'uIrisUvRadius', 'uPupilScale', 'uLimbalDarken', 'uIrisSssStrength',
@@ -330,6 +338,34 @@ export function createRealisticEyeInteriorMaterial(options: RealisticEyeMaterial
   return new RealisticEyeMaterial(options);
 }
 
+// r188 EnvironmentNode converts even a tiny equirectangular envMap to a
+// 256-face PMREM. A contextual color expression bypasses that conversion
+// while retaining Three's radiance, irradiance, clearcoat and intensity paths.
+class WetEyeMaterial extends StudioPhysicalNodeMaterial {
+  override setupEnvironment(builder: NodeBuilder) {
+    const env = super.setupEnvironment(builder);
+    const map = this.envMap;
+    if (env && !this.envNode && map?.mapping === EquirectangularReflectionMapping && map.userData.eyeReflectionGGX) {
+      const maxLod = map.mipmaps.length - 1;
+      // Each isolated lobe has a different direction and roughness. Fn would
+      // cache the first (specular) expression across all three contexts.
+      const sample = new Node('vec3');
+      sample.setup = ({ context }) => {
+        const { getUV, getTextureLevel } = context as {
+          getUV(): Node<'vec3'>;
+          getTextureLevel(): Node<'float'>;
+        };
+        const direction = materialEnvRotation.mul(vec4(getUV(), 0)).xyz.toConst();
+        const roughness = getTextureLevel().clamp();
+        const lod = roughness.mul(maxLod).mul(float(2).sub(roughness));
+        return texture(map, equirectUV(direction)).level(lod).rgb;
+      };
+      env.envNode = sample;
+    }
+    return env;
+  }
+}
+
 export interface RealisticWetEyeMaterialOptions {
   color?: ColorRepresentation;
   /** Face-on alpha attenuation (defaults to 0 for premultiplied-alpha additive specular). */
@@ -381,7 +417,7 @@ export function createRealisticCorneaMaterial(options: RealisticCorneaMaterialOp
     ior = CORNEA_IOR,
     specularIntensity = 1,
   } = options;
-  const material = new MeshPhysicalNodeMaterial({
+  const material = new WetEyeMaterial({
     color, opacity, roughness, ior, specularIntensity, clearcoat: 0, metalness: 0,
     transparent: true, blending: AdditiveBlending, premultipliedAlpha: false, depthWrite: false, depthTest: true,
   });
@@ -446,7 +482,7 @@ export function createRealisticTearLineMaterial(options: RealisticTearLineMateri
     ior = 1.336,
     specularIntensity = 1.15,
   } = options;
-  const material = new MeshPhysicalNodeMaterial({
+  const material = new WetEyeMaterial({
     color, opacity, roughness, ior, specularIntensity, clearcoat: 0, metalness: 0,
     transparent: true, blending: AdditiveBlending, premultipliedAlpha: false, depthWrite: false, depthTest: true,
   });
@@ -455,7 +491,7 @@ export function createRealisticTearLineMaterial(options: RealisticTearLineMateri
   const uMeniscusStrength = uniform(clamp01(meniscusStrength)).setName('uMeniscusStrength');
   const slope = float(1).sub(uv().y.mul(2)).mul(uMeniscusStrength.clamp()).mul(0.95);
   const arc = slope.pow2().oneMinus().max(0.001).sqrt();
-  // r187 exposes the UV-derived view bitangent as an untyped MathNode.
+  // Three exposes the UV-derived view bitangent as an untyped MathNode.
   const across = bitangentView as unknown as Node<'vec3'>;
   const curved = normalViewGeometry.mul(arc).add(across.mul(slope)).normalize();
   material.normalNode = curved;
@@ -491,7 +527,7 @@ export function createRealisticCaruncleMaterial(options: RealisticCaruncleMateri
     ior = 1.37,
     blinkAmount = 0,
   } = options;
-  const material = new MeshPhysicalNodeMaterial({
+  const material = new WetEyeMaterial({
     color, roughness, clearcoat, clearcoatRoughness, ior, metalness: 0,
     transparent: false, depthWrite: true,
   });
@@ -547,7 +583,7 @@ interface ConjunctivaLightingContext {
   readonly cornerShade: Node<'float'>;
 }
 
-class RealisticConjunctivaLightingModel extends PhysicalLightingModel {
+class RealisticConjunctivaLightingModel extends StudioLightingModel {
   private readonly ctx: ConjunctivaLightingContext;
 
   constructor(ctx: ConjunctivaLightingContext) {
@@ -607,7 +643,7 @@ export function createRealisticConjunctivaMaterial(
     lowerLidClearance = 1,
     blinkAmount = 0,
   } = options;
-  const material = new MeshStandardNodeMaterial({
+  const material = new StudioStandardNodeMaterial({
     color: ivoryColor, roughness, metalness: 0, transparent: false, depthWrite: true,
   });
   material.name = 'RealisticConjunctiva';

@@ -45,6 +45,45 @@ def _chunks(raw: bytes):
         offset += length
 
 
+def read_glb_chunks(source: bytes | str | Path) -> tuple[dict, bytes]:
+    """Read and validate GLB 2.0 JSON metadata and BIN payload without decoding views."""
+    raw = source if isinstance(source, (bytes, bytearray, memoryview)) else Path(source).read_bytes()
+    raw_bytes = bytes(raw)
+    chunks = list(_chunks(raw_bytes))
+    if not chunks or chunks[0][0] != b"JSON":
+        raise ValueError("Missing GLB JSON chunk")
+    data = json.loads(chunks[0][1])
+    if data.get("asset", {}).get("version") != "2.0":
+        raise ValueError("Expected glTF 2.0")
+    binary = dict(chunks).get(b"BIN\0", b"")
+    return data, binary
+
+
+def write_glb_chunks(path: str | Path, data: dict, binary: bytes = b"") -> None:
+    """Write GLB 2.0 JSON and BIN chunks verbatim, preserving Meshopt/extension buffer metadata."""
+    raw_json = json.dumps(data, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    raw_json += b" " * (-len(raw_json) % 4)
+    bin_bytes = bytes(binary)
+    if bin_bytes:
+        bin_padded = bin_bytes + b"\0" * (-len(bin_bytes) % 4)
+        total = 12 + 8 + len(raw_json) + 8 + len(bin_padded)
+        payload = (
+            struct.pack("<4sII", b"glTF", 2, total)
+            + struct.pack("<I4s", len(raw_json), b"JSON")
+            + raw_json
+            + struct.pack("<I4s", len(bin_padded), b"BIN\0")
+            + bin_padded
+        )
+    else:
+        total = 12 + 8 + len(raw_json)
+        payload = (
+            struct.pack("<4sII", b"glTF", 2, total)
+            + struct.pack("<I4s", len(raw_json), b"JSON")
+            + raw_json
+        )
+    Path(path).write_bytes(payload)
+
+
 class Document:
     """A glTF document with a single local BIN, including sparse morph IO."""
 

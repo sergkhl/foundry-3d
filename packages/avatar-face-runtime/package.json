@@ -11,8 +11,8 @@
       "default": "./dist/index.js"
     },
     "./recipe": {
-      "types": "./dist/avatarRecipe.d.mts",
-      "default": "./dist/avatarRecipe.mjs"
+      "types": "./dist/avatarRecipe.d.ts",
+      "default": "./dist/avatarRecipe.js"
     },
     "./portrait": {
       "types": "./dist/portrait/index.d.ts",
@@ -30,12 +30,12 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "build": "tsc -p tsconfig.build.json && node -e \"import('node:fs').then(fs => { fs.copyFileSync('src/avatarRecipe.mjs', 'dist/avatarRecipe.mjs'); fs.copyFileSync('src/avatarRecipe.d.mts', 'dist/avatarRecipe.d.mts'); })\""
+    "build": "tsc -p tsconfig.build.json"
   },
   "peerDependencies": {
     "@foundry-3d/avatar-mocap-sdk": "^0.1.0",
     "@foundry-3d/webgpu-kit": "^0.1.0",
-    "three": "0.187.0"
+    "three": "0.188.0"
   },
   "peerDependenciesMeta": {
     "@foundry-3d/avatar-mocap-sdk": {

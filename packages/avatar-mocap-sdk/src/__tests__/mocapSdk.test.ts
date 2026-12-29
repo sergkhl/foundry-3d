@@ -25,7 +25,7 @@ import {
   packUnifiedFaceFrame,
   packUnifiedFaceFrameBytes,
   unpackUnifiedFaceFrame,
-} from "../index.js";
+} from "../index.ts";
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(THIS_DIR, "../../../..");

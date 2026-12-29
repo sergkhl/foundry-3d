@@ -1,7 +1,7 @@
 import { Bone, Matrix4, Object3D, Quaternion, Skeleton, SkinnedMesh, Vector3 } from 'three/webgpu';
-import { DEFAULT_PROPORTIONS, sanitizeProportions, type AvatarBodyBones, type AvatarProportions } from './avatarRecipe.js';
-import type { AvatarHairMaterial } from './hairMaterialTsl.js';
-import { VrmCoreSolver } from './vrmCoreSolver.js';
+import { DEFAULT_PROPORTIONS, sanitizeProportions, type AvatarBodyBones, type AvatarProportions } from './avatarRecipe.ts';
+import type { AvatarHairMaterial } from './hairMaterialTsl.ts';
+import { VrmCoreSolver } from './vrmCoreSolver.ts';
 
 export interface ProportionSolveResult {
   /** Multiply the clip's absolute hips translation by this ratio. */

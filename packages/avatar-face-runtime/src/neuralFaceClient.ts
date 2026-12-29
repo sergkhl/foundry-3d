@@ -1,15 +1,15 @@
-import { ARKIT_COUNT, ARKIT_INDEX as I, clamp01, SPEECH_MOUTH_CHANNELS } from './arkitNames.js';
+import { ARKIT_COUNT, ARKIT_INDEX as I, clamp01, SPEECH_MOUTH_CHANNELS } from './arkitNames.ts';
 import {
   copyAudioFaceFrame, createEmptyAudioFaceFrame, interpolateWeights,
   type AudioFaceCalibration, type AudioFaceFrame,
-} from './audioFaceFrame.js';
-import { lerp, smooth } from './motionMath.js';
-import { NeuralBilabialDetector } from './neuralBilabialDetector.js';
+} from './audioFaceFrame.ts';
+import { lerp, smooth } from './motionMath.ts';
+import { NeuralBilabialDetector } from './neuralBilabialDetector.ts';
 import {
   applyBilabialClosure, calibrateSpeechFrame, constrainMouth, isRawLam, type SpeechCalibrationProfile,
-} from './speechCalibration.js';
-import { VisemeTimeline, fuseVisemeWithSpeech, type TimedWord } from './visemeSolver.js';
-import { PcmFaceFallback } from './pcmFaceFallback.js';
+} from './speechCalibration.ts';
+import { VisemeTimeline, fuseVisemeWithSpeech, type TimedWord } from './visemeSolver.ts';
+import { PcmFaceFallback } from './pcmFaceFallback.ts';
 
 const PCM_RATE = 24_000;
 const TARGET_RATE = 16_000;
@@ -26,7 +26,7 @@ export interface NeuralFrameOptions {
 }
 
 export interface NeuralFaceConfig {
-  /** Rig calibration to use before mixing. Defaults to realistic-female-v1/lam-int8. */
+  /** Rig calibration to use before mixing. Defaults to realistic-female/lam-int8. */
   speechProfile?: SpeechCalibrationProfile;
   lookaheadMs?: number;
   /** Read the current Tier 1 DSP frame on each sample, including during neural playback. */

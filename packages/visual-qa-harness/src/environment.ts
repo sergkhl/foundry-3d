@@ -2,13 +2,9 @@ import { constants as fsConstants } from 'node:fs';
 import { access, readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { GPU_TROUBLE_PATTERN } from '@foundry-3d/webgpu-kit/gpu-trouble';
 
-/**
- * Matches WebGPU, Dawn, WGSL, pipeline, depth-stencil, and Three.js TSL/NodeMaterial
- * errors and warnings surfaced on browser console channels.
- */
-export const GPU_TROUBLE_REGEX =
-  /WebGPU|GPU(?:Device|Error|Validation\w*|OutOfMemory\w*|Internal\w*|Buffer|Texture|Sampler|QuerySet|Command\w*|Render\w*|Compute\w*|Pipeline\w*|Adapter|Shader\w*|BindGroup\w*|CanvasContext)|render ?pipeline|compute ?pipeline|depth-?stencil|\[Invalid |\bDawn\b|\bWGSL\b|THREE\.(?:TSL|NodeMaterial)|device lost|uncaptured ?error/i;
+export { GPU_TROUBLE_PATTERN };
 
 /**
  * Matches known software rasterizers / fallback WebGPU adapters that must be
@@ -91,7 +87,7 @@ export interface PlaywrightPageLike {
 export interface AttachGpuTroubleOptions {
   /** Optional prefix label (for example viewport or shot name) formatted as `${label}: ${text}`. */
   label?: string;
-  /** Custom trouble detection regex (defaults to `GPU_TROUBLE_REGEX`). */
+  /** Custom trouble detection regex (defaults to `GPU_TROUBLE_PATTERN`). */
   pattern?: RegExp;
   /** Also capture unhandled `pageerror` events into `errors` (default: true). */
   capturePageErrors?: boolean;
@@ -332,7 +328,7 @@ export function attachGpuTroubleListeners(
   errors: string[],
   options?: AttachGpuTroubleOptions,
 ): () => void {
-  const pattern = options?.pattern ?? GPU_TROUBLE_REGEX;
+  const pattern = options?.pattern ?? GPU_TROUBLE_PATTERN;
   const capturePageErrors = options?.capturePageErrors ?? true;
   const captureAllConsoleErrors = options?.captureAllConsoleErrors ?? false;
   const prefix = options?.label ? `${options.label}: ` : '';

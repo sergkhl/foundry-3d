@@ -116,6 +116,7 @@ from avatar_rig_kit._portrait import (
     require,
     unit,
 )
+from avatar_rig_kit._tooling import run_blender_script
 from avatar_rig_kit.hair_card_gen import atlas_baker, curves_groom
 from avatar_rig_kit.portrait_face import (
     deform,
@@ -210,24 +211,7 @@ def environment():
 
 
 def blender(task):
-    subprocess.run(
-        [
-            "blender",
-            "--background",
-            "--threads",
-            "4",
-            "--factory-startup",
-            "--offline-mode",
-            "--python-exit-code",
-            "1",
-            "--python",
-            str(Path(__file__).resolve()),
-            "--",
-            task,
-        ],
-        check=True,
-        cwd=WORK,
-    )
+    run_blender_script(Path(__file__).resolve(), [task], cwd=WORK, threads=4, offline=True)
 
 
 def geometry():

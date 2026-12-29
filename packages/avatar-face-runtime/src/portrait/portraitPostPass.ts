@@ -1,4 +1,4 @@
-import { RenderPipeline, type Node, type UniformNode, type WebGPURenderer } from 'three/webgpu';
+import { GPUTimer, RGFormat, RenderPipeline, type Node, type UniformNode, type WebGPURenderer } from 'three/webgpu';
 import { Fn, If, ivec2, renderOutput, rtt, textureLoad, textureSize, uniform, uv, vec2, vec4 } from 'three/tsl';
 import {
   DEFAULT_DESKTOP_ULTRA_RCAS_SHARPNESS,
@@ -9,8 +9,9 @@ import {
   type ForwardScenePassHandle,
   type HairAlphaResolution,
 } from '@foundry-3d/webgpu-kit';
-import type { MicroStrandTier } from './microStrandRibbons.js';
-import type { PortraitStudioRig, PortraitStyle } from './portraitStudioRig.js';
+import type { MicroStrandTier } from './microStrandRibbons.ts';
+import type { PortraitStudioRig, PortraitStyle } from './portraitStudioRig.ts';
+import { rimMeasurements, ultraPipelines } from './studioDepth.ts';
 
 export type PortraitQualityMode = 'standard' | 'desktop-ultra';
 
@@ -73,6 +74,9 @@ export function createPortraitUltraPass(
     depthBuffer: true,
     samples: 0,
   });
+  // r188 emits vec2 NDC motion and Reprojection reads only velocity.xy.
+  // Keep both signed half floats at full resolution without unused Z and W.
+  if (forward.velocityNode) forward.velocityNode.value.format = RGFormat;
   const traa = createDesktopUltraTraaNode(forward, rig.camera, { tier: 'ultra' });
   const depth = forward.depthNode;
   if (!traa || !depth) {
@@ -84,7 +88,8 @@ export function createPortraitUltraPass(
   // BEFORE FSR1 RCAS so specular hair glints and warm eye catchlights (> 1.0 HDR)
   // never invert RCAS's [0, 1] contrast limiter.
   const ldr = renderOutput(traa.getTextureNode()) as unknown as Node<'vec4'>;
-  const toneMapped = rtt(vec4(ldr.rgb.clamp(0, 1), ldr.a));
+  const toneMapped = rtt(vec4(ldr.rgb.clamp(0, 1), ldr.a), null, null, { depthBuffer: false });
+  toneMapped.value.name = 'Sharpen / Input';
   // RCAS uses exp2(-sharpness). Halve its lobe for the high-contrast
   // blonde silhouette, preserving the stylized preset on avatar swaps.
   const realistic = uniform(false);
@@ -113,14 +118,22 @@ export function createPortraitUltraPass(
         const neighbor = pixel.add(vec2(x, y)).clamp(vec2(0), size.sub(1));
         return textureLoad(resolved.value, ivec2(neighbor)).rgb;
       };
-      const cross = at(-1, 0).max(at(1, 0)).max(at(0, -1)).max(at(0, 1));
-      const peak = cross.max(at(-1, -1)).max(at(1, -1)).max(at(-1, 1)).max(at(1, 1));
-      center.rgb.assign(center.rgb.min(peak.mul(1.10).add(0.004)));
+      // Flat clear depth passes the silhouette test too. The maximum of
+      // eight neighbors cannot be lower than any one of them, so a single
+      // tap proves the clamp is a no-op over the smooth studio backdrop.
+      const left = at(-1, 0);
+      const limit = left.mul(1.10).add(0.004);
+      If(center.r.greaterThan(limit.r).or(center.g.greaterThan(limit.g)).or(center.b.greaterThan(limit.b)), () => {
+        const cross = left.max(at(1, 0)).max(at(0, -1)).max(at(0, 1));
+        const peak = cross.max(at(-1, -1)).max(at(1, -1)).max(at(-1, 1)).max(at(1, 1));
+        center.rgb.assign(center.rgb.min(peak.mul(1.10).add(0.004)));
+      });
     });
     return center;
   })();
   const pipeline = new RenderPipeline(renderer, output);
   pipeline.outputColorTransform = false;
+  ultraPipelines.set(renderer, rig);
   return {
     forward,
     pipeline,
@@ -134,6 +147,7 @@ export function createPortraitUltraPass(
       rcas.setSize(1, 1);
     },
     dispose() {
+      if (ultraPipelines.get(renderer) === rig) ultraPipelines.delete(renderer);
       pipeline.dispose();
       rcas.dispose();
       toneMapped.dispose();
@@ -143,113 +157,211 @@ export function createPortraitUltraPass(
   };
 }
 
-interface TimestampBufferLike {
-  mapAsync(mode: number, offset?: number, size?: number): Promise<void>;
-  getMappedRange(offset?: number, size?: number): ArrayBuffer;
-  unmap(): void;
+export interface GpuTimerSample {
+  readonly start: number | null;
+  readonly end: number | null;
+  readonly delta: number;
 }
 
-// Three r187 exposes the timestamp pool at runtime but omits it from its types.
-// Its public aggregate sums overlapping Metal encoders. Read the original
-// pairs from the same resolve to measure elapsed GPU time across the whole frame.
-type TimestampBackend = WebGPURenderer['backend'] & {
-  trackTimestamp: boolean;
-  timestampQueryPool?: { render?: { currentQueryIndex: number; resultBuffer: TimestampBufferLike } };
-};
+export interface GpuTimerLike {
+  begin(): void;
+  end(): Promise<GpuTimerSample | null>;
+}
+
+export interface PortraitGpuTimingsOptions {
+  /** Optional timer factory override for unit testing (defaults to `new GPUTimer(renderer)`). */
+  createTimer?: (renderer: WebGPURenderer) => GpuTimerLike;
+  /** Maximum concurrent in-flight GPU readbacks before dropping new starts (default: 8). */
+  maxInFlight?: number;
+}
 
 export interface PortraitGpuTimingMetrics {
   readonly gpuFrameTimingAvailable: boolean;
   readonly gpuFrameSamples: number;
   readonly gpuFrameLastMs: number | null;
+  readonly gpuFrameAvgMs: number | null;
   readonly gpuFrameMedianMs: number | null;
   readonly gpuFrameP95Ms: number | null;
   readonly rimDepthPassLastMs: number | null;
 }
 
 /**
- * r187 WebGPU timestamp query pool reader for portrait frames.
- * Reuses Three's readback buffer without extra GPU submissions or allocations.
+ * Three.js r188 `THREE.GPUTimer` frame and rim-pass GPU timing collector for portrait frames.
+ * Handles overlapping async readbacks, resets across avatar/quality swaps, and unsupported backends
+ * cleanly without accessing private renderer internals.
  */
 export class PortraitGpuTimings {
-  private readonly renderer: WebGPURenderer;
-  private readonly backend: TimestampBackend;
+  private readonly frameTimer: GpuTimerLike | null;
+  private readonly rimTimer: GpuTimerLike | null;
+  private readonly maxInFlight: number;
   private enabled: boolean;
+  private frameActive = false;
+  private rimActive = false;
+  private rimMeasuredThisFrame = false;
+  private generation = 0;
+  private readonly inFlight = new Set<Promise<void>>();
   private samples: number[] = [];
   pending?: Promise<void>;
   private count = 0;
   private lastMs: number | null = null;
   private rimMs: number | null = null;
+  private readonly measureRim = (draw: () => boolean): boolean => {
+    this.beginRimTimer();
+    try { return draw(); } finally { this.endRimTimer(); }
+  };
 
-  constructor(renderer: WebGPURenderer) {
-    this.renderer = renderer;
-    this.backend = renderer.backend as TimestampBackend;
-    this.enabled = renderer.hasFeature('timestamp-query') && !!this.backend.timestampQueryPool;
+  constructor(private readonly renderer: WebGPURenderer, options: PortraitGpuTimingsOptions = {}) {
+    this.maxInFlight = Math.max(1, options.maxInFlight ?? 8);
+    this.enabled = typeof renderer.hasFeature === 'function' && renderer.hasFeature('timestamp-query');
+    const createTimer = options.createTimer ?? ((r: WebGPURenderer): GpuTimerLike => new GPUTimer(r));
+    if (this.enabled) {
+      this.frameTimer = createTimer(renderer);
+      this.rimTimer = createTimer(renderer);
+    } else {
+      this.frameTimer = null;
+      this.rimTimer = null;
+    }
   }
 
   reset(): void {
+    this.clearRimScope();
+    this.generation++;
     this.samples = [];
     this.count = 0;
     this.lastMs = this.rimMs = null;
   }
 
   startFrame(): void {
-    this.backend.trackTimestamp = this.enabled && !this.pending;
-  }
-
-  finishFrame(rimDrawn: boolean): void {
-    if (!this.backend.trackTimestamp) return;
-    const pool = this.backend.timestampQueryPool?.render;
-    if (pool?.currentQueryIndex) {
-      this.pending = this.readFrame(pool.resultBuffer, pool.currentQueryIndex, rimDrawn)
-        .catch(() => {
-          // Never keep reporting stale timings if readback becomes unavailable.
-          this.enabled = false;
-          this.reset();
-        })
-        .finally(() => {
-          this.pending = undefined;
-        });
-    }
-    this.backend.trackTimestamp = false;
-  }
-
-  private async readFrame(buffer: TimestampBufferLike, count: number, rimDrawn: boolean): Promise<void> {
-    const samples = this.samples;
-    await this.renderer.resolveTimestampsAsync();
-    // Reuse Three's readback buffer. No second GPU submission, render pass or
-    // allocation. While mapped, skip sampling entirely on subsequent draws.
-    const mapReadMode = (globalThis as { GPUMapMode?: { READ: number } }).GPUMapMode?.READ ?? 1;
-    await buffer.mapAsync(mapReadMode, 0, count * 8);
+    if (!this.enabled || !this.frameTimer || this.frameActive || this.inFlight.size >= this.maxInFlight) return;
     try {
-      if (samples !== this.samples) return; // avatar, quality or size changed
-      const ticks = new BigUint64Array(buffer.getMappedRange(0, count * 8));
-      if (count < 2 || ticks.length < count) return;
-      let first = ticks[0]!;
-      let last = ticks[1]!;
-      for (let i = 0; i + 1 < count; i += 2) {
-        const start = ticks[i]!;
-        const end = ticks[i + 1]!;
-        if (end < start) return;
-        if (start < first) first = start;
-        if (end > last) last = end;
-      }
-      if (last <= first) return;
-      this.lastMs = Number(last - first) / 1e6;
-      samples[this.count++ % 180] = this.lastMs;
-      // The rim is always the first submission when its cached depth is dirty.
-      this.rimMs = rimDrawn ? Number(ticks[1]! - ticks[0]!) / 1e6 : 0;
-    } finally {
-      buffer.unmap();
+      this.frameTimer.begin();
+      this.frameActive = true;
+      this.rimMeasuredThisFrame = false;
+    } catch {
+      this.frameActive = false;
     }
+  }
+
+  startRimPass(): void {
+    if (!this.enabled || !this.rimTimer || this.rimActive || this.inFlight.size >= this.maxInFlight) return;
+    if (ultraPipelines.has(this.renderer)) {
+      // The paired pipeline may encode the rim inside the beauty render.
+      // Scope the nested timer to that draw. The frame timer stays live
+      // from startFrame through the final canvas pass in either order.
+      rimMeasurements.set(this.renderer, this.measureRim);
+      return;
+    }
+    this.beginRimTimer();
+  }
+
+  private beginRimTimer(): void {
+    if (!this.enabled || !this.rimTimer || this.rimActive || this.inFlight.size >= this.maxInFlight) return;
+    try {
+      this.rimTimer.begin();
+      this.rimActive = true;
+    } catch {
+      this.rimActive = false;
+    }
+  }
+
+  finishRimPass(): void {
+    this.clearRimScope();
+    this.endRimTimer();
+  }
+
+  private clearRimScope(): void {
+    if (rimMeasurements.get(this.renderer) === this.measureRim) rimMeasurements.delete(this.renderer);
+  }
+
+  private endRimTimer(): void {
+    if (!this.rimActive || !this.rimTimer) return;
+    this.rimActive = false;
+    this.rimMeasuredThisFrame = true;
+    const gen = this.generation;
+    let endPromise: Promise<GpuTimerSample | null>;
+    try {
+      endPromise = Promise.resolve(this.rimTimer.end());
+    } catch {
+      this.disableAndReset();
+      return;
+    }
+    const work = endPromise
+      .then((result) => {
+        if (gen !== this.generation || !result) return;
+        if (Number.isFinite(result.delta) && result.delta >= 0) {
+          this.rimMs = result.delta;
+        }
+      })
+      .catch(() => {
+        if (gen === this.generation) this.disableAndReset();
+      });
+    this.trackPending(work);
+  }
+
+  finishFrame(rimDrawn = false): void {
+    this.finishRimPass();
+    if (!this.frameActive || !this.frameTimer) return;
+    this.frameActive = false;
+    const gen = this.generation;
+    const rimMeasured = this.rimMeasuredThisFrame;
+    this.rimMeasuredThisFrame = false;
+    let endPromise: Promise<GpuTimerSample | null>;
+    try {
+      endPromise = Promise.resolve(this.frameTimer.end());
+    } catch {
+      this.disableAndReset();
+      return;
+    }
+    const work = endPromise
+      .then((result) => {
+        if (gen !== this.generation) return;
+        if (!result) {
+          if (!rimDrawn) this.rimMs = 0;
+          return;
+        }
+        if (!Number.isFinite(result.delta) || result.delta <= 0) return;
+        this.lastMs = result.delta;
+        this.samples[this.count++ % 180] = result.delta;
+        if (!rimDrawn) {
+          this.rimMs = 0;
+        } else if (!rimMeasured) {
+          this.rimMs = null;
+        }
+      })
+      .catch(() => {
+        // Never keep reporting stale timings if readback fails or the device is lost.
+        if (gen === this.generation) this.disableAndReset();
+      });
+    this.trackPending(work);
+  }
+
+  private disableAndReset(): void {
+    this.enabled = false;
+    this.frameActive = false;
+    this.rimActive = false;
+    this.rimMeasuredThisFrame = false;
+    this.reset();
+  }
+
+  private trackPending(work: Promise<void>): void {
+    const tracked = work.finally(() => {
+      this.inFlight.delete(tracked);
+      if (this.inFlight.size === 0) this.pending = undefined;
+    });
+    this.inFlight.add(tracked);
+    this.pending = Promise.all(this.inFlight).then(() => {});
   }
 
   metrics(): PortraitGpuTimingMetrics {
     const sorted = this.samples.slice().sort((a, b) => a - b);
     const n = sorted.length;
+    let sum = 0;
+    for (let i = 0; i < n; i++) sum += sorted[i]!;
     return {
       gpuFrameTimingAvailable: this.enabled,
       gpuFrameSamples: this.count,
       gpuFrameLastMs: this.lastMs,
+      gpuFrameAvgMs: n ? sum / n : null,
       gpuFrameMedianMs: n ? (sorted[(n - 1) >> 1]! + sorted[n >> 1]!) / 2 : null,
       gpuFrameP95Ms: n ? sorted[Math.ceil(n * 0.95) - 1]! : null,
       rimDepthPassLastMs: this.rimMs,

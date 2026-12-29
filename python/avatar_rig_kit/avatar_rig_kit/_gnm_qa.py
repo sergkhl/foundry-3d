@@ -89,6 +89,7 @@ from avatar_rig_kit._portrait import (
     transported_normals,
     unit,
 )
+from avatar_rig_kit._tooling import ktx_validate
 from avatar_rig_kit._wearable_geometry import TriangleIndex
 from avatar_rig_kit.hair_card_gen.atlas_baker import ATLAS_LANES
 from avatar_rig_kit.portrait_face import (
@@ -155,11 +156,7 @@ def roundtrip_check():
             embedded == (KTX_DIR / (tex["name"].removesuffix("_data") + ".ktx2")).read_bytes(),
             "KTX2 payload changed for " + tex["name"],
         )
-        subprocess.run(
-            ["ktx", "validate", "--gltf-basisu", "--warnings-as-errors", "--stdin"],
-            input=embedded,
-            check=True,
-        )
+        ktx_validate(embedded)
 
     comparisons = 0
 

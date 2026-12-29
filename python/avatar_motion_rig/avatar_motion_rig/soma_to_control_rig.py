@@ -567,7 +567,7 @@ def main():
     parser.add_argument("--bone-names-json", type=Path)
     parser.add_argument("--meta-out", type=Path)
     parser.add_argument("--arm-mode", choices=("fk", "ik"), default="fk")
-    parser.add_argument("--profile", choices=("human", "mpfb", "scholar", "explorer"), default="human")
+    parser.add_argument("--profile", choices=("human", "scholar", "explorer"), default="human")
     parser.add_argument("--sample", type=int, default=0)
     parser.add_argument("--fps", type=float)
     parser.add_argument("--trim-start", dest="trim_start_s", type=float)

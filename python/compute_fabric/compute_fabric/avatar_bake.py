@@ -2,15 +2,13 @@
 
 Validates AvatarRecipe payloads against contracts/avatar-recipe.schema.json, computes
 a canonical SHA-256 recipeHash, checks an immutable local/R2 cache, and dispatches a
-pluggable deterministic bake runner (Blender/MPFB2 + KTX2 pack backend or local GLB stub).
+configured deterministic bake runner (Blender + KTX2 pack backend).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import os
-import struct
 import threading
 import time
 from collections.abc import Mapping
@@ -31,6 +29,10 @@ class AvatarBakeValidationError(ValueError):
     def __init__(self, message: str, errors: list[dict[str, Any]] | None = None) -> None:
         super().__init__(message)
         self.errors = errors or [{"message": message}]
+
+
+class AvatarBakeUnavailableError(RuntimeError):
+    """Raised when no real avatar bake backend is configured for a cache miss."""
 
 
 @lru_cache(maxsize=1)
@@ -85,46 +87,8 @@ def compute_recipe_hash(recipe: Mapping[str, Any]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def build_minimal_deterministic_glb(
-    recipe: Mapping[str, Any],
-    recipe_hash: str,
-    tier: BakeTier,
-) -> bytes:
-    """Build a minimal, deterministic, spec-valid glTF 2.0 binary (.glb) artifact."""
-    gltf_doc = {
-        "asset": {
-            "version": "2.0",
-            "generator": "foundry-3d/compute-fabric-avatar-bake",
-        },
-        "scene": 0,
-        "scenes": [{"name": "AvatarBakeRoot", "nodes": [0]}],
-        "nodes": [{"name": "root"}],
-        "extras": {
-            "recipeHash": recipe_hash,
-            "tier": tier,
-            "baseArchetype": recipe["baseArchetype"],
-            "shaderMode": recipe["shaderMode"],
-            "textureResolution": 1024 if tier == "desktop" else 512,
-        },
-    }
-    json_bytes = json.dumps(
-        gltf_doc,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=True,
-    ).encode("utf-8")
-    # Pad JSON chunk to 4-byte boundary with ASCII space (0x20) per glTF 2.0 spec.
-    pad_len = (-len(json_bytes)) % 4
-    json_chunk = json_bytes + (b" " * pad_len)
-
-    total_length = 12 + 8 + len(json_chunk)
-    header = struct.pack("<III", 0x46546C67, 2, total_length)  # magic='glTF', version=2
-    chunk_header = struct.pack("<II", len(json_chunk), 0x4E4F534A)  # type='JSON'
-    return header + chunk_header + json_chunk
-
-
 class BakeRunner(Protocol):
-    """Pluggable backend protocol for Blender/MPFB2 + KTX2 deterministic avatar bakes."""
+    """Pluggable backend protocol for Blender + KTX2 deterministic avatar bakes."""
 
     def run(
         self,
@@ -133,24 +97,6 @@ class BakeRunner(Protocol):
         tier: BakeTier,
         output_path: Path,
     ) -> Path: ...
-
-
-class DeterministicLocalBakeRunner:
-    """Offline deterministic CPU bake runner producing a cached glTF 2.0 .glb artifact."""
-
-    def run(
-        self,
-        recipe: Mapping[str, Any],
-        recipe_hash: str,
-        tier: BakeTier,
-        output_path: Path,
-    ) -> Path:
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        glb_bytes = build_minimal_deterministic_glb(recipe, recipe_hash, tier)
-        tmp_path = output_path.with_suffix(".glb.tmp")
-        tmp_path.write_bytes(glb_bytes)
-        os.replace(tmp_path, output_path)
-        return output_path
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,7 +132,7 @@ class AvatarBakeService:
     ) -> None:
         self.cache_dir = Path(cache_dir)
         self.r2_public_base_url = r2_public_base_url.rstrip("/")
-        self.runner: BakeRunner = runner or DeterministicLocalBakeRunner()
+        self.runner: BakeRunner | None = runner
         self._lock = threading.Lock()
         self._bake_count = 0
 
@@ -234,7 +180,16 @@ class AvatarBakeService:
                     local_path=artifact_path,
                 )
 
+            if self.runner is None:
+                raise AvatarBakeUnavailableError(
+                    "Avatar bake backend is not configured; provide an explicit BakeRunner implementation."
+                )
+
             self.runner.run(validated_recipe, recipe_hash, typed_tier, artifact_path)
+            if not artifact_path.is_file() or artifact_path.stat().st_size == 0:
+                raise RuntimeError(
+                    f"Configured BakeRunner did not produce a non-empty artifact at {artifact_path}"
+                )
             self._bake_count += 1
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0

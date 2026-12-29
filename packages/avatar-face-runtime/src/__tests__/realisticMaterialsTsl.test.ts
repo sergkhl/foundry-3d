@@ -1,36 +1,41 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  Bone, Color, CompressedTexture, DirectionalLight, Float32BufferAttribute, HalfFloatType, LinearSRGBColorSpace, Mesh,
+  AmbientLight, Bone, Color, CompressedTexture, CubeTexture, DirectionalLight, Float32BufferAttribute,
+  HalfFloatType, HemisphereLight, LinearSRGBColorSpace, Mesh,
   MeshPhysicalNodeMaterial, MeshStandardNodeMaterial, PerspectiveCamera, PhysicalLightingModel,
   PlaneGeometry, PointLight, RGBA_BPTC_Format, RGB_BPTC_UNSIGNED_Format, RGB_ETC2_Format, Scene,
   Skeleton, SkinnedMesh, SpotLight, SRGBColorSpace, Texture, Uint16BufferAttribute, Vector2,
   WebGPURenderer, WGSLNodeBuilder, type Material, type Node,
 } from 'three/webgpu';
-import { lights } from 'three/tsl';
-import { ARKIT_INDEX, ARKIT_NAMES } from '../arkitNames.js';
+import { lights, pmremTexture } from 'three/tsl';
+import { ARKIT_INDEX, ARKIT_NAMES } from '../arkitNames.ts';
+import { createAvatarMaterial } from '../avatarMaterialTsl.ts';
+import { createAvatarHairMaterial } from '../hairMaterialTsl.ts';
 import {
   RealisticSkinLightingModel, RealisticSkinMaterial, createRealisticSkinMaterial,
-} from '../realisticSkinMaterialTsl.js';
+} from '../realisticSkinMaterialTsl.ts';
 import {
   RealisticEyeLightingModel, RealisticEyeMaterial,
   createRealisticCaruncleMaterial, createRealisticConjunctivaMaterial,
   createRealisticCorneaMaterial, createRealisticEyeInteriorMaterial,
   createRealisticTearLineMaterial,
-} from '../realisticEyeMaterialTsl.js';
-import { TutorFaceDriver } from '../tutorFaceDriver.js';
+} from '../realisticEyeMaterialTsl.ts';
+import { createRealisticOralMaterial } from '../portrait/oralMaterialsTsl.ts';
+import { TutorFaceDriver } from '../tutorFaceDriver.ts';
 
-// Exercise the real r187 builder on Node without creating a browser or WebGPU device.
+// Exercise the real builder on Node without creating a browser or WebGPU device.
 function shader(material: Material, tangents = false) {
   const geometry = new PlaneGeometry();
   if (tangents) geometry.computeTangents();
   return meshShader(new Mesh(geometry, material));
 }
 
-function meshShader(mesh: Mesh) {
+function meshShader(mesh: Mesh, studio = false) {
   const renderer = new WebGPURenderer({ canvas: { width: 1, height: 1 } as HTMLCanvasElement });
   Object.assign(renderer, { hasFeature: () => false, _bindings: { getSharedBindGroup: (g: unknown) => g } });
+  Object.assign(renderer.backend, { renderer });
   const builder = new WGSLNodeBuilder(mesh, renderer) as WGSLNodeBuilder & {
-    scene: Scene; lightsNode: ReturnType<typeof lights>; build(): void;
+    scene: Scene; lightsNode: ReturnType<typeof lights>; environmentNode: Node; build(): void;
     getUniformBufferLimit(): number;
     vertexShader: string; fragmentShader: string;
     uniforms: { fragment: { name: string; node: Node }[] };
@@ -38,7 +43,13 @@ function meshShader(mesh: Mesh) {
   builder.getUniformBufferLimit = () => 65536;
   builder.camera = new PerspectiveCamera();
   builder.scene = new Scene();
-  builder.lightsNode = lights([new DirectionalLight(), new PointLight(), new SpotLight()]);
+  if (studio) {
+    builder.lightsNode = lights([new DirectionalLight(), new AmbientLight(), new HemisphereLight()]);
+    const cube = Object.assign(new CubeTexture(), { isPMREMTexture: true, mipmaps: [{ width: 16 }] });
+    builder.environmentNode = pmremTexture(cube);
+  } else {
+    builder.lightsNode = lights([new DirectionalLight(), new PointLight(), new SpotLight()]);
+  }
   builder.build();
   expect(builder.fragmentShader).not.toMatch(/discard|NaN|Infinity|undefined/);
   return {
@@ -67,6 +78,67 @@ function expectOpaqueSurface(material: MeshStandardNodeMaterial) {
   expect(material.setupLightingModel()).toBeInstanceOf(PhysicalLightingModel);
 }
 
+describe('studio lighting', () => {
+  it.each([
+    ['skin', createRealisticSkinMaterial],
+    ['eye interior', createRealisticEyeInteriorMaterial],
+    ['mouth', () => createRealisticOralMaterial({ part: 'gum' })],
+  ] as const)('shares the %s environment on clone and clears it when copying an untextured source', (_, create) => {
+    const source = create();
+    const cube = Object.assign(new CubeTexture(), { isPMREMTexture: true, mipmaps: [{ width: 16 }] });
+    const clone = vi.spyOn(cube, 'clone');
+    source.envNode = pmremTexture(cube);
+    const copy = source.clone();
+    expect(copy.envNode).toBe(source.envNode);
+    expect(shader(copy).fragment).toContain('diffuseEnvironment');
+    source.envNode = null;
+    copy.copy(source);
+    expect(copy.envNode).toBeNull();
+    expect(shader(copy).fragment).not.toContain('diffuseEnvironment');
+    expect(clone).not.toHaveBeenCalled();
+    copy.dispose();
+    source.dispose();
+    cube.dispose();
+  });
+
+  it.each([
+    ['cel', () => createAvatarMaterial({ mode: 'cel', liveRegions: false })],
+    ['hair', createAvatarHairMaterial],
+    ['skin', createRealisticSkinMaterial],
+    ['eye interior', createRealisticEyeInteriorMaterial],
+    ['conjunctiva', createRealisticConjunctivaMaterial],
+    ['cornea', createRealisticCorneaMaterial],
+    ['tear line', createRealisticTearLineMaterial],
+    ['caruncle', createRealisticCaruncleMaterial],
+    ['mouth', () => createRealisticOralMaterial({ part: 'teethGums' })],
+  ] as const)('combines diffuse fill once and limits %s reflections to the PMREM', (part, create) => {
+    const material = create();
+    const { fragment } = meshShader(new Mesh(new PlaneGeometry(), material), true);
+    expect(fragment.match(/\birradiance = \( irradiance \+/g)).toHaveLength(3);
+    expect(fragment.match(/\bradiance = \( radiance \+/g)).toHaveLength(1);
+    expect(fragment).toMatch(/\bradiance = \( radiance \+ \( \w+\.xyz \*/);
+    expect(fragment).toContain('reflect( ( - positionViewDirection ), normalView )');
+    expect(fragment).toMatch(/\bindirectDiffuse = .*irradiance \* .*totalScatteringDielectric .*\* vec3<f32>\( ambientOcclusion \)/);
+    expect(fragment).toMatch(/\bindirectSpecular = .*\bradiance \* (\w+) .*diffuseEnvironment \* .* - \1 \)/);
+    const coat = part === 'mouth' || part === 'caruncle';
+    // Count the cube lookups by binding. The DFG and skin LUTs also use explicit levels.
+    const cube = fragment.match(/var (\w+) : texture_cube<f32>/)?.[1];
+    expect(cube).toBeDefined();
+    expect(fragment.split('textureSampleLevel( ' + cube + ',').length - 1).toBe(coat ? 3 : 2);
+    if (coat) {
+      expect(fragment.match(/clearcoatRadiance = \( clearcoatRadiance \+/g)).toHaveLength(1);
+      expect(fragment).toMatch(/clearcoatSpecularIndirect = .*clearcoatRadiance \* .*\* vec3<f32>\( ambientOcclusion \)/);
+    }
+    if (part === 'eye interior') {
+      expect(fragment).toMatch(/indirectSpecular = .*mix\( 0\.55, 0\.14,/);
+    }
+    if (part === 'conjunctiva') {
+      expect(fragment).toMatch(/indirectSpecular = .*vec3<f32>\( 0\.45 \)/);
+    }
+    material.dispose();
+  });
+});
+
 describe('RealisticSkinMaterial', () => {
   it('exposes the live skin controls and builds an opaque graph with or without texture maps', () => {
     const skin = createRealisticSkinMaterial();
@@ -86,8 +158,10 @@ describe('RealisticSkinMaterial', () => {
     expect(skin.metalness).toBe(0);
     expect(skin.metalnessMap).toBeNull();
     const code = shader(skin);
-    expect(code.fragment.match(/textureSample\(/g)).toHaveLength(1); // Three's DFG lookup only
-    expect(code.fragment).toContain('iblIrradiance');
+    expect(code.fragment).not.toContain('textureSample(');
+    // One DFG lookup and one pre-integrated skin lookup per direct light.
+    expect(code.fragment.match(/textureSampleLevel\(/g)).toHaveLength(4);
+    expect(code.fragment).toContain('irradiance *');
     expect(code.fragment).toContain('multiScatteringCompensation');
     expect(code.fragment).toContain('fwidth( normalViewGeometry )');
     expect(code.fragment).toContain('fwidth( v_positionView )');
@@ -114,7 +188,8 @@ describe('RealisticSkinMaterial', () => {
     expect(skin.color).toEqual(new Color('#feeae0'));
     const code = shader(skin, true);
     const f = code.fragment;
-    expect(f.match(/textureSample\(/g)).toHaveLength(4); // albedo, packed RGBA, normal, DFG
+    expect(f.match(/textureSample\(/g)).toHaveLength(3); // albedo, packed RGBA, normal
+    expect(f.match(/textureSampleLevel\(/g)).toHaveLength(4);
     const packed = f.match(/AmbientOcclusion = mix\( 1\.0, (\w+)\.x, clamp\( object\.uCavityStrength/)?.[1];
     expect(packed).toBeDefined();
     expect(f).toContain(packed + '.y * object.');
@@ -227,7 +302,8 @@ describe('RealisticEyeMaterial', () => {
     expect(eye.uBlinkAmount.value).toBe(0);
     expect(eye.uEyeRoughness.value).toBe(0.16);
     const code = shader(eye);
-    expect(code.fragment.match(/textureSample\(/g)).toHaveLength(1);
+    expect(code.fragment).not.toContain('textureSample(');
+    expect(code.fragment.match(/textureSampleLevel\(/g)).toHaveLength(1);
     expect(code.fragment).toContain('atan2(');
     expect(code.fragment).toContain('fwidth(');
     expect(code.fragment).toContain('dpdx( v_positionView )');
@@ -268,7 +344,8 @@ describe('RealisticEyeMaterial', () => {
     expect(eye.map).toBe(map);
     const code = shader(eye, true);
     const f = code.fragment;
-    expect(f.match(/textureSample\(/g)).toHaveLength(2);
+    expect(f.match(/textureSample\(/g)).toHaveLength(1);
+    expect(f.match(/textureSampleLevel\(/g)).toHaveLength(1);
     expect(f).not.toContain('atan2(');
     expect(f).not.toContain('0.58');
     expect(code.vertex).toContain('v_tangentView');
@@ -343,7 +420,9 @@ describe('transparent cornea, tear line, caruncle and conjunctiva', () => {
       expect(material.maskNode).toBeNull();
       const { fragment } = shader(material);
       expect(fragment).not.toContain('clearcoatSpecularDirect');
-      expect(fragment).not.toContain('textureSampleLevel(');
+      expect(fragment).not.toContain('textureSample(');
+      expect(fragment.match(/textureSampleLevel\(/g)).toHaveLength(1);
+      expect(fragment).toMatch(/textureSampleLevel\(.*, 0\.0 \)\.xy/);
     }
     const corneaCode = shader(cornea);
     expect(corneaCode.binding('uUpperLidShadow')).toBe(cornea.uUpperLidShadow);
@@ -407,5 +486,20 @@ describe('transparent cornea, tear line, caruncle and conjunctiva', () => {
       expect(onDispose).toHaveBeenCalledOnce();
     }
     for (const dispose of borrowed) expect(dispose).not.toHaveBeenCalled();
+  });
+
+  it('shares wet eye maps and clears stale bindings on repeated physical material copies', () => {
+    const source = createRealisticCorneaMaterial(), target = createRealisticCorneaMaterial();
+    const previous = new CubeTexture(), env = new CubeTexture();
+    const clone = vi.spyOn(env, 'clone'), overwrite = vi.spyOn(previous, 'copy');
+    source.envMap = env;
+    target.envMap = previous;
+    expect(target.copy(source).envMap).toBe(env);
+    expect(source.clone().envMap).toBe(env);
+    expect(target.copy(target).envMap).toBe(env);
+    source.envMap = null;
+    expect(target.copy(source).envMap).toBeNull();
+    expect(clone).not.toHaveBeenCalled();
+    expect(overwrite).not.toHaveBeenCalled();
   });
 });

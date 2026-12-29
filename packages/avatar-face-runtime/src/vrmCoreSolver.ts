@@ -1,74 +1,86 @@
 import { Matrix4, Object3D, Quaternion, Vector3 } from 'three/webgpu';
-import { clamp01 } from './arkitNames.js';
+import { clamp01 } from './arkitNames.ts';
 
-/** @deprecated Remove in Wave 3 once zero mixamorig callers remain */
-export const MIXAMO_TO_VRM_CORE: Readonly<Record<string, string>> = (() => {
-  const aliases: Record<string, string> = {
-    'mixamorig:Root': 'root', 'mixamorig:Hips': 'hips', 'mixamorig:Spine': 'spine',
-    'mixamorig:Spine1': 'chest', 'mixamorig:Spine2': 'upperChest', 'mixamorig:Neck': 'neck',
-    'mixamorig:Head': 'head', 'mixamorig:Jaw': 'jaw',
-  };
-  for (const side of ['Left', 'Right']) {
-    const prefix = 'mixamorig:' + side, dst = side.toLowerCase();
-    const limbs = { Eye: 'Eye', Shoulder: 'Shoulder', Arm: 'UpperArm', ForeArm: 'LowerArm',
-      Hand: 'Hand', UpLeg: 'UpperLeg', Leg: 'LowerLeg', Foot: 'Foot', ToeBase: 'Toes' };
-    for (const [name, bone] of Object.entries(limbs)) aliases[prefix + name] = dst + bone;
-    for (const digit of ['Thumb', 'Index', 'Middle', 'Ring', 'Pinky']) {
-      const parts = digit === 'Thumb' ? ['Metacarpal', 'Proximal', 'Distal'] : ['Proximal', 'Intermediate', 'Distal'];
-      parts.forEach((part, i) => aliases[prefix + 'Hand' + digit + (i + 1)] = dst + (digit === 'Pinky' ? 'Little' : digit) + part);
-    }
-  }
-  return Object.freeze(aliases);
-})();
+/** Canonical Foundry 3D VRM-Core humanoid bone names (aligned with contracts/humanoid-rig-v1.schema.json). */
+export const VRM_CORE_BONES = Object.freeze([
+  'root',
+  'hips',
+  'spine',
+  'chest',
+  'upperChest',
+  'neck',
+  'head',
+  'jaw',
+  'leftEye',
+  'rightEye',
+  'leftShoulder',
+  'leftUpperArm',
+  'leftLowerArm',
+  'leftHand',
+  'leftThumbMetacarpal',
+  'leftThumbProximal',
+  'leftThumbDistal',
+  'leftIndexProximal',
+  'leftIndexIntermediate',
+  'leftIndexDistal',
+  'leftMiddleProximal',
+  'leftMiddleIntermediate',
+  'leftMiddleDistal',
+  'leftRingProximal',
+  'leftRingIntermediate',
+  'leftRingDistal',
+  'leftLittleProximal',
+  'leftLittleIntermediate',
+  'leftLittleDistal',
+  'rightShoulder',
+  'rightUpperArm',
+  'rightLowerArm',
+  'rightHand',
+  'rightThumbMetacarpal',
+  'rightThumbProximal',
+  'rightThumbDistal',
+  'rightIndexProximal',
+  'rightIndexIntermediate',
+  'rightIndexDistal',
+  'rightMiddleProximal',
+  'rightMiddleIntermediate',
+  'rightMiddleDistal',
+  'rightRingProximal',
+  'rightRingIntermediate',
+  'rightRingDistal',
+  'rightLittleProximal',
+  'rightLittleIntermediate',
+  'rightLittleDistal',
+  'leftUpperLeg',
+  'leftLowerLeg',
+  'leftFoot',
+  'leftToes',
+  'rightUpperLeg',
+  'rightLowerLeg',
+  'rightFoot',
+  'rightToes',
+] as const);
 
-const CANONICAL_HUMANOID_NAMES = new Set<string>(Object.values(MIXAMO_TO_VRM_CORE));
-const LEGACY_TO_VRM_CORE = new Map<string, string>();
-const VRM_CORE_TO_ALIASES = new Map<string, string[]>();
-for (const [mixamo, canonical] of Object.entries(MIXAMO_TO_VRM_CORE)) {
-  const bare = mixamo.replace(/^mixamorig:/, '');
-  LEGACY_TO_VRM_CORE.set(mixamo, canonical);
-  LEGACY_TO_VRM_CORE.set(bare, canonical);
-  LEGACY_TO_VRM_CORE.set(mixamo.toLowerCase(), canonical);
-  LEGACY_TO_VRM_CORE.set(bare.toLowerCase(), canonical);
-  const list = VRM_CORE_TO_ALIASES.get(canonical) ?? [canonical];
-  if (!list.includes(bare)) list.push(bare);
-  if (!list.includes(mixamo)) list.push(mixamo);
-  VRM_CORE_TO_ALIASES.set(canonical, list);
-}
+export type VrmCoreBoneName = (typeof VRM_CORE_BONES)[number];
+
+const CANONICAL_HUMANOID_NAMES: ReadonlySet<string> = new Set<string>(VRM_CORE_BONES);
 
 /**
- * Resolve any canonical VRM-Core, PascalCase legacy, or `mixamorig:` / `mixamorig_`
- * humanoid bone name to its canonical VRM-Core bone name, derived from `MIXAMO_TO_VRM_CORE`.
+ * Validate and return a canonical VRM-Core humanoid bone name, or `undefined` if non-canonical.
  */
-export function resolveHumanoidBone(name: string): string | undefined {
+export function resolveHumanoidBone(name: string): VrmCoreBoneName | undefined {
   if (!name) return undefined;
-  if (CANONICAL_HUMANOID_NAMES.has(name)) return name;
-  const direct = LEGACY_TO_VRM_CORE.get(name);
-  if (direct) return direct;
-  const stripped = name.replace(/^mixamorig\d*[:_]/i, '');
-  if (CANONICAL_HUMANOID_NAMES.has(stripped)) return stripped;
-  return LEGACY_TO_VRM_CORE.get(stripped) ?? LEGACY_TO_VRM_CORE.get(stripped.toLowerCase());
+  return CANONICAL_HUMANOID_NAMES.has(name) ? (name as VrmCoreBoneName) : undefined;
 }
 
-/** Look up a bone in a map or record using canonical VRM-Core or legacy Mixamo/PascalCase aliases. */
+/** Look up a bone in a map or record by canonical VRM-Core humanoid bone name. */
 export function findHumanoidBone<T extends Object3D>(
   bones: ReadonlyMap<string, T> | Readonly<Record<string, T>>,
   name: string,
 ): T | undefined {
-  const lookup = (key: string): T | undefined =>
-    bones instanceof Map ? bones.get(key) : (bones as Readonly<Record<string, T>>)[key];
-  const direct = lookup(name);
-  if (direct) return direct;
   const canonical = resolveHumanoidBone(name);
   if (!canonical) return undefined;
-  const candidates = VRM_CORE_TO_ALIASES.get(canonical);
-  if (candidates) {
-    for (const candidate of candidates) {
-      const hit = lookup(candidate);
-      if (hit) return hit;
-    }
-  }
-  return undefined;
+  return bones instanceof Map ? bones.get(canonical) : (bones as Readonly<Record<string, T>>)[canonical];
 }
 
 export interface ConedLookAtOptions {

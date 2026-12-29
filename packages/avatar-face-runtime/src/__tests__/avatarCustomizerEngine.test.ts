@@ -9,7 +9,7 @@ import {
 import {
   ARKIT_NAMES, AvatarLiveRig, AvatarMaterial, CageProjector, bakeAvatarToTwoDrawCalls,
   createAvatarMaterial, updateCompressedArrayLayer,
-} from '../index.js';
+} from '../index.ts';
 
 function skeletonOf(...names: string[]) {
   const bones = names.map(name => Object.assign(new Bone(), { name }));
@@ -149,7 +149,7 @@ describe('shared skeleton live edits', () => {
     material.uHideRegionMask.value = 5;
     const model = new SkinnedMesh(body.geometry, material);
     model.bind(skeleton, new Matrix4());
-    const coat = skin(skeletonOf('mixamorig:LeftArm'));
+    const coat = skin(skeletonOf('leftUpperArm'));
     const oldSkin = coat.skeleton, oldGeometry = coat.geometry, oldMaterial = coat.material;
     coat.bindMode = DetachedBindMode;
     const rig = new AvatarLiveRig(skeleton);

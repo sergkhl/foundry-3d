@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { GPU_TROUBLE_PATTERN as CANONICAL_GPU_TROUBLE_PATTERN } from '@foundry-3d/webgpu-kit/gpu-trouble';
 import sharp from 'sharp';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -20,7 +21,7 @@ import {
   DEFAULT_WORKTREE_PORT_MAX,
   DEFAULT_WORKTREE_PORT_MIN,
   findCachedChromiumExecutable,
-  GPU_TROUBLE_REGEX,
+  GPU_TROUBLE_PATTERN,
   hashWorktreePort,
   isGitWorktree,
   isSandboxedForBrowser,
@@ -312,10 +313,11 @@ describe('environment', () => {
       },
     };
 
-    expect(GPU_TROUBLE_REGEX.test('[Invalid RenderPipeline] depth-stencil mismatch')).toBe(true);
-    expect(GPU_TROUBLE_REGEX.test('THREE.TSL: invalid node binding')).toBe(true);
-    expect(GPU_TROUBLE_REGEX.test('WGSL shader compilation failed in Dawn')).toBe(true);
-    expect(GPU_TROUBLE_REGEX.test('Loaded level assets in 14ms')).toBe(false);
+    expect(GPU_TROUBLE_PATTERN).toBe(CANONICAL_GPU_TROUBLE_PATTERN);
+    expect(GPU_TROUBLE_PATTERN.test('[Invalid RenderPipeline] depth-stencil mismatch')).toBe(true);
+    expect(GPU_TROUBLE_PATTERN.test('THREE.TSL: invalid node binding')).toBe(true);
+    expect(GPU_TROUBLE_PATTERN.test('WGSL shader compilation failed in Dawn')).toBe(true);
+    expect(GPU_TROUBLE_PATTERN.test('Loaded level assets in 14ms')).toBe(false);
 
     const errors: string[] = [];
     const detach = attachGpuTroubleListeners(fakePage, errors, { label: 'desktop' });

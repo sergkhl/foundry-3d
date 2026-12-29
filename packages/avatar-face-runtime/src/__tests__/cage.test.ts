@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CAGE_RECORD_BYTES, CageProjector, readCageBin, reprojectCagePositions } from '../index.js';
+import { CAGE_RECORD_BYTES, CageProjector, readCageBin, reprojectCagePositions } from '../index.ts';
 
 function records(entries: number[][]) {
   const buf = new Uint8Array(2 + CAGE_RECORD_BYTES * entries.length);

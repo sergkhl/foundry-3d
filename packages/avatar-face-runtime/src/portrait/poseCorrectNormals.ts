@@ -2,7 +2,8 @@ import {
   DataTexture, LinearFilter, NoColorSpace, RGBAFormat, UnsignedByteType, Vector3,
   type BufferAttribute, type BufferGeometry, type InterleavedBufferAttribute, type SkinnedMesh,
 } from 'three/webgpu';
-import { clamp01 } from '../arkitNames.js';
+import { clamp01 } from '../arkitNames.ts';
+import { SparsePositions, snapshot } from './sparsePositions.ts';
 
 type Attribute = BufferAttribute | InterleavedBufferAttribute;
 
@@ -18,17 +19,6 @@ function finiteWeight(weights: ArrayLike<number>, i: number): number {
   return Number.isFinite(value) ? value : 0;
 }
 
-function snapshot(attribute: Attribute, size: 3 | 4): Float32Array {
-  const data = new Float32Array(attribute.count * size);
-  for (let i = 0, j = 0; i < attribute.count; i++, j += size) {
-    data[j] = attribute.getX(i);
-    data[j + 1] = attribute.getY(i);
-    data[j + 2] = attribute.getZ(i);
-    if (size === 4) data[j + 3] = attribute.getW(i);
-  }
-  return data;
-}
-
 /** Expand set bits to a dense work list in vertex order without scanning every vertex. */
 function unpackVertices(bits: Uint32Array, start: number, words: number, out: Uint32Array): number {
   let count = 0;
@@ -42,22 +32,14 @@ function unpackVertices(bits: Uint32Array, start: number, words: number, out: Ui
   return count;
 }
 
-function sparseMorph(
-  target: Attribute, rest: Float32Array, relative: boolean, frames: ReturnType<typeof restFrames>,
+function frameMembership(
+  vertices: Uint16Array | Uint32Array, count: number, frames: ReturnType<typeof restFrames>,
 ) {
-  const vertices: number[] = [], deltas: number[] = [];
-  if (target.count * 3 !== rest.length) throw new RangeError('Mismatched morph vertex count.');
   // Two small bitsets per morph: moved vertices and all incident frames.
   // A stationary vertex also needs a new frame when its neighbor moves.
-  const words = Math.ceil(target.count / 32);
+  const words = Math.ceil(count / 32);
   const membership = new Uint32Array(words * 2);
-  for (let i = 0, j = 0; i < target.count; i++, j += 3) {
-    const x = target.getX(i) - (relative ? 0 : rest[j]!);
-    const y = target.getY(i) - (relative ? 0 : rest[j + 1]!);
-    const z = target.getZ(i) - (relative ? 0 : rest[j + 2]!);
-    if (x === 0 && y === 0 && z === 0) continue;
-    vertices.push(i);
-    deltas.push(x, y, z);
+  for (const i of vertices) {
     membership[i >>> 5]! |= 1 << (i & 31);
     membership[words + (i >>> 5)]! |= 1 << (i & 31);
     const g = frames.weldGroup[i]!;
@@ -68,7 +50,7 @@ function sparseMorph(
   }
   // Ensure every welded UV-seam twin of an affected vertex is also marked dirty.
   const { weldGroup, weldMembers } = frames;
-  for (let i = 0; i < target.count; i++) {
+  for (let i = 0; i < count; i++) {
     if (!(membership[words + (i >>> 5)]! & (1 << (i & 31)))) continue;
     const members = weldMembers[weldGroup[i]!];
     if (!members) continue;
@@ -77,8 +59,7 @@ function sparseMorph(
       membership[words + (twin >>> 5)]! |= 1 << (twin & 31);
     }
   }
-  const Index = target.count <= 65536 ? Uint16Array : Uint32Array;
-  return { membership, vertices: new Index(vertices), deltas: new Float32Array(deltas) };
+  return membership;
 }
 
 /**
@@ -293,12 +274,13 @@ export class PoseCorrectNormalsUpdater {
   updateCount = 0;
   private readonly normal: Attribute;
   private readonly tangent?: Attribute;
-  private readonly rest: Float32Array;
+  /** @internal Reuse the immutable sparse targets when rendering the same mesh. */
+  readonly positions: SparsePositions;
   private readonly restNormals: Float32Array;
   private readonly restTangents?: Float32Array;
   readonly mesh: SkinnedMesh;
   private readonly frames: ReturnType<typeof restFrames>;
-  private readonly morphs: ReturnType<typeof sparseMorph>[];
+  private readonly membership: Uint32Array[];
   private readonly weights: Float64Array;
   private readonly posed: Float64Array;
   private readonly active: Uint32Array;
@@ -321,15 +303,14 @@ export class PoseCorrectNormalsUpdater {
     this.normal = normal;
     this.tangent = tangent;
     this.vertexCount = position.count;
-    this.rest = snapshot(position, 3);
+    this.positions = new SparsePositions(geometry);
+    const { rest, morphs } = this.positions;
     this.restNormals = snapshot(normal, 3);
     this.restTangents = tangent && snapshot(tangent, 4);
-    this.frames = restFrames(geometry, this.rest, this.restNormals, this.restTangents);
-    this.morphs = (geometry.morphAttributes.position ?? []).map(
-      target => sparseMorph(target, this.rest, geometry.morphTargetsRelative, this.frames),
-    );
-    this.weights = new Float64Array(this.morphs.length);
-    this.posed = new Float64Array(this.rest);
+    this.frames = restFrames(geometry, rest, this.restNormals, this.restTangents);
+    this.membership = morphs.map(target => frameMembership(target.vertices, position.count, this.frames));
+    this.weights = new Float64Array(morphs.length);
+    this.posed = new Float64Array(rest);
     this.active = new Uint32Array(position.count);
     this.masks = new Uint32Array(Math.ceil(position.count / 32) * 2);
     this.dirty = new Uint32Array(position.count);
@@ -347,7 +328,7 @@ export class PoseCorrectNormalsUpdater {
     for (let i = 0; i < last.length; i++) {
       const next = finiteWeight(weights, i), prior = last[i]!;
       // A primitive can expose all 52 channels with only a few live shapes.
-      if (next === prior || !this.morphs[i]!.vertices.length) continue;
+      if (next === prior || !this.positions.morphs[i]!.vertices.length) continue;
       if ((next === 0) !== (prior === 0)) rebuild = true;
       // Always honor a previously active channel returning to exact zero so small
       // weights (<= epsilon) never stay latched after the morph turns off.
@@ -355,7 +336,7 @@ export class PoseCorrectNormalsUpdater {
     }
     if (!changed) return false;
     const start = performance.now();
-    const { rest, posed, active, morphs } = this;
+    const { posed, active, positions: { rest, morphs } } = this;
     // Rebuild from rest to avoid drift over long speech sessions. Touch only
     // the previous/current union, including targets which just switched off.
     for (let k = 0; k < this.activeMorphVertices; k++) {
@@ -386,12 +367,12 @@ export class PoseCorrectNormalsUpdater {
   }
 
   private rebuildFrames(): void {
-    const { masks, dirty, morphs } = this;
+    const { masks, dirty, membership } = this;
     masks.fill(0);
-    for (let m = 0; m < morphs.length; m++) {
+    for (let m = 0; m < membership.length; m++) {
       if (this.weights[m] === 0) continue;
-      const membership = morphs[m]!.membership;
-      for (let j = 0; j < masks.length; j++) masks[j]! |= membership[j]!;
+      const bits = membership[m]!;
+      for (let j = 0; j < masks.length; j++) masks[j]! |= bits[j]!;
     }
     const words = masks.length >>> 1;
     // Restore retired regions exactly before replacing the old work list.

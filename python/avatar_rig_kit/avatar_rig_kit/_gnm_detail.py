@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess
-
 import numpy as np
 
 from avatar_rig_kit._gnm_export import (
@@ -16,6 +14,7 @@ from avatar_rig_kit._gnm_export import (
 )
 from avatar_rig_kit._gnm_io import DECODED, KTX_DIR, WORK, Frame, cache
 from avatar_rig_kit._portrait import bary, pixels, require, sample
+from avatar_rig_kit._tooling import ktx_extract_raw_level
 from avatar_rig_kit.cage_baker import verify_linear_uastc_tint_mask
 from avatar_rig_kit.hair_card_gen.atlas_baker import ATLAS_LANES, HAIR_CUTOFF, _lanes
 from avatar_rig_kit.portrait_face import jaw_silhouette_constraints
@@ -80,20 +79,7 @@ def strand_metrics(encoded, head):
 
 
 def _read_level(name, level, h, w):
-    rgba = subprocess.check_output(
-        [
-            "ktx",
-            "extract",
-            "--transcode",
-            "rgba8",
-            "--raw",
-            "--level",
-            str(level),
-            KTX_DIR / (name + ".ktx2"),
-            "-",
-        ],
-        cwd=WORK,
-    )
+    rgba = ktx_extract_raw_level(KTX_DIR / (name + ".ktx2"), level, cwd=WORK)
     return np.frombuffer(rgba, np.uint8).reshape(h, w, 4)
 
 

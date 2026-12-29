@@ -14,13 +14,13 @@
     "wearables"
   ],
   "properties": {
-    "schemaVersion": { "type": "string", "enum": ["1.0.0", "1.1.0"] },
+    "schemaVersion": { "type": "string", "const": "1.0.0" },
     "displayName": { "type": "string", "minLength": 1, "maxLength": 64 },
     "baseArchetype": {
       "type": "string",
-      "enum": ["hero_tripo_p2", "mpfb2_anny_hm08"],
+      "const": "hero_tripo_p2",
       "default": "hero_tripo_p2",
-      "description": "Canonical base archetype is hero_tripo_p2; legacy mpfb2_anny_hm08 is accepted on input and auto-migrated to hero_tripo_p2."
+      "description": "Canonical base archetype is hero_tripo_p2."
     },
     "heroAssetId": {
       "type": "string",
@@ -96,8 +96,14 @@
       "properties": {
         "hair": {
           "type": "string",
+          "enum": [
+            "hair_swept_part",
+            "hair_textured_crop",
+            "hair_feathered_layers",
+            "hair_bound_knot"
+          ],
           "default": "hair_swept_part",
-          "description": "Hairstyle asset ID. Canonical IDs: hair_swept_part, hair_textured_crop, hair_feathered_layers, hair_bound_knot. Legacy IDs are auto-migrated."
+          "description": "Canonical hairstyle asset ID."
         },
         "undersuit": { "type": "string" },
         "outerwear": { "type": ["string", "null"], "default": null },

@@ -1,18 +1,16 @@
 import {
-  BackSide, BufferAttribute, Color, MeshBasicNodeMaterial, MeshStandardNodeMaterial,
-  PhysicalLightingModel, Uint32BufferAttribute,
-  Vector2, Vector3, Vector4, type ColorRepresentation, type Node, type NodeBuilder,
-  type Texture, type UniformNode,
+  BackSide, BufferAttribute, Color, MeshBasicNodeMaterial, Uint32BufferAttribute, Vector2, Vector3, Vector4,
+  type ColorRepresentation, type Node, type NodeBuilder, type PhysicalLightingModel, type Texture, type UniformNode,
 } from 'three/webgpu';
 import {
-  Fn, atan, attribute, bool, float, materialNormal, mix,
+  Fn, attribute, bool, float, materialNormal, mix,
   normalLocal, normalMap, positionGeometry, positionLocal, smoothstep, texture,
-  uint, uniform, uniformArray, uv, varying, vec2, vec3, vec4,
+  uint, uniform, uniformArray, uv, varying, vec3, vec4,
 } from 'three/tsl';
-import { clamp01 } from './arkitNames.js';
+import { clamp01 } from './arkitNames.ts';
 import {
-  AvatarLightingModel, assertTextureFormat, hasRgbaChannels, isLdrTexture, isLinear, slotLayer,
-} from './avatarMaterialNodes.js';
+  AvatarLightingModel, StudioStandardNodeMaterial, assertTextureFormat, hasRgbaChannels, isLdrTexture, isLinear, slotLayer,
+} from './avatarMaterialNodes.ts';
 
 export type AvatarShaderMode = 'stylized-pbr' | 'cel';
 export type AvatarTintMode = 'linear-luma' | 'garment-rgba' | 'head-skin-iris';
@@ -96,7 +94,7 @@ function sampleMap(map: Texture) {
   return texel;
 }
 
-export class AvatarMaterial extends MeshStandardNodeMaterial {
+export class AvatarMaterial extends StudioStandardNodeMaterial {
   readonly uCelStrength: UniformNode<'float', number>;
   readonly uFaceCenter = uniform(new Vector3()).setName('uFaceCenter');
   readonly uFaceRadii = uniform(new Vector3(0.09, 0.12, 0.1)).setName('uFaceRadii');
@@ -148,7 +146,7 @@ export class AvatarMaterial extends MeshStandardNodeMaterial {
     const { map, normalMap: normals, ormMap, tintMaskMap } = options;
     assertTextureFormat(normals, 'Normal map', { linear: true });
     assertTextureFormat(ormMap, 'ORM map', { linear: true });
-    // r187's shadow pass samples material.map as a plain 2D texture in
+    // Alpha-tested shadows sample material.map as a plain 2D texture in
     // addition to colorNode.a. Keep arrays on the layer-aware graph only.
     this.map = map && !isLayered(map) ? map : null;
     this.normalMap = normals ?? null;
@@ -187,12 +185,12 @@ export class AvatarMaterial extends MeshStandardNodeMaterial {
       this.metalnessNode = orm.b.mul(slot?.surface.y ?? uniform(this.metalness).onObjectUpdate(() => this.metalness));
     }
     if (options.liveRegions !== false) {
-      this.maskNode = Fn((builder) => {
-        const attr = builder.geometry?.getAttribute('_region_id');
-        if (!attr) return bool(true);
+      this.maskNode = Fn(({ geometry }) => {
+        const attr = geometry?.getAttribute('_region_id');
+        if (!geometry || !attr) return bool(true);
         // WebGPU has no 1-component uint8/uint16 vertex format (only uint32); widen GLB scalar byte/short masks.
         if (attr instanceof BufferAttribute && attr.itemSize === 1 && !(attr.array instanceof Uint32Array)) {
-          builder.geometry.setAttribute('_region_id', new Uint32BufferAttribute(Uint32Array.from(attr.array), 1));
+          geometry.setAttribute('_region_id', new Uint32BufferAttribute(Uint32Array.from(attr.array), 1));
         }
         const region = varying(attribute('_region_id', 'uint'), 'vRegion').setInterpolation('flat');
         return this.uHideRegionMask.bitAnd(uint(1).shiftLeft(region)).equal(uint(0));
@@ -281,32 +279,6 @@ export class AvatarMaterial extends MeshStandardNodeMaterial {
 
 export function createAvatarMaterial(options: AvatarMaterialOptions = {}): AvatarMaterial {
   return new AvatarMaterial(options);
-}
-
-export interface PolarIrisOptions {
-  color?: ColorRepresentation | UniformNode<'color'>;
-  rimColor?: ColorRepresentation;
-  /** UV coordinates covering one iris. */
-  coords?: Node<'vec2'>;
-  pupilRadius?: number;
-  catchlight?: number;
-}
-
-/** Radial fibers, pupil, dark limbal ring and a small upper catchlight in linear color. */
-export function createPolarIrisNode(options: PolarIrisOptions = {}): Node<'vec3'> {
-  const color = options.color ?? 0x4e9eb9;
-  const iris = typeof color === 'object' && 'isUniformNode' in color ? color : uniform(new Color(color));
-  const p = (options.coords ?? uv()).sub(0.5).mul(2);
-  const r = p.length();
-  const a = atan(p.y, p.x.add(1e-6));
-  const fibers = a.mul(43).add(r.mul(5)).sin().mul(0.075).add(a.mul(79).sin().mul(0.035));
-  const shaded = iris.mul(fibers.add(0.96).sub(p.y.mul(0.23)));
-  const pupil = clamp01(options.pupilRadius ?? 0.33);
-  const body = mix(vec3(0.006, 0.009, 0.016), shaded, smoothstep(pupil - 0.018, pupil + 0.018, r));
-  const rim = options.rimColor === undefined ? iris.mul(0.16) : uniform(new Color(options.rimColor));
-  const ring = mix(body, rim.rgb, smoothstep(0.77, 0.97, r));
-  const spot = smoothstep(0.045, 0.115, p.sub(vec2(-0.3, 0.34)).length()).oneMinus();
-  return mix(ring, vec3(1), spot.mul(clamp01(options.catchlight ?? 0.75)));
 }
 
 /** Separate, optional inverted hull pass. _INK is lowercased by GLTFLoader. */

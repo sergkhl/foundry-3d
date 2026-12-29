@@ -5,14 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import struct
-import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
 
 from avatar_rig_kit._face3d import ARKIT_NAMES as CHANNELS
+from avatar_rig_kit._gltf import read_glb_chunks
 from avatar_rig_kit._gnm_hair import HAIR_PARTS, SCALP_MATERIAL, SPRINGS
 from avatar_rig_kit._gnm_io import (
     CLIPS,
@@ -34,7 +33,7 @@ from avatar_rig_kit._gnm_io import (
 from avatar_rig_kit._gnm_lips import ORAL_LINING_RECT
 from avatar_rig_kit._gnm_rig import pivots_for_sockets, skeleton
 from avatar_rig_kit._portrait import area_resize, linear_to_srgb, require, rgb8, srgb_to_linear, tangents
-from avatar_rig_kit._tooling import run_toktx
+from avatar_rig_kit._tooling import ktx_extract_rgba8_file, ktx_validate, run_toktx
 from avatar_rig_kit.cage_baker import verify_linear_uastc_tint_mask
 from avatar_rig_kit.hair_card_gen import atlas_baker
 from avatar_rig_kit.portrait_face import (
@@ -144,12 +143,8 @@ def encode_texture(name):
                 Image.fromarray(mip).save(path, compress_level=1)
                 inputs.append(path)
             run_toktx(dst, inputs, cwd=WORK, **settings)
-        subprocess.run(
-            ["ktx", "validate", "--gltf-basisu", "--warnings-as-errors", str(dst)], check=True, cwd=WORK
-        )
-        subprocess.run(
-            ["ktx", "extract", "--transcode", "rgba8", str(dst), str(decoded)], check=True, cwd=WORK
-        )
+        ktx_validate(dst, cwd=WORK)
+        ktx_extract_rgba8_file(dst, decoded, cwd=WORK)
         dump(stamp, {**request, "output": sha(dst), "preview": sha(decoded)})
     if name == "skin_orm_sss" or name in DETAIL_TEXTURES.values():
         verify_linear_uastc_tint_mask(dst, gltf_data=True)
@@ -226,7 +221,7 @@ def studio_hints():
     # The manifest schema closes every object. Keep the shader binding
     # contract alongside the glTF primitives that actually consume it.
     return {
-        "id": "realistic-female-v1",
+        "id": "realistic-female",
         "units": "m",
         "up": "+Y",
         "forward": "+Z",
@@ -582,15 +577,8 @@ def texture_for(key):
 
 def load_glb(path):
     """Read container metadata without assuming decompressed bufferViews."""
-    raw = path.read_bytes()
-    magic, version, size, n, kind = struct.unpack_from("<4sIII4s", raw)
-    if (magic, version, size, kind) != (b"glTF", 2, len(raw), b"JSON") or n % 4:
-        raise ValueError("Invalid GLB container")
-    data = json.loads(raw[20 : 20 + n])
-    m, kind = struct.unpack_from("<I4s", raw, 20 + n)
-    if kind != b"BIN\0" or m % 4 or n + m + 28 != size:
-        raise ValueError("Invalid GLB binary length")
-    return data, memoryview(raw)[28 + n :]
+    data, binary = read_glb_chunks(path)
+    return data, memoryview(binary)
 
 
 def embedded_strands(path):
@@ -721,7 +709,7 @@ def manifest_for(doc, pack_report, memory, digest):
     chains = doc["extensions"]["VRMC_springBone"]["springs"]
     obj = {
         "schemaVersion": "1.0.0",
-        "id": "realistic-female-v1",
+        "id": "realistic-female",
         "version": "1.0.0",
         "style": "realistic",
         "displayName": "Studio Tutor",

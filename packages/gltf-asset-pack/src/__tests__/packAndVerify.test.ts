@@ -226,7 +226,7 @@ describe('Unit: Static Animation Channel Pruner', () => {
     const scene = doc.createScene('Scene');
 
     const rootNode = doc.createNode('root');
-    const hipsNode = doc.createNode('mixamorig:Hips').setTranslation([0, 0.95, 0]);
+    const hipsNode = doc.createNode('rig:hips').setTranslation([0, 0.95, 0]);
     const spineNode = doc.createNode('spine').setTranslation([0, 0.15, 0]);
     const armNode = doc.createNode('leftUpperArm');
     const thumbNode = doc.createNode('leftThumbProximal');
@@ -266,7 +266,7 @@ describe('Unit: Static Animation Channel Pruner', () => {
       return out;
     };
 
-    // 1. Pinned bones (root & mixamorig:Hips & caller-pinned) with completely static tracks -> MUST KEEP!
+    // 1. Pinned bones (root & rig:hips & caller-pinned) with completely static tracks -> MUST KEEP!
     addTrack(rootNode, 'rotation', new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]));
     addTrack(rootNode, 'scale', new Float32Array([1, 1, 1, 1, 1, 1, 1, 1, 1]));
     addTrack(hipsNode, 'translation', new Float32Array([0, 0.95, 0, 0, 0.95, 0, 0, 0.95, 0]));
@@ -324,8 +324,8 @@ describe('Unit: Static Animation Channel Pruner', () => {
       'leftIndexProximal:rotation',
       'leftThumbProximal:rotation',
       'leftUpperArm:translation',
-      'mixamorig:Hips:rotation',
-      'mixamorig:Hips:translation',
+      'rig:hips:rotation',
+      'rig:hips:translation',
       'root:rotation',
       'root:scale',
       'specialTailBone:rotation',

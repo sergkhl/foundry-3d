@@ -18,10 +18,10 @@ CLIPS = STUDY_CLIPS
 ENV = ROOT / ".local/gnm-venv"
 WORK = Path(os.environ.get("GNM_BAKE_WORK", ENV / "work")).resolve()
 WEIGHTS = ENV / "models/v4_0"
-OUTPUT = ROOT / "assets-library/tutors/realistic-female-v1"
+OUTPUT = ROOT / "assets-library/tutors/realistic-female"
 REFERENCE = OUTPUT / "reference/reference_front_side.jpg"
 STYLE = REFERENCE.with_name("reference_hair_style.jpg")
-GLB = OUTPUT / "realistic_female_v1.glb"
+GLB = OUTPUT / "realistic_female.glb"
 SOURCES = ROOT / "assets-sources/tutors" / OUTPUT.name
 # An explicit list keeps a new photo comparison out of the synthetic set
 # until its inputs and destination have been reviewed.

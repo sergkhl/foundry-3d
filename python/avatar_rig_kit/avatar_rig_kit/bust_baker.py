@@ -35,10 +35,19 @@ if __name__ == "__main__" and not __package__:
     sys.path[:0] = [str(ROOT / "python" / p) for p in ("avatar_rig_kit", "avatar_motion_rig")]
 
 from avatar_rig_kit import ARKIT_NAMES, asset_library
-from avatar_rig_kit._gltf import ARRAY_BUFFER, DTYPES, ELEMENT_ARRAY_BUFFER, WIDTHS, Document, hierarchy
+from avatar_rig_kit._gltf import (
+    ARRAY_BUFFER,
+    DTYPES,
+    ELEMENT_ARRAY_BUFFER,
+    WIDTHS,
+    Document,
+    hierarchy,
+    read_glb_chunks,
+)
 from avatar_rig_kit._tooling import (
     PACK_CLI,
     STUDY_CLIPS,
+    ktx_validate,
     read_glb,
     run_blender_script,
     run_gltf_asset_pack,
@@ -70,7 +79,7 @@ CORE = (
 )
 SWING = ("spine", "chest", "upperChest", "neck", "head", *CORE[9:])
 VRM_EXTENSIONS = ("VRMC_vrm", "VRMC_node_constraint", "VRMC_springBone")
-DEFAULT_HAIR_ASSET = "protagonist-hair-v1"
+DEFAULT_HAIR_ASSET = "protagonist-hair"
 DEFAULT_HAIR_ROLE = "hair_swept_part_glb"
 SHEET = "qa_sheet.png"
 REPORT = "qa_report.json"
@@ -92,12 +101,12 @@ class Portrait:
 
     @property
     def cat(self):
-        return self.base == "neko-scholar-v1"
+        return self.base == "neko-scholar"
 
 
-NEKO = Portrait("neko-scholar-bust-v1", "Neko Scholar", "neko-scholar-v1", 4_500_000, 0.997, 0.282)
+NEKO = Portrait("neko-scholar-bust", "Neko Scholar", "neko-scholar", 4_500_000, 0.997, 0.282)
 HUMAN = Portrait(
-    "stylized-human-bust-v1", "Stylized Explorer", "protagonist-human-v1", 5_000_000, 1.132, 0.386
+    "stylized-human-bust", "Stylized Explorer", "protagonist-human", 5_000_000, 1.132, 0.386
 )
 PORTRAITS = {p.id: p for p in (NEKO, HUMAN)}
 
@@ -779,8 +788,8 @@ def _validate_ktx(path, *, set_primaries=False):
     file, leaving all of the compressed levels, offsets and VRM data intact.
     """
     raw = bytearray(path.read_bytes())
+    gltf, _ = read_glb_chunks(raw)
     json_size = struct.unpack_from("<I", raw, 12)[0]
-    gltf = json.loads(raw[20 : 20 + json_size])
     changed = []
     for img in gltf["images"]:
         view = gltf["bufferViews"][img["bufferView"]]
@@ -792,13 +801,10 @@ def _validate_ktx(path, *, set_primaries=False):
             raw[dfd + 13] = 0
             changed.append(img["name"])
         payload = raw[start : start + view["byteLength"]]
-        result = subprocess.run(
-            ["ktx", "validate", "--gltf-basisu", "-"], input=payload, capture_output=True, check=False
-        )
-        _require(
-            result.returncode == 0,
-            f"{img['name']} failed KTX validation {(result.stdout + result.stderr).decode()}",
-        )
+        try:
+            ktx_validate(payload, warnings_as_errors=False)
+        except RuntimeError as exc:
+            raise ValueError(f"{img['name']} failed KTX validation {exc}") from exc
     if changed:
         path.write_bytes(raw)
     return changed

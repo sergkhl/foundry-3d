@@ -2,19 +2,19 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  Bone, BufferGeometry, DataArrayTexture, DataTexture, Float32BufferAttribute, Group, Matrix4, MeshStandardMaterial,
+  Bone, BufferAttribute, BufferGeometry, DataArrayTexture, DataTexture, Float32BufferAttribute, Group, Matrix4, MeshStandardMaterial,
   MeshStandardNodeMaterial, NodeFrame, PerspectiveCamera, RenderTarget, Scene, Skeleton, SkinnedMesh, Texture,
   Uint16BufferAttribute, Vector3, WebGPURenderer, WGSLNodeBuilder, type Material, type Node,
 } from 'three/webgpu';
 import { lights, mrt, output, velocity } from 'three/tsl';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
-import { ARKIT_COUNT, ARKIT_INDEX, ARKIT_NAMES } from '../arkitNames.js';
-import { TutorFaceDriver, createVisemeFrame, type VisemeId } from '../tutorFaceDriver.js';
+import { ARKIT_COUNT, ARKIT_INDEX, ARKIT_NAMES } from '../arkitNames.ts';
+import { TutorFaceDriver, createVisemeFrame, type VisemeId } from '../tutorFaceDriver.ts';
 import {
   PortraitBustBinding, applyMorphAwareVelocityFix, bindPortraitBust, createDefaultArkitWrinkleTexture,
   decoupleZeroDeltaMorphs, type PortraitBindingHints, type PortraitSkinnedMesh,
-} from '../portrait/index.js';
+} from '../portrait/index.ts';
 
 function primitive(count: number, name = 'Skin', channels: number = ARKIT_COUNT, material: Material = new MeshStandardMaterial()) {
   const geometry = new BufferGeometry();
@@ -45,7 +45,7 @@ function primitive(count: number, name = 'Skin', channels: number = ARKIT_COUNT,
 }
 
 const hints: PortraitBindingHints = {
-  id: 'realistic-female-v1',
+  id: 'realistic-female',
   skin: { material: 'Skin' },
   eyes: {
     interior: ['Eye_Interior_L', 'Eye_Interior_R'], cornea: ['Eye_Cornea_L', 'Eye_Cornea_R'],
@@ -77,8 +77,8 @@ const options = {
   createEyeReflection: () => ({ texture: new Texture(), dispose() {} }),
 } as const;
 
-const baseline = new URL('../../../../scratch/verify/realistic_v2_baseline/realistic_female_v1.glb', import.meta.url);
-const rebaked = new URL('../../../../assets-library/tutors/realistic-female-v1/realistic_female_v1.glb', import.meta.url);
+const baseline = new URL('../../../../scratch/verify/realistic_v2_baseline/realistic_female.glb', import.meta.url);
+const rebaked = new URL('../../../../assets-library/tutors/realistic-female/realistic_female.glb', import.meta.url);
 
 async function loadPortrait(file: URL) {
   // Keep the original sparse accessors and rig. Only KTX2 transcoding
@@ -238,7 +238,10 @@ describe('zero-delta morph reclaim and portrait integration', () => {
     const release = vi.spyOn(original, 'dispose');
     try {
       expect(binding.hairCardMeshes).toEqual([card]);
-      expect(original.alphaTest).toBeCloseTo(0.38);
+      expect(original).toMatchObject({
+        alphaMode: 'blend', alphaTest: 0, alphaToCoverage: false, transparent: true, depthWrite: false,
+        premultipliedAlpha: true, forceSinglePass: true,
+      });
       expect(original.vertexColors).toBe(true);
       binding.setHairAlphaMode('alphaHash');
       expect(release).toHaveBeenCalledOnce();
@@ -278,7 +281,7 @@ describe('zero-delta morph reclaim and portrait integration', () => {
         }
       }
       expect(seam.length).toBeGreaterThan(15);
-      const driver = new TutorFaceDriver({ speechProfile: 'realistic-female-v1/lam-int8' });
+      const driver = new TutorFaceDriver({ speechProfile: 'realistic-female/lam-int8' });
       gltf.scene.updateMatrixWorld(true);
       const offsetsMm = (id: VisemeId) => {
         driver.update({ dt: 0, speech: createVisemeFrame(id), reducedMotion: true });
@@ -392,6 +395,10 @@ describe('zero-delta morph reclaim and portrait integration', () => {
       expect(binding.eyeMaterials.conjunctiva).toBe(conjunctiva.material);
       expect(binding.eyeMaterials.caruncle).toBe(caruncle.material);
       expect(binding.eyeMeshes.every(m => !m.castShadow)).toBe(true);
+      const casters = binding.meshes.filter(mesh => mesh.castShadow);
+      expect(casters).toEqual([...binding.skinMeshes, byName.get('HairCombed')]);
+      expect(casters.every(mesh => !mesh.material.transparent && mesh.material.depthWrite)).toBe(true);
+      expect(casters.reduce((sum, mesh) => sum + mesh.geometry.index!.count / 3, 0)).toBe(21836);
 
       // Verify coincident UV-seam lip vertices with identical morph deltas stay smoothly welded after posing.
       const head = binding.primaryFaceMesh;
@@ -432,7 +439,7 @@ describe('zero-delta morph reclaim and portrait integration', () => {
 
 type UniformBinding = { name: string; node: { value: unknown; isArrayBufferNode?: boolean } };
 
-/** Real r187 build products and node events omitted by @types/three. */
+/** Real r188 build products and node events omitted by @types/three. */
 function buildGraph(mesh: PortraitSkinnedMesh, withVelocity: boolean) {
   const renderer = new WebGPURenderer({ canvas: { width: 1, height: 1 } as HTMLCanvasElement });
   Object.assign(renderer, { hasFeature: () => false, _bindings: { getSharedBindGroup: (g: unknown) => g } });
@@ -447,7 +454,7 @@ function buildGraph(mesh: PortraitSkinnedMesh, withVelocity: boolean) {
     scene: Scene; lightsNode: ReturnType<typeof lights>; getUniformBufferLimit(): number;
     build(): void; vertexShader: string; fragmentShader: string;
     uniforms: { vertex: UniformBinding[] };
-    updateNodes: Node[]; updateAfterNodes: Node[];
+    updateBeforeNodes: Node[]; updateNodes: Node[]; updateAfterNodes: Node[];
   };
   const camera = new PerspectiveCamera(90, 1, 0.1, 10);
   camera.position.z = 2;
@@ -460,27 +467,30 @@ function buildGraph(mesh: PortraitSkinnedMesh, withVelocity: boolean) {
   const frame = new NodeFrame() as NodeFrame & { updateAfterNode(node: Node): void };
   Object.assign(frame, { camera, object: mesh, material: mesh.material, renderer, scene: builder.scene });
   const uniforms = builder.uniforms.vertex.map(u => u.node);
+  const arrayUniforms = uniforms.filter(u => u.isArrayBufferNode).map(u => u.value as Float32Array);
   return {
     vertex: builder.vertexShader, fragment: builder.fragmentShader, camera,
     held: builder.uniforms.vertex.find(u => u.name === 'portraitPoseHeld')?.node,
-    history: uniforms.find(u => u.value instanceof DataTexture)?.value as DataTexture | undefined,
+    history: uniforms.find(u => u.value instanceof DataTexture && u.value.name === 'Previous morph influences')?.value as DataTexture | undefined,
     morph: uniforms.find(u => u.value instanceof DataArrayTexture)?.value as DataArrayTexture | undefined,
-    weights: uniforms.find(u => u.isArrayBufferNode)?.value as Float32Array | undefined,
+    weights: arrayUniforms[0],
+    previousWeights: arrayUniforms[1],
     draw(id: number) {
       frame.frameId = id;
       frame.renderId++;
+      for (const node of builder.updateBeforeNodes) frame.updateBeforeNode(node);
       for (const node of builder.updateNodes) frame.updateNode(node);
       for (const node of builder.updateAfterNodes) frame.updateAfterNode(node);
     },
   };
 }
 
-describe('r187 morph-aware velocity', () => {
-  it('seeds positionPrevious before native skinning only in the velocity graph and reuses the dense texture', () => {
+describe('r188 morph-aware velocity', () => {
+  it('pairs with Three.js r188 native morph velocity in one loop, guards held poses, and allocates zero extra morph textures', () => {
     const material = new MeshStandardNodeMaterial(), original = material.setupPosition;
     const mesh = primitive(3, 'Skin', 52, material);
     const stock = buildGraph(mesh, true);
-    expect(stock.vertex).toContain('varyings.positionPrevious = position;');
+    expect(stock.vertex).not.toContain('portraitPoseHeld');
     expect(stock.vertex).not.toContain('positionPrevious = varyings.positionLocal');
     const tracker = applyMorphAwareVelocityFix(mesh, material);
     expect(applyMorphAwareVelocityFix(mesh, material)).toBe(tracker);
@@ -495,22 +505,91 @@ describe('r187 morph-aware velocity', () => {
       fixed.vertex.lastIndexOf('skinWeight.x'),
     );
     expect(fixed.morph).toBe(stock.morph);
+    expect(fixed.history).toBeUndefined();
+    expect(fixed.previousWeights).toBeInstanceOf(Float32Array);
     expect(fixed.vertex.match(/texture_2d_array<f32>/g)).toHaveLength(1);
-    expect(fixed.vertex.match(/i < 52/g)).toHaveLength(2);
-    expect(fixed.vertex).toMatch(/positionPrevious = varyings.positionLocal;\s+varyings.positionLocal = position;/);
-    expect(fixed.vertex.indexOf('positionPrevious = varyings.positionLocal')).toBeLessThan(fixed.vertex.indexOf('skinWeight.x'));
+    // r188 computes current and previous morph deltas inside a single morph loop.
+    expect(fixed.vertex.match(/i < 52/g)).toHaveLength(1);
     expect(fixed.vertex).toMatch(/positionPrevious = .*skinWeight\.x/);
     expect(fixed.vertex).toMatch(/positionLocal = .*skinWeight\.x/);
     expect(fixed.fragment).toContain('vec4<f32>( positionPrevious, 1.0 )');
     expect(fixed.fragment).toMatch(/\.xy \/ .* - .*\.xy \//);
-    expect(fixed.history!.image.data!.byteLength).toBe(212);
-    const release = vi.spyOn(fixed.history!, 'dispose');
     tracker.dispose();
     tracker.dispose();
-    expect(release).toHaveBeenCalledOnce();
     expect(material.setupPosition).toBe(original);
-    expect(buildGraph(mesh, true).history).toBeUndefined();
+    expect(buildGraph(mesh, true).held).toBeUndefined();
     mesh.geometry.dispose();
+  });
+
+  it('shares sparse positions with depth and retains the last rendered velocity pose across tier changes', () => {
+    const { gltf, skin, lower } = fixture();
+    const binding = bindPortraitBust(gltf, options);
+    const jaw = ARKIT_INDEX.jawOpen;
+    const current = skin.geometry.getAttribute('portraitCurrent') as BufferAttribute;
+    const prior = skin.geometry.getAttribute('portraitPrevious') as BufferAttribute;
+    const targets = skin.geometry.morphAttributes.position;
+    try {
+      const standard = buildGraph(skin, false), ultra = buildGraph(skin, true);
+      expect(standard.vertex).toContain('portraitCurrent');
+      expect(standard.vertex).not.toContain('portraitPrevious');
+      expect(ultra.vertex).toContain('portraitPrevious');
+      expect(ultra.vertex).toContain('skinWeight');
+      expect(ultra.morph).toBeUndefined();
+      expect(buildGraph(lower, true).morph).toBeUndefined();
+      expect(skin.geometry.morphAttributes.position).toBe(targets);
+      expect(skin.geometry.getAttribute('position').getZ(1)).toBe(0);
+
+      const pose = skin.morphTargetInfluences!;
+      pose[jaw] = 0.5;
+      standard.draw(11);
+      expect(current.getZ(1)).toBeCloseTo(0.2);
+      pose[jaw] = 0.25;
+      ultra.draw(12);
+      expect(current.getZ(1)).toBeCloseTo(0.1);
+      expect(prior.getZ(1)).toBe(current.getZ(1));
+      const previousVersion = prior.version;
+      ultra.draw(12);
+      expect(prior.version).toBe(previousVersion);
+      pose[jaw] = 0.875;
+      standard.draw(13);
+      expect(current.getZ(1)).toBeCloseTo(0.35);
+      pose[jaw] = 0.75;
+      ultra.draw(14);
+      expect(current.getZ(1)).toBeCloseTo(0.3);
+      expect(prior.getZ(1)).toBeCloseTo(0.1);
+      const version = current.version;
+      ultra.draw(15);
+      expect(ultra.held?.value).toBe(true);
+      expect(current.version).toBe(version);
+      expect(prior.getZ(1)).toBe(current.getZ(1));
+      // Smaller than the threshold for rebuilding the CPU normal frames.
+      pose[jaw] = 0.75001;
+      ultra.draw(16);
+      expect(current.getZ(1)).toBeGreaterThan(prior.getZ(1));
+      pose[jaw] = 0;
+      standard.draw(17);
+      expect(current.getZ(1)).toBe(0);
+    } finally {
+      binding.dispose();
+    }
+    expect(skin.geometry.hasAttribute('portraitCurrent')).toBe(false);
+    expect(skin.geometry.hasAttribute('portraitPrevious')).toBe(false);
+  });
+
+  it('keeps shared geometry and non-position morphs on native Three blending', () => {
+    const { gltf, skin, lower, tongue } = fixture();
+    gltf.scene.add(skin.clone());
+    lower.geometry.morphTargetsRelative = false;
+    tongue.geometry.morphAttributes.normal = tongue.geometry.morphAttributes.position;
+    const binding = bindPortraitBust(gltf, options);
+    try {
+      for (const mesh of [skin, lower, tongue]) {
+        expect(mesh.geometry.hasAttribute('portraitCurrent')).toBe(false);
+        expect(mesh.geometry.hasAttribute('portraitPrevious')).toBe(false);
+      }
+    } finally {
+      binding.dispose();
+    }
   });
 
   it('prepares once per renderer frame, including manual preparation and repeated velocity draws', () => {
@@ -539,24 +618,24 @@ describe('r187 morph-aware velocity', () => {
     }
   });
 
-  it('gives zero held NDC velocity and correct signed morph and bone motion using the live r187 graph inputs', () => {
+  it('gives zero held NDC velocity and correct signed morph and bone motion using the live r188 graph inputs', () => {
     const mesh = primitive(3, 'Tongue', 2);
     const targets = mesh.geometry.morphAttributes.position!;
     targets[0]!.setX(0, 0.5);
     targets[1]!.setY(0, 0.25);
     const tracker = applyMorphAwareVelocityFix(mesh, mesh.material);
     const graph = buildGraph(mesh, true);
-    const row = graph.history!.image.data!, atlas = graph.morph!.image.data as Float32Array;
+    const atlas = graph.morph!.image.data as Float32Array;
     const pose = mesh.morphTargetInfluences!;
     // The first vertex has bone weight 1 and rest xyz = 0. Read the actual
-    // texture layers, padded Three uniform buffer and current/previous bones.
+    // texture layers, padded Three uniform buffers and current/previous bones.
     function motion(id: number) {
       graph.draw(id);
       const current = new Vector3(), previous = new Vector3();
       for (let i = 0; i < targets.length; i++) {
         const delta = new Vector3().fromArray(atlas, i * 3 * 4);
         current.addScaledVector(delta, graph.weights![i * 4]!);
-        previous.addScaledVector(delta, row[i + 1]!);
+        previous.addScaledVector(delta, graph.previousWeights![i * 4]!);
       }
       current.applyMatrix4(new Matrix4().fromArray(mesh.skeleton.boneMatrices!)).project(graph.camera);
       previous.applyMatrix4(new Matrix4().fromArray(mesh.skeleton.previousBoneMatrices!)).project(graph.camera);
@@ -566,9 +645,8 @@ describe('r187 morph-aware velocity', () => {
     pose[1] = 0.25;
     expect(motion(1).length()).toBe(0);
     expect(graph.held!.value).toBe(true);
-    const version = graph.history!.version;
     expect(motion(2).length()).toBe(0);
-    expect(graph.history!.version).toBe(version);
+    expect(graph.held!.value).toBe(true);
     pose[0] = 0.25;
     pose[1] = 0.75;
     const moving = motion(3);
@@ -694,12 +772,12 @@ describe('r187 morph-aware velocity', () => {
     b.morphTargetInfluences![0] = 0.75;
     one.draw(1);
     two.draw(1);
-    expect(one.history!.image.data![1]).toBe(0.25);
-    expect(two.history!.image.data![1]).toBe(0.75);
+    expect(first.previousInfluences[0]).toBe(0.25);
+    expect(second.previousInfluences[0]).toBe(0.75);
     first.dispose();
     expect(material.setupPosition).not.toBe(setup);
-    expect(buildGraph(a, true).history).toBeUndefined();
-    expect(buildGraph(b, true).history).toBe(two.history);
+    expect(buildGraph(a, true).held).toBeUndefined();
+    expect(buildGraph(b, true).held).toBeDefined();
     second.dispose();
     expect(material.setupPosition).toBe(setup);
     a.geometry.dispose();

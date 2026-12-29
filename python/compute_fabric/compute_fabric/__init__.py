@@ -4,6 +4,7 @@ from compute_fabric.app import create_app
 from compute_fabric.avatar_bake import (
     AvatarBakeResult,
     AvatarBakeService,
+    AvatarBakeUnavailableError,
     AvatarBakeValidationError,
     compute_recipe_hash,
     validate_avatar_recipe,
@@ -46,6 +47,7 @@ __all__ = [
     "FRAME_PACKET_BYTES",
     "AvatarBakeResult",
     "AvatarBakeService",
+    "AvatarBakeUnavailableError",
     "AvatarBakeValidationError",
     "ComputeEndpoint",
     "ComputeFabricConfig",

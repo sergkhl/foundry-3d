@@ -1,8 +1,6 @@
-"""Fit a 52-channel relative face rig in Blender, in local Z-up millimetres.
+"""Fit a 52-channel relative sculpted face rig in Blender, in local Z-up millimetres.
 
-The landmark and UV-lining solvers share the final pose constraints, semantic
-groups, lash clearance, ink, split and export. Importing the configuration or
-numerical helpers does not require Blender.
+Importing the configuration or numerical helpers does not require Blender.
 """
 
 from __future__ import annotations
@@ -21,19 +19,15 @@ if not __package__:
 from avatar_rig_kit._face3d import (
     ARKIT_NAMES,
     SIDES,
-    adjacency,
     check_paths,
-    coordinates,
     indices,
-    islands,
     load_config,
     nearest,
     open_base,
     ramp,
     rings,
 )
-from avatar_rig_kit._face3d_lining import fit_lining, shade_lining
-from avatar_rig_kit._face3d_parts import LinedFace, classify
+from avatar_rig_kit._face3d_parts import classify
 from avatar_rig_kit._face3d_split import split_budget, split_head_and_body_mesh
 from avatar_rig_kit._face3d_texture import (
     encode_png,
@@ -138,7 +132,7 @@ def articulate_lip(rig, ii, u, side, k):
     z = c["line_z"] + c["bow"] * u * u + c["heights"][k] * v
     if "upper_lip" in rig.parts:
         x, y, z = rig.src[ii].T.copy()
-    if rig.cfg["rig"]["lip_seam"] == "sealed_recess" and k == 0:
+    if k == 0:
         y = c["line_y"] + c["depth_bow"] * u * u + c.get("recess_mm", 1.3) * arc
         z = c["line_z"] + c["bow"] * u * u
     rig.base[ii] = np.column_stack((x, y, z))
@@ -450,36 +444,16 @@ def _socket_lids(rig, s, label):
         ii = rig.parts.get(role + label)
         if ii is None:
             continue
-        if role == "lash" and rig.cfg["rig"]["lash_mode"] == "sculpted_rim":
+        if role == "lash":
             _follow_rim(rig, ii, indices(bands[n]), (blink, wide, squint))
             continue
         x, y, z = X[ii], Y[ii], Z[ii]
         line = np.interp(x, *np.array(c[role + "_line"]).T)
-        if role == "lash":
-            # Seat the closed lash ribbon snugly along the eyelid seam without floating
-            # proud or leaving jagged inner-corner spikes. Let the outer flick taper cleanly.
-            edge = np.minimum(z - line, 0.0)
-            rise = np.maximum(z - line, 0.0) * 0.34 + np.tanh(edge * 0.28) * 0.42
-            new_z = arc(x) + rise - 0.45 + 1.6 * ramp(center + radius, center + radius * 1.56, x)
-            medial_tuck = 0.75 * ramp(center - 0.15 * radius, center - 0.95 * radius, x)
-            new_y = depth(x) - 1.55 + 0.16 * (y - depth(x)) + medial_tuck
-        else:
-            # Tuck the detached double-lid crease cleanly behind the taut closed eyelid skin
-            # so full blink reads as one smooth anime arc with no floating shelf above the lash.
-            new_z = arc(x) + 2.8 + 0.25 * (z - line)
-            new_y = depth(x) + 1.6
+        # Tuck the detached double-lid crease cleanly behind the taut closed eyelid skin.
+        new_z = arc(x) + 2.8 + 0.25 * (z - line)
+        new_y = depth(x) + 1.6
         blink[ii, 1], blink[ii, 2] = new_y - y, new_z - z
         aperture(ii, True)
-        if role == "lash":
-            # Follow the corner continuously, including the little tail
-            # curling back below it. Avoid snapping between nearest vertices.
-            tail = ii[(X[ii] > center) & (Z[ii] < pole_z + 9.0)]
-            t = Z[tail] - pole_z
-            w = ramp(9.0, 4.0, t)
-            target = -0.38 + 0.33 * t + 0.13 * (X[tail] - center - radius)
-            squint[tail, 2] += w * (target - t - squint[tail, 2])
-            squint[tail, 0] -= s * 0.6 * w
-            squint[tail, 1] -= 0.85 * w
 
     # Glabellar tension tilts the upper lid with the inner brow. The
     # outer canthus remains lifted even when the brow hides under hair.
@@ -494,47 +468,6 @@ def _socket_lids(rig, s, label):
     slope = ramp(center - radius, center + 0.6 * radius, X[lid])
     d["browDown" + label][lid, 2] += upper * horizontal * rig.cfg["brow"]["tension"] * (1.21 * slope - 1.0)
 
-    if rig.cfg["rig"]["eye_mode"] == "spherical_eyeball":
-        return
-    _disc_slide(rig, s, label, depth)
-
-
-def _disc_slide(rig, s, label, depth):
-    c, d = rig.cfg["eye"], rig.keys
-    pole_x, _, pole_z = c["pole"]
-    X = s * rig.x
-    # Some Tripo highlights straddle the edge of the disc. Seat the
-    # offending mark just inside the ellipse, preserving its UV and size.
-    iris = rig.parts["iris" + label]
-    spark = rig.parts.get("spark" + label, np.empty(0, dtype=int))
-    center = rig.src[iris].mean(0)
-    radius = 0.5 * np.ptp(rig.src[iris], axis=0)
-    offset = rig.src[spark].mean(0) - center if len(spark) else np.zeros(3)
-    r = np.linalg.norm(offset[[0, 2]] / radius[[0, 2]])
-    if r > c["highlight_radius"]:
-        tx, _, tz = (c["highlight_radius"] / r - 1.0) * offset
-        rig.base[spark, 0] += tx
-        rig.base[spark, 2] += tz
-        rig.base[spark, 1] += depth(X[spark] + s * tx) - depth(X[spark]) + c["vertical_slope"] * tz
-    # Translate the disc and both catchlights as one assembly along
-    # the differential of the local curved surface.
-    ii = np.concatenate([iris, rig.parts.get("glint" + label, np.empty(0, dtype=int)), spark])
-    dx, dz = s * (rig.base[ii, 0] - rig.mid) - pole_x, rig.base[ii, 2] - pole_z
-    for direction, tx, tz in [
-        ("In", -c["look_in"], 0.0),
-        ("Out", c["look_out"], 0.0),
-        ("Up", 0.0, c["look_up"]),
-        ("Down", 0.0, -c["look_down"]),
-    ]:
-        key = d["eyeLook" + direction + label]
-        key[ii, 0] = s * tx
-        key[ii, 2] = tz
-        key[ii, 1] = (c["slope"] + c["curvature"] * (2.0 * dx + tx)) * tx + c["vertical_slope"] * tz
-    blink, squint, wide = (d["eye" + name + label] for name in ("Blink", "Squint", "Wide"))
-    blink[ii, 1] = c["disc_recess"]
-    squint[ii, 1] = 1.25
-    wide[ii, 0], wide[ii, 2] = -0.048 * dx * s, -0.048 * dz
-
 
 def brow(rig, s, side):
     b = rig.cfg["brow"]
@@ -547,15 +480,13 @@ def brow(rig, s, side):
         t = ramp(b["inner"], b["outer"], x)
         w = np.ones(len(ii))
         if not detached:
-            strength = 0.85 if rig.cfg["rig"]["brow_mode"] == "surface_skin" else 0.34
             w = (
-                strength
+                0.85
                 * np.exp(-(((z - z0) / sigma) ** 2))
                 * ramp(2, b["inner"], x)
                 * ramp(b["outer"] + 12, b["outer"] - 12, x)
                 * ramp(-143, -182, y)
             )
-        if not detached and rig.cfg["rig"]["brow_mode"] == "surface_skin":
             rig.brow_skin.update(ii[w > 0.6])
             # A tagged, welded brow already receives the skin field.
             if "brow" + side in rig.parts:
@@ -565,7 +496,7 @@ def brow(rig, s, side):
             ("browInnerUp", -0.9 * (1.0 - t), b["inner_up"] * (1.0 - 1.1 * t)),
             ("browOuterUp" + side, 1.85 * t, b["outer_up"] * (0.09 + t)),
         ]:
-            # Follow the rounding forehead as the detached strip travels.
+            # Follow the rounding forehead as the brow travels.
             dy = -0.29 * dz + (0.23 + 0.57 * t) * dx - (1.65 if detached else 1.1)
             rig.keys[name][ii] += np.column_stack([s * dx * w, dy * w, dz * w])
 
@@ -604,23 +535,12 @@ def shade_contours(rig):
     vertex = np.array([lp.vertex_index for lp in me.loops])
     normals = np.array([corner.vector[:] for corner in me.corner_normals])
     changed = np.zeros(len(rig.src), bool)
-    for name in ("brow", "crease", "lash"):
-        if (
-            name not in cfg
-            or (name == "brow" and rig.cfg["rig"]["brow_mode"] == "surface_skin")
-            or (name == "lash" and rig.cfg["rig"]["lash_mode"] == "sculpted_rim")
-        ):
-            continue
-        forward, mix = cfg[name]
-        idx = indices(rig.region(name))
+    if "crease" in cfg:
+        forward, mix = cfg["crease"]
+        idx = indices(rig.region("crease"))
         target = np.array([0.0, -forward, -np.sqrt(1.0 - forward**2)])
         jj = np.isin(vertex, idx)
         normals[jj] += mix * (target - normals[jj])
-        if name == "lash" and "lash_wing" in cfg:
-            # Keep the outer lash flick from flashing as it turns over.
-            x0, x1 = cfg["lash_wing"]
-            t = ramp(x0, x1, abs(rig.x[vertex[jj]]))
-            normals[jj] += t[:, None] * (np.array([0.0, 0.19, -0.982]) - normals[jj])
         changed[idx] = True
     lip_outer = list(lip_coordinates(rig))[-1]
     ids, _, side, _ = lip_outer
@@ -785,8 +705,7 @@ def tag_face_parts(rig):
     parts["_face_eye"].update(rig.eye_wall, rig.rims, *(_eye_parts(rig, s) for s, _ in SIDES))
     for role in ("lash", "brow", "crease", "nostril"):
         parts["_face_" + role].update(rig.region(role))
-    if rig.cfg["rig"]["lash_mode"] == "sculpted_rim":
-        parts["_face_lash"].update(rig.rims)
+    parts["_face_lash"].update(rig.rims)
     parts["_face_brow"].update(rig.brow_skin)
     parts["_face_teeth"].update(rig.region("upper_teeth", "lower_teeth", "teeth"))
     parts["_face_tongue"].update(rig.tongue)
@@ -800,108 +719,6 @@ def tag_face_parts(rig):
     return {name: len(ids) for name, ids in parts.items()}
 
 
-def fix_neko_lash_clearance(mesh, *, shell=None, lashes=None):
-    """Seat detached lashes over the evaluated blink, squint and cheek bulge.
-
-    Inputs are mesh indices. For already-built rigs use the semantic lash
-    tag, or identify untagged legacy ribbons by their blink displacement.
-    A welded rim belongs to the skin and must never be moved independently.
-    """
-    from mathutils import Vector
-    from mathutils.bvhtree import BVHTree
-
-    me = mesh.data
-    keys = me.shape_keys.key_blocks
-    basis = coordinates(keys["Basis"].data).astype(float)
-
-    def read_delta(name):
-        return coordinates(keys[name].data) - basis
-
-    blink = {side: read_delta("eyeBlink" + side) for _, side in SIDES}
-    # An explicitly empty region means there is no ribbon to fix. Only
-    # untagged legacy callers need the blink-based component search.
-    if lashes is None:
-        lashes = semantic_parts(mesh)["_face_lash"]
-        if not lashes and mesh.vertex_groups.get("_face_lash") is not None:
-            return {}
-    else:
-        lashes = set(lashes)
-        if not lashes:
-            return {}
-    if shell is None or not lashes:
-        comps = [indices(c) for c in islands(range(len(basis)), adjacency(me))]
-        if shell is None:
-            candidates = [
-                ids
-                for ids in comps
-                if all(np.linalg.norm(d[ids], axis=1).max() > 0.005 for d in blink.values())
-            ]
-            if not candidates:
-                raise ValueError("Cannot find a skin shell moved by both blink keys")
-            shell = set(max(candidates, key=len))
-        if not lashes:
-            for ids in comps:
-                if ids[0] in shell:
-                    continue
-                if any(
-                    np.linalg.norm(d[ids], axis=1).max() > 0.015 and d[ids, 1].mean() < 0.005
-                    for d in blink.values()
-                ):
-                    lashes.update(ids)
-    detached = set(lashes) - set(shell)
-    if not detached:
-        return {}
-    head = set(shell)
-    # Match the upstream ray surface, including its quad diagonal.
-    triangles = []
-    for polygon in me.polygons:
-        verts = polygon.vertices[:]
-        if head.issuperset(verts):
-            triangles.extend((verts[0], verts[i], verts[i + 1]) for i in range(1, len(verts) - 1))
-    if not triangles:
-        raise ValueError("Empty head surface for lash clearance")
-
-    def ray(bvh, x, y, z):
-        hit = bvh.ray_cast(Vector((x, y - 0.05, z)), Vector((0.0, 1.0, 0.0)), 0.15)[0]
-        return hit.y if hit is not None else None
-
-    stats = {}
-    for _, side in SIDES:
-        b = blink[side]
-        s, c = read_delta("eyeSquint" + side), read_delta("cheekSquint" + side)
-        lash = [i for i in detached if np.any(b[i])]
-        if not lash:
-            continue
-        pos = basis + b
-        bvh, bvh_s, bvh_c = (
-            BVHTree.FromPolygons(points.tolist(), triangles, all_triangles=True)
-            for points in (pos, pos + s, pos + c)
-        )
-        adjusted = 0
-        for i in lash:
-            x, y, z = pos[i]
-            skin = ray(bvh, x, y, z)
-            if skin is None:
-                continue
-            proximity = 1 - ramp(0.0035, 0.014, skin - y)
-            if proximity <= 0:
-                continue
-            adjusted += 1
-            b[i, 1] -= 0.00045 * proximity
-            cheek = ray(bvh_c, x, y, z)
-            if cheek is not None and cheek - skin < -0.0001:
-                c[i, 1] += (max(-0.0045, cheek - skin) - 0.0004) * proximity
-            squint = ray(bvh_s, x + s[i, 0], y, z + s[i, 2])
-            if squint is not None and squint - skin < -0.0001:
-                shift = (max(-0.0045, squint - skin) - 0.0005) * proximity
-                s[i, 1] = min(s[i, 1], shift)
-        for stem, delta in (("eyeBlink", b), ("eyeSquint", s), ("cheekSquint", c)):
-            keys[stem + side].data.foreach_set("co", (basis + delta).astype(np.float32).ravel())
-        stats[side] = adjusted
-    me.update()
-    return stats
-
-
 def _write_shapes(face):
     """Write only head-carried parts. Keep the source coordinates exact elsewhere."""
     obj, head = face.obj, face.cfg["head"]
@@ -912,20 +729,15 @@ def _write_shapes(face):
     basis = (face.base * 0.001).astype(np.float32)
     obj.data.vertices.foreach_set("co", basis.ravel())
     obj.data.update()
-    if isinstance(face, LinedFace):
-        shade_lining(face)
-    elif face.cfg["rig"]["shader_mode"] == "cel" and "lip_roll" in face.cfg["shading"]:
+    if face.cfg["rig"]["shader_mode"] == "cel" and "lip_roll" in face.cfg["shading"]:
         shade_contours(face)
     obj.shape_key_add(name="Basis", from_mix=False)
-    spherical = face.cfg["rig"]["eye_mode"] == "spherical_eyeball"
     for name, delta in face.keys.items():
         delta[~allowed] = 0
-        if isinstance(face, LinedFace):
-            delta[np.linalg.norm(delta, axis=1) < 0.001] = 0
         target = face.base + delta
         # A per-vertex depth clamp shears the globe. Preserve its rigid
         # rotation and let QA flag any conflict with the glasses.
-        if "lens" in head and not (spherical and name.startswith("eyeLook")):
+        if "lens" in head and not name.startswith("eyeLook"):
             lens_x, lens_z, radius = head["lens"]
             x, y, z = target.T
             near = ((abs(x - face.mid) - lens_x) ** 2 + (z - lens_z) ** 2 < radius**2) & (delta[:, 1] < 0)
@@ -941,7 +753,7 @@ def _write_shapes(face):
 
 
 def build(obj, cfg):
-    """Build the face in memory, ready for splitting or export."""
+    """Build the sculpted face rig in memory, ready for splitting or export."""
     import bpy
 
     if obj.data.shape_keys:
@@ -951,33 +763,19 @@ def build(obj, cfg):
     face.keys = {name: np.zeros_like(face.src) for name in NAMES}
     face.rims, face.brow_skin = set(), set()
     rig = face.cfg["rig"]
-    if isinstance(face, LinedFace):
-        fit_lining(face)
-    else:
-        mouth(face)
-        for sign, side in SIDES:
-            if "upper_lid" + side in face.parts:
-                _sculpted_lids(face, sign, side)
-                if rig["eye_mode"] == "disc_slide":
-                    eye = face.cfg["eye"]
-
-                    def depth(x, eye=eye):
-                        t = x - eye["pole"][0]
-                        return eye["blink_y"] + eye["slope"] * t + eye["curvature"] * t * t
-
-                    _disc_slide(face, sign, side, depth)
-            else:
-                _socket_lids(face, sign, side)
-            brow(face, sign, side)
-        cheeks(face)
-    if rig["eye_mode"] == "spherical_eyeball":
-        for sign, side in SIDES:
-            _spherical_eye(face, sign, side)
+    mouth(face)
+    for sign, side in SIDES:
+        if "upper_lid" + side in face.parts:
+            _sculpted_lids(face, sign, side)
+        else:
+            _socket_lids(face, sign, side)
+        brow(face, sign, side)
+    cheeks(face)
+    for sign, side in SIDES:
+        _spherical_eye(face, sign, side)
     _write_shapes(face)
     face.groups = tag_face_parts(face)
     face.lash_clearance = {}
-    if rig["lash_mode"] == "ribbon":
-        face.lash_clearance = fix_neko_lash_clearance(obj, shell=face.shell_set, lashes=face.region("lash"))
     obj["face3d_shader_mode"] = rig["shader_mode"]
     obj["face3d_eye_mode"] = rig["eye_mode"]
     obj["face3d_porcelain"] = face.cfg["clean"]["stylized_porcelain_flatten"]

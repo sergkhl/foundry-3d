@@ -10,7 +10,7 @@ import { lights, pmremTexture } from 'three/tsl';
 import {
   createPreIntegratedSkinLutTexture, createRealisticSkinMaterial, RealisticSkinMaterial,
   type RimDepthTransmissionConfig,
-} from '../realisticSkinMaterialTsl.js';
+} from '../realisticSkinMaterialTsl.ts';
 
 function tile(size = 128) {
   const map = new DataTexture(null, size, size);
@@ -18,7 +18,7 @@ function tile(size = 128) {
   return map;
 }
 
-// Build the actual r187 graphs. Stub only the GPU device limits and bind-group cache.
+// Build the actual graphs. Stub only the GPU device limits and bind-group cache.
 function shader(skin: RealisticSkinMaterial, tangents = true, environment = false, reversedDepthBuffer = false) {
   const renderer = new WebGPURenderer({ canvas: { width: 1, height: 1 } as HTMLCanvasElement, reversedDepthBuffer });
   Object.assign(renderer, { hasFeature: () => false, _bindings: { getSharedBindGroup: (g: unknown) => g } });
@@ -145,8 +145,16 @@ describe('Skin normals, pores and expressions', () => {
     expect(binding('uDiffuseNormalBlend')).toBe(skin.uDiffuseNormalBlend);
     expect(f).toContain('skinDiffuseNormal = normalize( mix( normalViewGeometry, normalView, clamp( object.uDiffuseNormalBlend');
     expect(f.match(/dot\( skinDiffuseNormal, /g)).toHaveLength(2);
-    expect(f).toMatch(/irradiance = \( irradiance .*skinDiffuseNormal/);
-    expect(f.slice(f.indexOf('iblIrradiance = vec3'), f.indexOf('iblIrradiance = ('))).toContain('skinDiffuseNormal');
+    expect(f.match(/\birradiance = \( irradiance \+/g)).toHaveLength(2);
+    expect(f).toMatch(/irradiance = \( irradiance \+ mix\( .*skinDiffuseNormal/);
+    // Follow the smoothed normal through the rotated cube lookup into the shared accumulator.
+    const direction = f.match(/let (\w+) = .*vec4<f32>\( skinDiffuseNormal, 0\.0 \).*1\.0 \) \);/)?.[1];
+    expect(direction).toBeDefined();
+    const lookup = f.split('\n').find(line => line.includes('textureSampleLevel(') && line.includes(direction + '.yz'));
+    const texel = lookup?.trim().split(' ')[0];
+    expect(f).toContain('irradiance = ( irradiance + ( ( ' + texel + '.xyz * vec3<f32>( 3.14159');
+    expect(f).toMatch(/let (\w+) = irradiance;[\s\S]*irradiance = \( irradiance \+[\s\S]*diffuseEnvironment = \( \( irradiance - \1 \)/);
+    expect(f.match(/\bradiance = \( radiance \+/g)).toHaveLength(1);
     expect(f).toContain('reflect( ( - positionViewDirection ), normalView )');
     expect(f).toContain('dot( normalView, positionViewDirection )');
     expect(f).not.toMatch(/uMicroPore|uWrinkle|uRim|texture_depth_2d/);
@@ -174,6 +182,29 @@ describe('Skin normals, pores and expressions', () => {
     expect(fallback.uMicroPoreTiling.value).toBe(24);
     expect(fallback.uMicroPoreStrength.value).toBe(0);
     expect(shader(fallback, false).fragment).toContain('dpdx( v_positionView )');
+  });
+
+  it('omits pore RNM and gradients in Standard while preserving crease and oral color nodes', () => {
+    const microPoreMap = tile(), wrinkleMap = tile();
+    const skin = new RealisticSkinMaterial({ normalMap: new Texture(), microPoreMap, wrinkleMap });
+    const color = skin.colorNode, normal = skin.normalNode;
+    skin.setMicroPoreEnabled(false);
+    const version = skin.version;
+    const standard = shader(skin);
+    expect(standard.textureName(microPoreMap)).toBeUndefined();
+    expect(standard.textureName(wrinkleMap)).toBeDefined();
+    expect(standard.fragment).not.toMatch(/textureSampleGrad|uMicroPore/);
+    expect(standard.fragment.match(/0\.014 \)/g)).toHaveLength(1);
+    expect(standard.fragment).not.toMatch(/sqrt\( .*Roughness \* Roughness/);
+    expect(skin.colorNode).toBe(color);
+    expect(skin.normalNode).not.toBe(normal);
+    skin.setMicroPoreEnabled(false);
+    expect(skin.version).toBe(version);
+    expect(shader(skin.clone()).textureName(microPoreMap)).toBeUndefined();
+    skin.setMicroPoreEnabled(true);
+    expect(skin.normalNode).toBe(normal);
+    expect(skin.colorNode).toBe(color);
+    expect(shader(skin).fragment.match(/textureSampleGrad\(/g)).toHaveLength(1);
   });
 
   it('rejects nonlinear, premultiplied, HDR, RGB and incorrectly sized detail maps', () => {

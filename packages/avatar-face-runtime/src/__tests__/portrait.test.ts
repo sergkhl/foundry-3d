@@ -1,29 +1,44 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  AgXToneMapping, AnimationClip, Bone, BufferGeometry, Color, CubeRenderTarget, CustomToneMapping, DirectionalLight, DoubleSide,
-  Float32BufferAttribute, FrontSide, Group, LinearSRGBColorSpace, Mesh, MeshPhysicalNodeMaterial,
-  MeshStandardMaterial, MeshStandardNodeMaterial, Matrix4, NoColorSpace, PMREMGenerator, PerspectiveCamera,
-  PlaneGeometry, Quaternion, QuaternionKeyframeTrack, RGBAFormat, RepeatWrapping, SRGBColorSpace, Scene,
+  AgXToneMapping, AnimationClip, BasicShadowMap, Bone, BufferGeometry, Color, CubeRenderTarget, CustomToneMapping, DirectionalLight, DoubleSide,
+  DataUtils, EquirectangularReflectionMapping, Float32BufferAttribute, FrontSide, Group, HalfFloatType,
+  LinearSRGBColorSpace, Mesh, MeshPhysicalNodeMaterial, MeshStandardMaterial, MeshStandardNodeMaterial,
+  Matrix4, NoColorSpace, NodeFrame, PMREMGenerator, PerspectiveCamera, PlaneGeometry, Quaternion,
+  QuaternionKeyframeTrack, RGBAFormat, RGFormat, RenderTarget, RepeatWrapping, SRGBColorSpace, Scene, ShadowNode,
   Skeleton, SkinnedMesh, Texture, UnsignedByteType, Vector2, Vector3, WGSLNodeBuilder, WebGPURenderer,
+  type Camera,
 } from 'three/webgpu';
-import { lights } from 'three/tsl';
+import { lights, materialEnvRotation } from 'three/tsl';
 import {
   ARKIT_COUNT, ARKIT_INDEX, ARKIT_NAMES, AvatarHairMaterial, AvatarMaterial,
   DEFAULT_MAX_ORBIT_PITCH_RAD, DEFAULT_MAX_ORBIT_YAW_RAD, DEFAULT_PORTRAIT_HEADROOM_RATIO,
   DEFAULT_PORTRAIT_STUDIO_FOV_DEG, PortraitBustBinding, PortraitBustController, PortraitGpuTimings,
   PortraitOrbit, PortraitStudioRig, PortraitStudyMotion, RealisticEyeMaterial, RealisticSkinMaterial,
   VrmCoreSolver, WARM_STUDIO_LIGHTING_PRESET, agxMediumHighContrastToneMapping, bindPortraitBust,
-  calibrateStylizedSpeech, computeStudioCameraFrame, configurePortraitRenderer,
+  calibrateSpeechFrame, computeStudioCameraFrame, configurePortraitRenderer,
   createEmptyAudioFaceFrame, createVisemeFrame,
   createPortraitHairMaterial, createPortraitStudioBackdrop, createPortraitUltraPass,
-  createSmokedGlassBackdrop, loadPortraitEmbeddedAssets, portraitFrame, readPortraitBindingHints,
+  loadPortraitEmbeddedAssets, portraitFrame, readPortraitBindingHints,
   resolvePortraitQualitySettings,
-  type PortraitBindingHints, type PortraitFraming, type PortraitGltfSource,
-} from '../index.js';
-import * as portraitEntry from '../portrait/index.js';
-import * as driverEntry from '../tutorFaceDriver.js';
-import * as recipeEntry from '../avatarRecipe.js';
-import * as speechEntry from '../speech.js';
+  type GpuTimerLike, type GpuTimerSample, type PortraitBindingHints, type PortraitFraming, type PortraitGltfSource,
+} from '../index.ts';
+import * as portraitEntry from '../portrait/index.ts';
+import * as driverEntry from '../tutorFaceDriver.ts';
+import * as recipeEntry from '../avatarRecipe.ts';
+import * as speechEntry from '../speech.ts';
+
+function portraitShader(
+  renderer: WebGPURenderer, scene: Scene, camera: Camera, object: Mesh, light?: DirectionalLight,
+) {
+  const builder = new WGSLNodeBuilder(object, renderer) as WGSLNodeBuilder & {
+    build(): void; fragmentShader: string; uniforms: { fragment: { node: unknown }[] };
+    updateBeforeNodes: { renderTarget?: RenderTarget }[];
+  };
+  Object.assign(builder, { getUniformBufferLimit: () => 65536, scene, lightsNode: lights(light ? [light] : []), camera });
+  builder.build();
+  expect(builder.fragmentShader).not.toMatch(/NaN|Infinity|undefined/);
+  return builder;
+}
 
 function makeLinearRgbaTexture(): Texture {
   const tex = new Texture();
@@ -121,7 +136,7 @@ function makeSkinnedMesh(
   return mesh;
 }
 
-function makeRealisticHints(id = 'realistic-female-v1'): PortraitBindingHints {
+function makeRealisticHints(id = 'realistic-female'): PortraitBindingHints {
   return {
     id,
     skin: { material: 'Skin' },
@@ -138,7 +153,7 @@ function makeRealisticHints(id = 'realistic-female-v1'): PortraitBindingHints {
       materials: ['HairScalp', 'HairCombed', 'HairFlyaways'],
       threeAttribute: '_proxy_normal',
       bindAs: 'proxyNormal',
-      shadowCasters: ['HairFlyaways'],
+      shadowCasters: ['HairCombed', 'HairFlyaways'],
     },
   };
 }
@@ -261,7 +276,6 @@ describe('subpath and barrel exports', () => {
     expect(portraitEntry.PortraitStudyMotion).toBe(PortraitStudyMotion);
     expect(portraitEntry.PortraitGpuTimings).toBe(PortraitGpuTimings);
     expect(portraitEntry.createPortraitUltraPass).toBe(createPortraitUltraPass);
-    expect(portraitEntry.calibrateStylizedSpeech).toBe(calibrateStylizedSpeech);
     expect(portraitEntry.resolvePortraitQualitySettings).toBe(resolvePortraitQualitySettings);
     expect(portraitEntry.DEFAULT_PORTRAIT_HEADROOM_RATIO).toBe(DEFAULT_PORTRAIT_HEADROOM_RATIO);
     expect(portraitEntry.bindPortraitBust).toBe(bindPortraitBust);
@@ -272,7 +286,8 @@ describe('subpath and barrel exports', () => {
     expect(typeof driverEntry.TutorFaceDriver).toBe('function');
     expect(typeof driverEntry.AudioFaceDsp).toBe('function');
     expect(driverEntry.ARKIT_NAMES).toBe(ARKIT_NAMES);
-    expect(typeof recipeEntry.migrateAvatarRecipe).toBe('function');
+    expect(typeof recipeEntry.parseAvatarRecipe).toBe('function');
+    expect(typeof recipeEntry.parseAvatarRecipeOrDefault).toBe('function');
     expect(recipeEntry.CANONICAL_AVATAR_ARCHETYPE).toBe('hero_tripo_p2');
     expect(RealisticSkinMaterial).toBeDefined();
     expect(RealisticEyeMaterial).toBeDefined();
@@ -386,13 +401,13 @@ describe('portraitStudioRig', () => {
   it('frames all three tutor busts tightly at topInsetPx = 0 while keeping torso cut edges below frame', () => {
     const busts: readonly { name: string; minY: number; crownY: number; framing: PortraitFraming }[] = [
       {
-        name: 'realistic-female-v1',
+        name: 'realistic-female',
         minY: 1.215,
         crownY: 1.720,
         framing: { ...realisticFraming, crownHeightM: 1.720 },
       },
       {
-        name: 'stylized-human-bust-v1',
+        name: 'stylized-human-bust',
         minY: 1.132,
         crownY: 1.765,
         framing: {
@@ -405,7 +420,7 @@ describe('portraitStudioRig', () => {
         },
       },
       {
-        name: 'neko-scholar-bust-v1',
+        name: 'neko-scholar-bust',
         minY: 0.997,
         crownY: 1.600,
         framing: {
@@ -502,19 +517,20 @@ describe('portraitStudioRig', () => {
   it('configures warm editorial 3-point lighting, AgX helper, PMREM reflection, camera orbit update and disposal', () => {
     const disposeTarget = vi.fn();
     const fakeTargets: CubeRenderTarget[] = [];
-    const pmremSpy = vi.spyOn(PMREMGenerator.prototype, 'fromEquirectangular').mockImplementation(() => {
-      const rt = new CubeRenderTarget(16);
+    const pmremSpy = vi.spyOn(PMREMGenerator.prototype, 'fromEquirectangular').mockImplementation((_, target) => {
+      const rt = target!;
+      expect(rt.texture.name).toBe('PMREM_Studio');
+      expect(rt.texture.isPMREMTexture).toBe(true);
+      expect(rt.texture.mipmaps.map(mip => mip.width)).toEqual([256, 128, 64, 32, 16, 8]);
+      expect(rt.depthBuffer).toBe(false);
       vi.spyOn(rt, 'dispose').mockImplementation(disposeTarget);
       fakeTargets.push(rt);
       return rt;
     });
 
     const backdrop = createPortraitStudioBackdrop();
-    const legacyAlias = createSmokedGlassBackdrop();
     expect(backdrop).toBeDefined();
-    expect(legacyAlias).toBeDefined();
     backdrop.dispose();
-    legacyAlias.dispose();
 
     // Warm editorial preset guarantees warm R > G > B backdrop, warm ambient, aligned stylized key/PMREM, and physical eye softboxes.
     const preset = WARM_STUDIO_LIGHTING_PRESET;
@@ -560,11 +576,18 @@ describe('portraitStudioRig', () => {
       expect(rig.keyLight.intensity).toBeGreaterThan(3 * rig.fillLight.intensity);
       expect(rig.keyLight.color.r).toBeGreaterThan(rig.keyLight.color.b);
       expect(rig.fillLight.color.r).toBeGreaterThan(rig.fillLight.color.b);
-      expect(rig.keyLight.shadow.radius).toBe(13);
+      expect(rig.keyLight.shadow.mapSize.toArray()).toEqual([1024, 1024]);
+      expect(rig.keyLight.shadow.bias).toBe(-0.000061);
+      expect(rig.keyLight.shadow.normalBias).toBe(0.00042);
+      expect(rig.keyLight.shadow.radius).toBe(6.5);
       rig.setQualityMode('standard');
-      expect(rig.keyLight.shadow.radius).toBeCloseTo(9.5);
+      expect(rig.keyLight.shadow.radius).toBeCloseTo(4.75);
+      rig.setQualityMode('desktop-ultra');
+      expect(rig.keyLight.shadow.radius).toBe(6.5);
+      rig.keyLight.shadow.mapSize.set(2048, 2048);
       rig.setQualityMode('desktop-ultra');
       expect(rig.keyLight.shadow.radius).toBe(13);
+      rig.keyLight.shadow.mapSize.set(1024, 1024);
       expect(rig.rimLight.position.z).toBeLessThan(0);
       expect(rig.rimLight.position.y).toBeLessThan(0);
       expect(rig.hairRimLight.position.z).toBeLessThan(0);
@@ -583,7 +606,7 @@ describe('portraitStudioRig', () => {
       expect(disposeTarget).toHaveBeenCalledTimes(1);
       expect(rig.keyLight.position.x).toBeGreaterThan(0);
       expect(rig.keyLight.intensity).toBeCloseTo(preset.stylized.key.intensity * 0.82);
-      expect(rig.keyLight.shadow.radius).toBe(7.5);
+      expect(rig.keyLight.shadow.radius).toBe(3.75);
       expect(rig.fillLight.intensity).toBeCloseTo(preset.stylized.fill.intensity * 0.82);
       expect(rig.rimLight.intensity).toBeCloseTo(preset.stylized.rim.intensity * 0.82);
       expect(rig.hairRimLight.intensity).toBe(0);
@@ -591,8 +614,26 @@ describe('portraitStudioRig', () => {
       expect(rig.scene.environmentIntensity).toBeCloseTo(preset.stylized.environmentIntensity);
 
       const eyeRef = rig.createEyeReflection();
-      expect(eyeRef).toBe(fakeTargets[2]);
+      expect(pmremSpy).toHaveBeenCalledTimes(2);
+      expect(eyeRef.texture).toMatchObject({
+        name: 'EyeReflection_Equirect', isDataTexture: true, mapping: EquirectangularReflectionMapping,
+        wrapS: RepeatWrapping, type: HalfFloatType, colorSpace: LinearSRGBColorSpace, generateMipmaps: false,
+      });
+      const levels = eyeRef.texture.mipmaps as { data: Uint16Array; width: number; height: number }[];
+      expect(levels.map(m => [m.width, m.height])).toEqual([[256, 128], [128, 64], [64, 32], [32, 16], [16, 8]]);
+      expect(levels.reduce((bytes, m) => bytes + m.data.byteLength, 0)).toBe(349184);
+      for (const { data } of levels) expect(data.every(v => Number.isFinite(DataUtils.fromHalfFloat(v)))).toBe(true);
+      const peak = (i: number) => DataUtils.fromHalfFloat(levels[i]!.data.reduce((max, v) => Math.max(max, v), 0));
+      expect(peak(0)).toBeGreaterThan(300);
+      expect(peak(4)).toBeLessThan(10);
+      const releaseEyeMap = vi.spyOn(eyeRef.texture, 'dispose');
+      const nextBust = rig.createEyeReflection();
+      expect(nextBust.texture).toBe(eyeRef.texture);
       eyeRef.dispose();
+      eyeRef.dispose();
+      expect(releaseEyeMap).not.toHaveBeenCalled();
+      nextBust.dispose();
+      expect(releaseEyeMap).toHaveBeenCalledOnce();
     } finally {
       rig.dispose();
       pmremSpy.mockRestore();
@@ -600,7 +641,131 @@ describe('portraitStudioRig', () => {
 
     expect(rig.scene.environment).toBeNull();
     expect(rig.scene.backgroundNode).toBeNull();
-    expect(disposeTarget).toHaveBeenCalledTimes(3);
+    expect(disposeTarget).toHaveBeenCalledTimes(2);
+  });
+
+  it('samples the same rotating eye texture for each wet surface without generating a PMREM', () => {
+    const renderer = new WebGPURenderer({ canvas: { width: 1, height: 1 } as HTMLCanvasElement });
+    const generate = vi.fn(() => { throw new Error('Unexpected eye PMREM conversion'); });
+    Object.assign(renderer, {
+      hasFeature: () => false, _bindings: { getSharedBindGroup: (g: unknown) => g }, getPMREMGenerator: generate,
+    });
+    const rig = new PortraitStudioRig(renderer), eye = rig.createEyeReflection();
+    const release = vi.spyOn(eye.texture, 'dispose');
+    const binding = bindPortraitBust(buildRealisticGltf(), {
+      id: 'realistic-female', style: 'realistic', hairAlphaMode: 'mask', createEyeReflection: () => eye,
+    });
+    const geometry = new PlaneGeometry();
+    try {
+      binding.setEyeEnvMapRotationY(0.27);
+      for (const name of ['Eye_Cornea_L', 'Eye_TearLine', 'Eye_Caruncle']) {
+        const material = binding.eyeMeshes.find(mesh => mesh.name === name)!.material as MeshPhysicalNodeMaterial;
+        expect(material.envMap).toBe(eye.texture);
+        expect(material.envMapRotation.y).toBe(0.27);
+        const object = new Mesh(geometry, material);
+        const { camera, scene } = rig;
+        const builder = portraitShader(renderer, scene, camera, object, rig.keyLight);
+        const fragment = builder.fragmentShader;
+        expect(fragment).not.toContain('texture_cube');
+        expect(fragment).toContain('texture_2d<f32>');
+        expect(fragment.match(/atan2\(/g)).toHaveLength(material.clearcoat > 0 ? 3 : 2);
+        expect(fragment).toContain('vec4<f32>( normalWorld, 0.0 )');
+        expect(fragment).toContain('clamp( Roughness, 0.0, 1.0 )');
+        if (material.clearcoat > 0) {
+          expect(fragment).toContain('reflect( ( - positionViewDirection ), clearcoatNormalView )');
+          expect(fragment).toContain('clamp( ClearcoatRoughness, 0.0, 1.0 )');
+        }
+        expect(builder.uniforms.fragment.some(u => u.node === materialEnvRotation)).toBe(true);
+        const frame = Object.assign(new NodeFrame(), { renderer, camera, scene, object, material });
+        frame.updateNode(materialEnvRotation);
+        expect(materialEnvRotation).toHaveProperty('value', new Matrix4().makeRotationFromEuler(material.envMapRotation).transpose());
+      }
+      expect(generate).not.toHaveBeenCalled();
+    } finally {
+      geometry.dispose();
+      binding.dispose();
+      rig.dispose();
+    }
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('also names the explicit wet PMREM before upload and releases both textures if conversion fails', () => {
+    const renderer = new WebGPURenderer({ canvas: { width: 1, height: 1 } as HTMLCanvasElement });
+    const releaseSource = vi.fn(), releaseTarget = vi.fn();
+    const spy = vi.spyOn(PMREMGenerator.prototype, 'fromEquirectangular').mockImplementation((source, target) => {
+      expect(target!.texture.name).toBe('PMREM_Eye');
+      source.addEventListener('dispose', releaseSource);
+      target!.addEventListener('dispose', releaseTarget);
+      throw new Error('Conversion failed');
+    });
+    try {
+      expect(() => portraitEntry.createStudioReflection(renderer, true)).toThrow('Conversion failed');
+      expect(releaseSource).toHaveBeenCalledOnce();
+      expect(releaseTarget).toHaveBeenCalledOnce();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('rotates the five hardware PCF samples together and honors the Basic filter', () => {
+    const renderer = new WebGPURenderer({ canvas: { width: 1, height: 1 } as HTMLCanvasElement });
+    Object.assign(renderer, {
+      hasFeature: () => false, hasCompatibility: (name: string) => name === 'depthTextureCompare',
+      _bindings: { getSharedBindGroup: (g: unknown) => g },
+    });
+    Object.assign(renderer.backend, { renderer });
+    renderer.shadowMap.enabled = true;
+    const rig = new PortraitStudioRig(renderer), mesh = new Mesh(new PlaneGeometry(), new MeshStandardNodeMaterial());
+    mesh.receiveShadow = true;
+    const build = () => portraitShader(renderer, rig.scene, rig.camera, mesh, rig.keyLight).fragmentShader;
+    try {
+      const pcf = build();
+      expect(pcf.match(/textureSampleCompare\(/g)).toHaveLength(5);
+      expect(pcf.match(/\bstep\(/g)?.length).toBeGreaterThanOrEqual(5);
+      expect(pcf.match(/cos\(/g)).toHaveLength(1);
+      expect(pcf.match(/sin\(/g)).toHaveLength(1);
+      renderer.shadowMap.type = BasicShadowMap;
+      expect(build().match(/textureSampleCompare\(/g)).toHaveLength(1);
+    } finally {
+      mesh.material.dispose();
+      mesh.geometry.dispose();
+      rig.dispose();
+    }
+  });
+
+  it('emits RG motion and a depthless RCAS input and skips seven taps over smooth backgrounds', () => {
+    const renderer = new WebGPURenderer({ canvas: { width: 720, height: 900 } as HTMLCanvasElement });
+    Object.assign(renderer, { hasFeature: () => false, _bindings: { getSharedBindGroup: (g: unknown) => g } });
+    Object.assign(renderer.backend, { renderer });
+    const rig = new PortraitStudioRig(renderer), pass = createPortraitUltraPass(renderer, rig);
+    const mesh = new Mesh(new PlaneGeometry(), new MeshStandardNodeMaterial());
+    const render = vi.spyOn(renderer, 'render').mockImplementation((quad, camera) => {
+      const builder = portraitShader(renderer, rig.scene, camera, quad as Mesh);
+      const input = builder.updateBeforeNodes.find(n => n.renderTarget?.texture.name === 'Sharpen / Input');
+      expect(input?.renderTarget?.depthBuffer).toBe(false);
+      const code = builder.fragmentShader;
+      const guard = code.indexOf('||');
+      expect(guard).toBeGreaterThan(code.indexOf('fwidth('));
+      expect(code.slice(0, guard).match(/textureLoad\(/g)).toHaveLength(2); // Scene depth and one neighbor.
+      expect(code.slice(guard).match(/textureLoad\(/g)).toHaveLength(7);
+    });
+    try {
+      renderer.setRenderTarget(pass.forward.scenePass.renderTarget);
+      renderer.setMRT(pass.forward.scenePass.getMRT());
+      const { fragmentShader } = portraitShader(renderer, rig.scene, rig.camera, mesh, rig.keyLight);
+      expect(fragmentShader).toContain('@location( 1 ) m1 : vec2<f32>');
+      renderer.setMRT(null);
+      renderer.setRenderTarget(null);
+      pass.realistic.value = true;
+      pass.pipeline.render();
+      expect(render).toHaveBeenCalledOnce();
+    } finally {
+      render.mockRestore();
+      mesh.material.dispose();
+      mesh.geometry.dispose();
+      pass.dispose();
+      rig.dispose();
+    }
   });
 });
 
@@ -649,6 +814,99 @@ function embeddedBust() {
 }
 
 describe('embedded portrait assets', () => {
+  it('records current moving-light uniforms and times the actual rim and key draws before beauty submission', async () => {
+    const { gltf, tiles } = embeddedBust(), assets = await loadPortraitEmbeddedAssets(gltf);
+    const manifest = {
+      id: 'realistic-female', style: 'realistic' as const, geometry: { hasHairCards: true },
+      framing: { eyeHeightM: 1.585, bustCenterY: 1.494, crownHeightM: 1.720, defaultCameraDistM: 0.916, cameraFovDeg: 29.5 },
+    };
+    const binding = bindPortraitBust(gltf, {
+      ...manifest, ...assets, hairAlphaMode: 'mask',
+      createEyeReflection: () => ({ texture: makeAlbedoTexture(), dispose: vi.fn() }),
+      prepareMesh(mesh) {
+        if (mesh.name !== 'Head_Skin') return;
+        mesh.geometry.setAttribute('skinIndex', new Float32BufferAttribute(12, 4));
+        mesh.geometry.setAttribute('skinWeight', new Float32BufferAttribute([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], 4));
+      },
+    });
+    const renderer = new WebGPURenderer({ canvas: { width: 720, height: 900 } as HTMLCanvasElement });
+    Object.assign(renderer, { hasFeature: () => true });
+    const rig = new PortraitStudioRig(renderer), post = createPortraitUltraPass(renderer, rig);
+    const bust = new PortraitBustController(gltf, manifest, binding);
+    const ribbons = binding.microStrandRibbons!.mesh, original = ribbons.onAfterRender;
+    const events: string[] = [];
+    let index = 0;
+    const timings = new PortraitGpuTimings(renderer, { createTimer: () => {
+      const id = index++ ? 'rim' : 'frame';
+      return {
+        begin() { events.push(id + ' begin'); },
+        async end() {
+          events.push(id + ' end');
+          return { start: 0, end: id === 'rim' ? 0.1 : 4, delta: id === 'rim' ? 0.1 : 4 };
+        },
+      };
+    } });
+    const map = new RenderTarget(1024, 1024);
+    rig.keyLight.shadow.map = map;
+    rig.rimLight.position.set(0.6, 0, -1.2);
+    rig.scene.add(bust.root);
+    const render = vi.spyOn(renderer, 'render').mockImplementation(() => { events.push('rim draw'); });
+    const shadow = vi.spyOn(ShadowNode.prototype, 'updateShadow').mockImplementation(frame => {
+      events.push(frame.camera === rig.camera ? 'key draw' : 'alternate draw');
+    });
+    const complete = () => Reflect.apply(ribbons.onAfterRender, ribbons,
+      [renderer, rig.scene, rig.camera, ribbons.geometry, ribbons.material, null]);
+    const frame: NodeFrame = Object.assign(new NodeFrame(), { renderer, scene: rig.scene, camera: rig.camera });
+    try {
+      bust.applyQuality(resolvePortraitQualitySettings('desktop-ultra', manifest), rig);
+      expect(bust.renderRim(renderer, rig)).toBe(true); // allocation
+      expect(bust.renderRim(renderer, rig)).toBe(false); // held pose
+      expect(render).toHaveBeenCalledOnce();
+      events.length = 0;
+      rig.lightGroup.rotation.y = 0.26;
+      rig.scene.updateMatrixWorld();
+      timings.startFrame();
+      timings.startRimPass();
+      const drawn = bust.renderRim(renderer, rig);
+      timings.finishRimPass();
+      const skin = binding.skinMaterials[0]!;
+      const staged = skin.uRimLightViewProj.value.clone();
+      expect(staged.equals(bust.rimPass!.getShaderUniforms().rimLightViewProj)).toBe(false);
+      rig.keyShadow.updateShadow(frame);
+      expect(events).toEqual(['frame begin']);
+      // A nested pass can reuse the renderer's live NodeFrame.
+      frame.camera = bust.rimPass!.camera;
+      complete();
+      events.push('beauty submit');
+      timings.finishFrame(drawn);
+      await timings.pending;
+      expect(events).toEqual(['frame begin', 'rim begin', 'rim draw', 'rim end', 'key draw', 'beauty submit', 'frame end']);
+      expect(staged.equals(bust.rimPass!.getShaderUniforms().rimLightViewProj)).toBe(true);
+      expect(timings.metrics()).toMatchObject({ gpuFrameAvgMs: 4, gpuFrameSamples: 1, rimDepthPassLastMs: 0.1 });
+      expect(bust.renderRim(renderer, rig)).toBe(false);
+      rig.keyShadow.updateShadow(frame);
+      expect(events.at(-1)).toBe('alternate draw');
+      frame.camera = rig.camera;
+      ribbons.visible = false;
+      rig.keyShadow.updateShadow(frame);
+      expect(events.at(-1)).toBe('key draw');
+      ribbons.visible = true;
+      map.setSize(512, 512);
+      rig.keyShadow.updateShadow(frame);
+      expect(shadow).toHaveBeenCalledTimes(4);
+      complete();
+      expect(shadow).toHaveBeenCalledTimes(4);
+    } finally {
+      render.mockRestore();
+      shadow.mockRestore();
+      bust.dispose();
+      post.dispose();
+      rig.dispose();
+      for (const tile of tiles) tile.dispose();
+    }
+    expect(ribbons.onAfterRender).toBe(original);
+  });
+
   it('does no dependency work for stylized and legacy busts and can skip the pore tile', async () => {
     await expect(loadPortraitEmbeddedAssets({ scene: new Group() })).resolves.toEqual({});
     await expect(loadPortraitEmbeddedAssets(buildRealisticGltf())).resolves.toEqual({});
@@ -674,7 +932,7 @@ describe('embedded portrait assets', () => {
     expect(tiles[1]!.wrapT).toBe(RepeatWrapping);
     expect(assets.microStrandData?.points).toHaveLength(1024 * 9 * 4);
     const binding = bindPortraitBust(gltf, {
-      id: 'realistic-female-v1', style: 'realistic', hairAlphaMode: 'mask', hairAlphaToCoverage: true,
+      id: 'realistic-female', style: 'realistic', hairAlphaMode: 'mask', hairAlphaToCoverage: true,
       microStrandTier: 'standard', ...assets,
       createEyeReflection: () => ({ texture: makeAlbedoTexture(), dispose: vi.fn() }),
       prepareMesh(mesh) {
@@ -695,11 +953,26 @@ describe('embedded portrait assets', () => {
     const lash = binding.meshes.find(m => m.name === 'Eyelash_Upper_L')!;
     const lower = binding.meshes.find(m => m.name === 'Eyelash_Lower_L')!;
     const brow = binding.meshes.find(m => m.name === 'Eyebrow_L')!;
+    const card = (name: string) => binding.hairCardMeshes.find(m => m.name === name)!;
+    const checkLayers = () => {
+      for (const [name, order] of [['HairScalp', -3], ['HairBaby', -2], ['HairFlyaways', -1]] as const) {
+        expect(card(name).material).toMatchObject({
+          alphaMode: 'blend', transparent: true, depthWrite: false, depthTest: true, alphaHash: false,
+          alphaTest: 0, premultipliedAlpha: true, forceSinglePass: true, alphaToCoverage: false,
+        });
+        expect(card(name).renderOrder).toBe(order);
+        expect(card(name).castShadow).toBe(false);
+      }
+      expect(card('HairCombed').material).toMatchObject({ transparent: false, depthWrite: true, depthTest: true });
+      expect(card('HairCombed').renderOrder).toBe(0);
+      expect(card('HairCombed').castShadow).toBe(true);
+    };
     try {
       expect(strengths()).toEqual([0, 0]);
       expect(binding.skinMaterials[0]!.wrinkleMap).toBe(tiles[0]);
       expect(binding.skinMaterials[1]!.wrinkleMap).toBeNull();
       expect(ribbons.activeStrands).toBe(256);
+      expect(ribbons.mesh.castShadow || ribbons.mesh.receiveShadow).toBe(false);
       expect(lash.visible).toBe(true);
       expect(lash.material.opacity).toBeCloseTo(0.925);
       expect(lower.material.opacity).toBeCloseTo(0.835);
@@ -708,33 +981,31 @@ describe('embedded portrait assets', () => {
       expect(lash.renderOrder).toBeLessThan(ribbons.mesh.renderOrder);
       expect(brow.visible).toBe(false);
       expect(binding.alphaToCoverage).toBe(true);
-      expect(binding.hairMaterials.every(m => m.alphaToCoverage)).toBe(true);
-      expect(binding.hairMaterials.every(m => m.maskNode && m.maskShadowNode && !m.alphaTest)).toBe(true);
+      checkLayers();
+      const combed = card('HairCombed').material as AvatarHairMaterial;
+      expect(combed).toMatchObject({ alphaMode: 'mask', alphaToCoverage: true, alphaHash: false, alphaTest: 0 });
+      expect(combed.maskNode).toBeTruthy();
+      expect(combed.maskShadowNode).toBeTruthy();
       binding.setHairAlphaMode('mask', false);
-      expect(binding.hairMaterials.every(m => !m.alphaToCoverage && m.alphaTest > 0)).toBe(true);
+      checkLayers();
+      expect(card('HairCombed').material).toMatchObject({ alphaToCoverage: false, alphaTest: 0.25 });
       binding.setHairAlphaMode('mask', true);
-      expect(binding.hairMaterials.every(m => m.alphaToCoverage && m.maskNode)).toBe(true);
+      checkLayers();
+      expect(card('HairCombed').material.alphaToCoverage).toBe(true);
       binding.setHairAlphaMode('alphaHash', false);
       binding.setMicroPoreEnabled(true);
       binding.setMicroStrandTier('ultra');
       binding.setRimDepthTransmission(uniforms);
       expect(binding.alphaToCoverage).toBe(false);
-      const card = (name: string) => binding.hairCardMeshes.find(m => m.name === name)!;
+      checkLayers();
       expect(card('HairCombed').material).toMatchObject({
         alphaMode: 'alphaHash', alphaHash: true, alphaToCoverage: false, transparent: false, depthWrite: true,
       });
-      for (const name of ['HairScalp', 'HairBaby', 'HairFlyaways']) {
-        expect(card(name).material).toMatchObject({
-          alphaMode: 'blend', transparent: true, depthWrite: false, depthTest: true, alphaHash: false,
-          alphaTest: 0, premultipliedAlpha: true, forceSinglePass: true, alphaToCoverage: false,
-        });
-      }
-      expect(card('HairScalp').renderOrder).toBeLessThan(card('HairBaby').renderOrder);
-      expect(card('HairBaby').renderOrder).toBeLessThan(card('HairFlyaways').renderOrder);
       expect(card('HairScalp').material.vertexColors).toBe(true);
       expect((card('HairScalp').material as AvatarHairMaterial).uRootAO.value)
         .toBeLessThan((card('HairCombed').material as AvatarHairMaterial).uRootAO.value);
       expect(ribbons.activeStrands).toBe(1024);
+      expect(ribbons.mesh.castShadow || ribbons.mesh.receiveShadow).toBe(false);
       expect(lash.visible && lower.visible).toBe(true);
       expect(lash.material.opacity).toBeCloseTo(0.70);
       expect(lower.material.opacity).toBeCloseTo(0.58);
@@ -747,12 +1018,13 @@ describe('embedded portrait assets', () => {
         expect(skin.uRimLightPos.value.x).toBe(1.2);
       }
       binding.setRimDepthTransmission(null);
+      binding.setHairAlphaMode('blend');
+      expect(card('HairCombed').castShadow).toBe(false);
       binding.setHairAlphaMode('mask', true);
       binding.setMicroPoreEnabled(false);
       binding.setMicroStrandTier('standard');
       expect(binding.skinMaterials.every(s => !s.rimDepthMap)).toBe(true);
-      expect(binding.hairCardMeshes.every(m => !m.material.transparent && m.material.depthWrite && m.renderOrder === 0))
-        .toBe(true);
+      checkLayers();
       expect(ribbons.activeStrands).toBe(256);
       expect(lash.visible).toBe(true);
       expect(lash.material.opacity).toBeCloseTo(0.925);
@@ -803,7 +1075,7 @@ describe('embedded portrait assets', () => {
 describe('portraitBustBinder', () => {
   it('starts with satin lips and preserves live wetness changes across speech and hair mode switches', () => {
     const binding = bindPortraitBust(buildRealisticGltf(), {
-      id: 'realistic-female-v1', style: 'realistic', hairAlphaMode: 'mask',
+      id: 'realistic-female', style: 'realistic', hairAlphaMode: 'mask',
       createEyeReflection: () => ({ texture: makeAlbedoTexture(), dispose: vi.fn() }),
     });
     const finish = () => binding.skinMaterials.map(s => [s.uLipWetStrength.value, s.uLipWetRoughness.value]);
@@ -828,7 +1100,7 @@ describe('portraitBustBinder', () => {
 
   it('uses positive-up gaze pitch and character-left gaze yaw for interior, cornea, caruncle and conjunctiva lids', () => {
     const binding = bindPortraitBust(buildRealisticGltf(), {
-      id: 'realistic-female-v1', style: 'realistic', hairAlphaMode: 'mask',
+      id: 'realistic-female', style: 'realistic', hairAlphaMode: 'mask',
       createEyeReflection: () => ({ texture: makeAlbedoTexture(), dispose: vi.fn() }),
     });
     try {
@@ -875,7 +1147,7 @@ describe('portraitBustBinder', () => {
     gltf.scene.add(tongue, teeth);
     const baseColors = new Map<string, unknown>();
     const binding = bindPortraitBust(gltf, {
-      id: 'realistic-female-v1', style: 'realistic', hairAlphaMode: 'mask',
+      id: 'realistic-female', style: 'realistic', hairAlphaMode: 'mask',
       createEyeReflection: () => ({ texture: makeAlbedoTexture(), dispose: vi.fn() }),
       onSkinMaterial(skin, _, mesh) { baseColors.set(mesh.name, skin.colorNode); },
     });
@@ -993,7 +1265,7 @@ describe('portraitBustBinder', () => {
     };
 
     const binding = bindPortraitBust(gltf, {
-      id: 'stylized-human-bust-v1',
+      id: 'stylized-human-bust',
       style: 'stylized',
       hairAlphaMode: 'mask',
     });
@@ -1026,7 +1298,7 @@ describe('portraitBustBinder', () => {
 
   it('binds a realistic bust, wires Wave 1 hooks/seams, and cleans up attached resources', () => {
     const gltf = buildRealisticGltf();
-    expect(readPortraitBindingHints(gltf)?.id).toBe('realistic-female-v1');
+    expect(readPortraitBindingHints(gltf)?.id).toBe('realistic-female');
 
     const eyeReflection = { texture: makeAlbedoTexture(), dispose: vi.fn() };
     const skinHook = vi.fn();
@@ -1034,7 +1306,7 @@ describe('portraitBustBinder', () => {
     const extraResource = { dispose: vi.fn() };
 
     const binding = bindPortraitBust(gltf, {
-      id: 'realistic-female-v1',
+      id: 'realistic-female',
       style: 'realistic',
       hairAlphaMode: 'mask',
       createEyeReflection: () => eyeReflection,
@@ -1090,8 +1362,8 @@ describe('portraitBustBinder', () => {
     expect(eyelash.material.opacity).toBe(1);
     expect(eyelash.material.depthWrite).toBe(false);
     expect(eyelash.material.forceSinglePass).toBe(true);
-    expect(hairCombed.castShadow).toBe(false);
-    expect(hairFlyaways.castShadow).toBe(true);
+    expect(hairCombed.castShadow).toBe(true);
+    expect(hairFlyaways.castShadow).toBe(false);
 
     // Hair hook re-fires on hair alpha mode toggle across all 3 card primitives.
     hairHook.mockClear();
@@ -1123,7 +1395,7 @@ describe('portraitBustBinder', () => {
       if (testCase.abort) controller.abort(new Error('Load aborted'));
 
       expect(() => bindPortraitBust(gltf, {
-        id: 'realistic-female-v1',
+        id: 'realistic-female',
         style: 'realistic',
         hairAlphaMode: 'mask',
         createEyeReflection: () => ({ texture: makeAlbedoTexture(), dispose: vi.fn() }),
@@ -1175,8 +1447,8 @@ describe('lifted portrait engine helpers', () => {
     raw.weights[ARKIT_INDEX.mouthUpperUpRight] = 0.4;
     const snapshot = raw.weights.slice();
 
-    const neko = calibrateStylizedSpeech(createEmptyAudioFaceFrame(), raw, true);
-    const explorer = calibrateStylizedSpeech(createEmptyAudioFaceFrame(), raw, false);
+    const neko = calibrateSpeechFrame(createEmptyAudioFaceFrame(), raw, 'stylized-neko/lam-int8');
+    const explorer = calibrateSpeechFrame(createEmptyAudioFaceFrame(), raw, 'stylized-explorer/lam-int8');
 
     expect(raw.weights).toEqual(snapshot);
     expect(neko.weights[ARKIT_INDEX.jawOpen]).toBeGreaterThan(0.25);
@@ -1239,7 +1511,7 @@ describe('lifted portrait engine helpers', () => {
 
   it('drives PortraitBustController for stylized resting lip seal and realistic rim-depth quality', () => {
     const pmremSpy = vi.spyOn(PMREMGenerator.prototype, 'fromEquirectangular')
-      .mockImplementation(() => new CubeRenderTarget(16));
+      .mockImplementation((_, target) => target!);
     const renderer = new WebGPURenderer({ canvas: { width: 1, height: 1 } as HTMLCanvasElement });
     const rig = new PortraitStudioRig(renderer);
     try {
@@ -1255,7 +1527,7 @@ describe('lifted portrait engine helpers', () => {
         userData: { gltfExtensions: vrmExtension },
       };
       const nekoManifest = {
-        id: 'neko-scholar-bust-v1',
+        id: 'neko-scholar-bust',
         style: 'stylized' as const,
         framing: {
           eyeHeightM: 1.3733, bustCenterY: 1.40014, crownHeightM: 1.600,
@@ -1295,7 +1567,7 @@ describe('lifted portrait engine helpers', () => {
       const realGltf = buildRealisticGltf();
       realGltf.animations = [new AnimationClip('idle', 1, [])];
       const realManifest = {
-        id: 'realistic-female-v1',
+        id: 'realistic-female',
         style: 'realistic' as const,
         framing: {
           eyeHeightM: 1.585, bustCenterY: 1.494, crownHeightM: 1.720,
@@ -1313,13 +1585,18 @@ describe('lifted portrait engine helpers', () => {
       const real = new PortraitBustController(realGltf, realManifest, realBinding);
       try {
         expect(real.real).toBe(true);
-        expect(real.speechProfile).toBe('realistic-female-v1/lam-int8');
+        expect(real.speechProfile).toBe('realistic-female/lam-int8');
         const ultraSettings = resolvePortraitQualitySettings('desktop-ultra', realManifest);
         real.applyQuality(ultraSettings, rig);
         expect(real.rimPass?.enabled).toBe(true);
+        expect(real.rimPass!.renderTarget.width).toBe(256);
+        expect(real.rimPass!.renderTarget.height).toBe(256);
+        expect(real.rimPass!.getShaderUniforms().rimDepthMap.image).toMatchObject({ width: 256, height: 256 });
         expect(real.binding.alphaMode).toBe('alphaHash');
-        // Verify RimDepthTransmissionPass excludes all eye meshes (interior, cornea, tearline, caruncle, conjunctiva).
+        // Include an unrelated opaque object as well as the eyes, lashes and combed shell.
         rig.scene.add(real.root);
+        const unrelated = makeSkinnedMesh('Unrelated', new MeshStandardMaterial(), real.face.skeleton);
+        rig.scene.add(unrelated);
         const renderedObjects: string[] = [];
         const origRender = renderer.render.bind(renderer);
         let customRenderObj: ((...args: unknown[]) => void) | null = null;
@@ -1342,12 +1619,19 @@ describe('lifted portrait engine helpers', () => {
         const setClearDepthSpy = vi.spyOn(renderer, 'setClearDepth').mockImplementation(() => {});
         const setRtSpy = vi.spyOn(renderer, 'setRenderTarget').mockImplementation(() => {});
         try {
-          real.renderRim(renderer, rig);
-          expect(renderedObjects).toContain('Head_Skin');
-          for (const eyeName of ['Eye_Interior_L', 'Eye_Interior_R', 'Eye_Cornea_L', 'Eye_TearLine', 'Eye_Caruncle', 'Eye_Conjunctiva']) {
-            expect(renderedObjects).not.toContain(eyeName);
-          }
+          expect(real.renderRim(renderer, rig)).toBe(true);
+          expect(renderedObjects).toEqual(['Head_Skin', 'Body_Skin']);
+          unrelated.position.x += 0.5;
+          real.binding.hairCardMeshes[0]!.position.x += 0.01;
+          expect(real.renderRim(renderer, rig)).toBe(false);
+          expect(renderSpy).toHaveBeenCalledOnce();
+          real.face.morphTargetInfluences![ARKIT_INDEX.jawOpen] = 0.2;
+          expect(real.renderRim(renderer, rig)).toBe(true);
+          expect(renderSpy).toHaveBeenCalledTimes(2);
         } finally {
+          unrelated.removeFromParent();
+          unrelated.geometry.dispose();
+          (unrelated.material as MeshStandardMaterial).dispose();
           setRenderObjSpy.mockRestore();
           renderSpy.mockRestore();
           getClearDepthSpy.mockRestore();
@@ -1383,6 +1667,7 @@ describe('lifted portrait engine helpers', () => {
       // createPortraitUltraPass runs tone mapping before RCAS (outputColorTransform = false) and disposes cleanly.
       const ultraPass = createPortraitUltraPass(renderer, rig);
       expect(ultraPass.forward.hasVelocity).toBe(true);
+      expect(ultraPass.forward.velocityNode!.value).toMatchObject({ format: RGFormat, type: HalfFloatType });
       expect(ultraPass.pipeline.outputColorTransform).toBe(false);
       expect(ultraPass.realistic.value).toBe(false);
       ultraPass.realistic.value = true;
@@ -1395,7 +1680,7 @@ describe('lifted portrait engine helpers', () => {
     }
   });
 
-  it('reads WebGPU timestamp query pools and degrades cleanly on unavailable or failed readback', async () => {
+  it('reads Three.js r188 GPUTimer frame/rim timings, supports overlapping async readbacks, and degrades cleanly on failure', async () => {
     const noTimestampRenderer = new WebGPURenderer({ canvas: { width: 1, height: 1 } as HTMLCanvasElement });
     Object.assign(noTimestampRenderer, { hasFeature: () => false });
     const disabled = new PortraitGpuTimings(noTimestampRenderer);
@@ -1403,65 +1688,101 @@ describe('lifted portrait engine helpers', () => {
       gpuFrameTimingAvailable: false,
       gpuFrameSamples: 0,
       gpuFrameLastMs: null,
+      gpuFrameAvgMs: null,
       gpuFrameMedianMs: null,
       gpuFrameP95Ms: null,
       rimDepthPassLastMs: null,
     });
 
-    const ticks = new BigUint64Array([1_000_000n, 1_500_000n, 1_400_000n, 3_500_000n]);
-    const unmap = vi.fn();
-    const mapAsync = vi.fn(async () => {});
-    const fakeBuffer = {
-      mapAsync,
-      getMappedRange: () => ticks.buffer,
-      unmap,
+    type PendingTimer = { resolve: (sample: GpuTimerSample | null) => void; reject: (err: Error) => void };
+    const createdTimers: Array<{ begin: ReturnType<typeof vi.fn>; queue: PendingTimer[] }> = [];
+    const createTimer = (): GpuTimerLike => {
+      const queue: PendingTimer[] = [];
+      let active = false;
+      const begin = vi.fn(() => {
+        if (active) throw new Error('already active');
+        active = true;
+      });
+      createdTimers.push({ begin, queue });
+      return {
+        begin,
+        end: () => {
+          if (!active) throw new Error('not active');
+          active = false;
+          return new Promise<GpuTimerSample | null>((resolve, reject) => {
+            queue.push({ resolve, reject });
+          });
+        },
+      };
     };
+
     const renderer = new WebGPURenderer({ canvas: { width: 1, height: 1 } as HTMLCanvasElement });
     Object.assign(renderer, {
       hasFeature: (name: string) => name === 'timestamp-query',
-      resolveTimestampsAsync: vi.fn(async () => {}),
-    });
-    Object.assign(renderer.backend, {
-      trackTimestamp: false,
-      timestampQueryPool: { render: { currentQueryIndex: 4, resultBuffer: fakeBuffer } },
     });
 
-    const timings = new PortraitGpuTimings(renderer);
+    const timings = new PortraitGpuTimings(renderer, { createTimer });
+    expect(createdTimers).toHaveLength(2);
+    const frameStub = createdTimers[0]!;
+    const rimStub = createdTimers[1]!;
+
+    // Frame 1 with explicit rim pass timing + Frame 2 overlapping before Frame 1 resolves.
     timings.startFrame();
+    timings.startRimPass();
+    timings.finishRimPass();
     timings.finishFrame(true);
-    await timings.pending;
-    expect(timings.metrics()).toMatchObject({
-      gpuFrameTimingAvailable: true,
-      gpuFrameSamples: 1,
-      gpuFrameLastMs: 2.5,
-      gpuFrameMedianMs: 2.5,
-      gpuFrameP95Ms: 2.5,
-      rimDepthPassLastMs: 0.5,
-    });
-    expect(unmap).toHaveBeenCalledOnce();
 
-    // Non-rim frame reports rimDepthPassLastMs = 0 and updates median/p95 across samples.
-    ticks.set([10_000_000n, 14_000_000n, 14_000_000n, 14_500_000n]);
     timings.startFrame();
     timings.finishFrame(false);
+
+    expect(frameStub.queue).toHaveLength(2);
+    expect(rimStub.queue).toHaveLength(1);
+
+    rimStub.queue.shift()!.resolve({ start: 1.0, end: 1.5, delta: 0.5 });
+    frameStub.queue.shift()!.resolve({ start: 1.0, end: 3.5, delta: 2.5 });
+    await Promise.resolve();
+    frameStub.queue.shift()!.resolve({ start: 10.0, end: 14.5, delta: 4.5 });
     await timings.pending;
-    expect(timings.metrics()).toMatchObject({
+
+    expect(timings.metrics()).toEqual({
+      gpuFrameTimingAvailable: true,
       gpuFrameSamples: 2,
       gpuFrameLastMs: 4.5,
+      gpuFrameAvgMs: 3.5,
       gpuFrameMedianMs: 3.5,
       gpuFrameP95Ms: 4.5,
       rimDepthPassLastMs: 0,
     });
 
-    // Readback error disables timing instead of reporting stale values.
-    mapAsync.mockRejectedValueOnce(new Error('device lost'));
+    // Rim pass measurement is recorded cleanly when rimDrawn is true.
+    timings.startFrame();
+    timings.startRimPass();
+    timings.finishRimPass();
+    timings.finishFrame(true);
+    rimStub.queue.shift()!.resolve({ start: 20.0, end: 20.6, delta: 0.6 });
+    frameStub.queue.shift()!.resolve({ start: 20.0, end: 23.0, delta: 3.0 });
+    await timings.pending;
+    expect(timings.metrics().rimDepthPassLastMs).toBeCloseTo(0.6, 6);
+
+    // reset() discards stale in-flight readbacks from before an avatar/quality switch.
     timings.startFrame();
     timings.finishFrame(false);
+    timings.reset();
+    frameStub.queue.shift()!.resolve({ start: 30.0, end: 39.0, delta: 9.0 });
+    await timings.pending;
+    expect(timings.metrics().gpuFrameSamples).toBe(0);
+    expect(timings.metrics().gpuFrameLastMs).toBeNull();
+
+    // Readback rejection disables timing instead of reporting stale values.
+    timings.startFrame();
+    timings.finishFrame(false);
+    frameStub.queue.shift()!.reject(new Error('device lost'));
     await timings.pending;
     expect(timings.metrics()).toMatchObject({
       gpuFrameTimingAvailable: false,
       gpuFrameSamples: 0,
       gpuFrameLastMs: null,
+      gpuFrameAvgMs: null,
       rimDepthPassLastMs: null,
     });
   });

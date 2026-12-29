@@ -82,7 +82,7 @@ const bytes = asset.buffer.slice(asset.byteOffset, asset.byteOffset + asset.byte
 const { scene, parser, animations } = await loader.parseAsync(bytes, '');
 const hints = scene.userData.foundryTutorBust;
 const solver = new VrmCoreSolver({ scene, parser });
-assert.equal(hints.id, 'realistic-female-v1');
+assert.equal(hints.id, 'realistic-female');
 const meshes = [];
 scene.traverse(m => { if (m.isMesh) meshes.push(m); });
 const maps = await parser.getDependencies('texture');

@@ -3,7 +3,7 @@ import {
   ALL_AVATAR_MORPHS, ARKIT_COUNT, ARKIT_INDEX as I, ARTICULATOR_MAX_SLEW, ARTICULATOR_OMEGA,
   ArticulatorDynamics, NeuralFaceClient, TutorFaceDriver,
   createVisemeFrame, sampleVisemeCues, type ArticulatorChannel,
-} from '../index.js';
+} from '../index.ts';
 
 describe('monotone cubic speech interpolation', () => {
   it('shares the slope across 30 Hz boundaries and stays inside each adjacent pair', () => {
@@ -179,7 +179,7 @@ describe('articulator response', () => {
   });
 
   it('eases to silence over 130 ms without a one-tick snap or reappearing speech', () => {
-    const driver = new TutorFaceDriver({ speechProfile: 'realistic-female-v1/lam-int8' });
+    const driver = new TutorFaceDriver({ speechProfile: 'realistic-female/lam-int8' });
     const speech = createVisemeFrame('aa');
     const jaw = driver.update({ dt: 0, speech, reducedMotion: true }).weights.jawOpen;
     const values = Array.from({ length: 16 }, () => driver.update({

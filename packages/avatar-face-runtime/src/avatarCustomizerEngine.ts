@@ -4,17 +4,17 @@ import {
 } from 'three/webgpu';
 import {
   AvatarMaterial, createAvatarMaterial, type AvatarMaterialOptions, type AvatarSlotFactors, type AvatarTintMode,
-} from './avatarMaterialTsl.js';
-import { AvatarHairMaterial, createAvatarHairMaterial, type AvatarHairMaterialOptions } from './hairMaterialTsl.js';
-import { type CageProjector, type TriangleIndices } from './cage.js';
-import { fitGarmentRestPose, type RestPoseTransforms } from './garmentRestPose.js';
-import { packCompressedArrayTexture } from './compressedLayers.js';
-import { bindShared, mergeBody, splitHead, validateSkeleton, type DeleteGroup } from './skinGeometry.js';
+} from './avatarMaterialTsl.ts';
+import { AvatarHairMaterial, createAvatarHairMaterial, type AvatarHairMaterialOptions } from './hairMaterialTsl.ts';
+import { type CageProjector, type TriangleIndices } from './cage.ts';
+import { fitGarmentRestPose, type RestPoseTransforms } from './garmentRestPose.ts';
+import { packCompressedArrayTexture } from './compressedLayers.ts';
+import { bindShared, mergeBody, splitHead, validateSkeleton, type DeleteGroup } from './skinGeometry.ts';
 
-export * from './cage.js';
-export * from './compressedLayers.js';
-export type { RestPoseTransforms } from './garmentRestPose.js';
-export type { DeleteGroup } from './skinGeometry.js';
+export * from './cage.ts';
+export * from './compressedLayers.ts';
+export type { RestPoseTransforms } from './garmentRestPose.ts';
+export type { DeleteGroup } from './skinGeometry.ts';
 
 const roles = ['map', 'normalMap', 'ormMap', 'tintMaskMap'] as const;
 export type AvatarTextureLayers<T = CompressedTexture> = Partial<Record<typeof roles[number], T>>;

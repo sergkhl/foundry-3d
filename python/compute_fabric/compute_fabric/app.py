@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import inspect
 import json
-import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
@@ -13,12 +12,15 @@ from fastapi import FastAPI, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from compute_fabric.avatar_bake import AvatarBakeService, AvatarBakeValidationError
+from compute_fabric.avatar_bake import (
+    AvatarBakeService,
+    AvatarBakeUnavailableError,
+    AvatarBakeValidationError,
+)
 from compute_fabric.config import (
     BIOMETRIC_PRIVACY_ERROR_CODE,
     SENSITIVITY_HEADER,
     ComputeFabricConfig,
-    PrivacyZone,
     SensitivityLevel,
 )
 from compute_fabric.governor import ComputeGovernor
@@ -46,45 +48,6 @@ class GnmMocapRequest(BaseModel):
     fps: float = Field(default=30.0, gt=0.0, le=120.0)
     use_jax_fitter: bool = Field(default=False, alias="useJaxFitter")
     sensitivity: SensitivityLevel = SensitivityLevel.BIOMETRIC_PRIVATE
-
-
-def _default_gnm_runner(req: GnmMocapRequest) -> dict[str, Any]:
-    """Deterministic offline local Metal GNM extractor stub conforming to UnifiedFaceFrame."""
-    t0 = time.perf_counter()
-    frames: list[dict[str, Any]] = []
-    for idx in range(req.frame_count):
-        frames.append(
-            {
-                "schemaVersion": "1.0.0",
-                "timestampSec": round(idx / req.fps, 6),
-                "source": "gnm_jax_fitter" if req.use_jax_fitter else "gnm_metal_video",
-                "privacyZone": PrivacyZone.LOCAL_ONLY.value,
-                "confidence": 0.96,
-                "openxr63": [0.0] * 63,
-                "tongue": {"out": 0.0, "left": 0.0, "right": 0.0, "up": 0.0, "down": 0.0},
-                "gaze": {
-                    "leftYawRad": 0.0,
-                    "leftPitchRad": 0.0,
-                    "rightYawRad": 0.0,
-                    "rightPitchRad": 0.0,
-                },
-                "head": {
-                    "rotationQuat": [0.0, 0.0, 0.0, 1.0],
-                    "translationM": [0.0, 0.0, 0.0],
-                },
-            }
-        )
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
-    return {
-        "model": "google/gnm-gmr",
-        "accelerator": "metal_gpu",
-        "privacyZone": PrivacyZone.LOCAL_ONLY.value,
-        "videoPath": req.video_path,
-        "fps": req.fps,
-        "frameCount": len(frames),
-        "frames": frames,
-        "elapsedMs": round(elapsed_ms, 3),
-    }
 
 
 def _privacy_forbidden_response(config: ComputeFabricConfig) -> JSONResponse:
@@ -140,7 +103,7 @@ def create_app(
             r2_public_base_url=cfg.r2_public_base_url,
         )
     )
-    active_gnm_runner: GnmMocapRunner = gnm_runner or _default_gnm_runner
+    active_gnm_runner: GnmMocapRunner | None = gnm_runner
 
     # Reserve always-warm Lane 1 residency for lam-int8.onnx (~146.5 MiB when ONNX active,
     # ~12 MiB for deterministic DSP fallback).
@@ -223,6 +186,16 @@ def create_app(
         if not cfg.biometric_private_allowed:
             return _privacy_forbidden_response(cfg)
 
+        if active_gnm_runner is None:
+            return JSONResponse(
+                status_code=501,
+                content={
+                    "error": "gnm_runner_unconfigured",
+                    "message": "No local google/gnm runner is configured on this ComputeFabric instance.",
+                    "privacyZone": cfg.privacy_zone.value,
+                },
+            )
+
         async with gov.lane2.acquire("google/gnm-gmr", estimated_mib=3600.0):
             result = active_gnm_runner(payload)
             if inspect.isawaitable(result):
@@ -273,6 +246,14 @@ def create_app(
                     "error": "invalid_avatar_recipe",
                     "message": str(exc),
                     "details": exc.errors,
+                },
+            )
+        except AvatarBakeUnavailableError as exc:
+            return JSONResponse(
+                status_code=501,
+                content={
+                    "error": "avatar_bake_unconfigured",
+                    "message": str(exc),
                 },
             )
 

@@ -52,7 +52,7 @@ def get_locomotion_profile(preset="human", mode="walk", **overrides) -> Locomoti
     """Build a preset, optionally overriding individual fields such as speed_mps."""
     if mode not in ("walk", "run"):
         raise ValueError("mode must be 'walk' or 'run'")
-    if preset not in ("scholar", "explorer", "human", "mpfb"):
+    if preset not in ("scholar", "explorer", "human"):
         raise ValueError("Unknown locomotion preset: " + str(preset))
     run = mode == "run"
     profile = LocomotionProfile(preset=preset, mode=mode)
@@ -84,8 +84,6 @@ def get_locomotion_profile(preset="human", mode="walk", **overrides) -> Locomoti
         )
     elif preset == "explorer":
         profile = replace(profile, step_width_m=0.16 if run else 0.19, wrist_clearance_m=0.31)
-    elif preset == "mpfb" and not run:
-        profile = replace(profile, speed_mps=1.58, cycle_seconds=1.0, arm_swing_deg=22.0)
     return replace(profile, **overrides)
 
 
@@ -406,7 +404,7 @@ def _bake_motion(
                 letter, offset[i], yaw_deg=yaw[i], roll_deg=roll[i], pitch_deg=pitch[i], pole_offset=pole[i]
             )
         angles = {s: swing[i, j] for j, s in enumerate(letters) if not contacts[i, j]}
-        # Allow for the slight initial bend of a normalized MPFB bind.
+        # Allow for the slight initial bend of a normalized bind.
         drop = rig.soft_knee_cog_drop(min_flex_deg, swing_flex_deg=angles, min_drop_m=drops[i])
         return rig.ground_feet(*contacts[i], clearance_m=clearance), drop
 

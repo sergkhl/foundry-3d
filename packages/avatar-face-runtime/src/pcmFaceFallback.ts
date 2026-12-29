@@ -1,11 +1,11 @@
-import { ARKIT_COUNT, clamp01 } from './arkitNames.js';
+import { ARKIT_COUNT, clamp01 } from './arkitNames.ts';
 import {
   AudioFaceDsp, copyAudioFaceFrame, createEmptyAudioFaceFrame, mapSpectralBandsToArkit, measureSpeechBands,
   type AudioFaceFrame, type SpectralBands,
-} from './audioFaceDsp.js';
-import { interpolateWeights } from './audioFaceFrame.js';
-import { monotoneCubic } from './motionMath.js';
-import { compressSpeechAperture, constrainMouth } from './speechCalibration.js';
+} from './audioFaceDsp.ts';
+import { interpolateWeights } from './audioFaceFrame.ts';
+import { monotoneCubic } from './motionMath.ts';
+import { compressSpeechAperture, constrainMouth } from './speechCalibration.ts';
 
 const FPS = 30;
 const DEFAULT_RATE = 24_000;

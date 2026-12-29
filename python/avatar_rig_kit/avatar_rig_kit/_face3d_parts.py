@@ -1,8 +1,7 @@
 """Face regions shared by cleanup, fitting and semantic tagging.
 
 Landmarks are in mesh-local millimetres. Box landmarks identify independent
-inserts. UV chart landmarks identify welded lashes and collapsed mouth lining.
-Named group selectors also support sculpted parts in a continuous head.
+inserts. Named group selectors support sculpted parts in a continuous head.
 """
 
 from __future__ import annotations
@@ -28,8 +27,6 @@ from ._face3d import (
 
 def classify(obj, settings):
     cfg = normalize_config(settings)
-    if "lining" in cfg:
-        return LinedFace(obj, cfg)
     return LandmarkFace(obj, cfg)
 
 
@@ -187,117 +184,3 @@ class LandmarkFace(FaceMesh):
                     self.cavity = mouth - tip_side
                     return
         raise ValueError("Check the tongue tip and throat landmarks")
-
-
-def uv_charts(mesh, polys):
-    # Flood through equal UV corners of a vertex. The mouth seam intentionally
-    # has multiple UVs per geometric point in the scan.
-    parents = {}
-    used = {}
-
-    def root(i):
-        while parents[i] != i:
-            parents[i] = parents[parents[i]]
-            i = parents[i]
-        return i
-
-    for i in polys:
-        parents[i] = i
-        for l in mesh.faces[i]:
-            tag = (mesh.vert[l], *mesh.uvq[l])
-            j = used.setdefault(tag, i)
-            parents[root(i)] = root(j)
-    charts = {}
-    for i in polys:
-        charts.setdefault(root(i), []).append(i)
-    return sorted(charts.values(), key=len, reverse=True)
-
-
-class LinedFace(FaceMesh):
-    """Legacy centroid and UV layout with integrated upper lashes."""
-
-    def __init__(self, obj, cfg):
-        super().__init__(obj, cfg)
-        m = self.me
-        settings = cfg["parts"]
-        self.vert = np.array([l.vertex_index for l in m.loops])
-        self.uv = np.array([l.uv[:] for l in m.uv_layers.active.data])
-        self.uvq = np.rint(self.uv * 1e6).astype(int)
-        self.faces = [list(f.loop_indices) for f in m.polygons]
-        self.components = {}
-        self.part = np.full(len(self.p), "rigid", object)
-        self.chart = np.full(len(m.polygons), "rigid", object)
-        self.indices = {}
-        nose = np.argmin(np.linalg.norm(self.p - settings["head"], axis=1))
-        roles = ("iris", "brow", "crease", "teeth", "tongue", "back_eye", "back_glint", "glint")
-        for comp in self.islands:
-            ids = indices(comp)
-            c = self.p[ids].mean(0)
-            c[0] = abs(c[0])
-            if nose in ids:
-                name = "head"
-            else:
-                name = next(
-                    (a for a in roles if np.linalg.norm(c - settings[a][:3]) < settings[a][3]), "rigid"
-                )
-            self.part[ids] = name
-            if name != "rigid":
-                self.components.setdefault(name, []).append(ids)
-        for name in ("head", *roles):
-            self.indices[name] = np.flatnonzero(self.part == name)
-        self.head = self.indices["head"]
-        for i, loops in enumerate(self.faces):
-            self.chart[i] = self.part[self.vert[loops[0]]]
-        self.skin_faces = []
-        self.inner_faces = []
-        self.lash_faces = []
-        self.neck_faces = []
-        bounds = settings["cavity_bounds"]
-        for faces in uv_charts(self, np.flatnonzero(self.chart == "head")):
-            ll = np.concatenate([self.faces[i] for i in faces])
-            u, v = self.uv[ll].mean(0)
-            pts = self.p[self.vert[ll]]
-            span = np.ptp(pts, axis=0)
-            if (bounds[0] < u < bounds[2] and bounds[1] < v < bounds[3]) or (
-                len(faces) <= 2 and np.linalg.norm(pts.mean(0) - cfg["mouth"]["center"]) < 10
-            ):
-                label, group = "cavity", self.inner_faces
-            elif (
-                span[0] > settings["lash_min_span"]
-                and span[2] < settings["lash_max_height"]
-                and pts[:, 2].min() > settings["lash_min_height"]
-            ):
-                label, group = "lash", self.lash_faces
-            elif pts[:, 2].max() < cfg["eye"]["center"][1]:
-                label, group = "neck", self.neck_faces
-            else:
-                label, group = "skin", self.skin_faces
-            group.extend(faces)
-            self.chart[faces] = label
-        self.skin = self.vertices(self.skin_faces)
-        self.lash = self.vertices(self.lash_faces)
-        self.cavity = self.vertices(self.inner_faces)
-        self.neck = self.vertices(self.neck_faces)
-        self.eye_ring = np.full(len(self.p), 99)
-        for sign in (1, -1):
-            seed = cfg["eye"]["pole"] * np.array([sign, 1, 1])
-            pole = self.head[np.argmin(np.linalg.norm(self.p[self.head] - seed, axis=1))]
-            layer = {pole}
-            for d in range(12):
-                self.eye_ring[list(layer)] = d
-                layer = {j for a in layer for j in self.adj[a] if self.eye_ring[j] == 99}
-        if len(self.components.get("iris", [])) != 2 or not len(self.skin) or not len(self.lash):
-            raise ValueError("Missing iris pair, skin or lash UV chart")
-        self.shell = self.head
-        self.parts.update(self.indices)
-        self.parts["lash"] = self.lash
-        self.tongue = self.indices["tongue"]
-        self.lip = set(np.intersect1d(self.skin, self.cavity))
-        self.eye_wall = set(np.flatnonzero(self.eye_ring <= cfg["eye"]["sclera_rings"]))
-        self.allowed &= self.part != "rigid"
-        self._glasses()
-
-    def vertices(self, faces):
-        if not len(faces):
-            return np.empty(0, dtype=int)
-        return np.unique(self.vert[np.concatenate([self.faces[i] for i in faces])])

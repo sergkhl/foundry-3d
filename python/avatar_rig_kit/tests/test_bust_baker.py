@@ -50,8 +50,8 @@ PARENTS = {
     "rightUpperArm": "rightShoulder",
 }
 RELEASES = {
-    "neko-scholar-bust-v1": ("neko_scholar_bust_v1.glb", "neko-scholar-v1", 3417, 4_500_000),
-    "stylized-human-bust-v1": ("stylized_human_bust_v1.glb", "protagonist-human-v1", 4829, 5_000_000),
+    "neko-scholar-bust": ("neko_scholar_bust.glb", "neko-scholar", 3417, 4_500_000),
+    "stylized-human-bust": ("stylized_human_bust.glb", "protagonist-human", 4829, 5_000_000),
 }
 
 
@@ -89,7 +89,7 @@ def test_manifest_contract_and_report(release):
     assert manifest["glbUrl"] == path.name
     assert manifest["style"] == "stylized"
     assert manifest["privacyZone"] == "public_asset"
-    expected_crown = 1.6 if key == "neko-scholar-bust-v1" else 1.7653
+    expected_crown = 1.6 if key == "neko-scholar-bust" else 1.7653
     assert manifest["framing"]["crownHeightM"] == pytest.approx(expected_crown, abs=1e-4)
     assert manifest["framing"]["crownHeightM"] > manifest["framing"]["eyeHeightM"]
     assert manifest["framing"]["supportsCatExtras"] is key.startswith("neko")

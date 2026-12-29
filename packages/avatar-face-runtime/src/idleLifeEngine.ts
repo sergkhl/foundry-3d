@@ -1,6 +1,6 @@
 import { MAX_EYE_PITCH_RAD, MAX_EYE_YAW_RAD } from '@foundry-3d/avatar-mocap-sdk';
-import { clamp01 } from './arkitNames.js';
-import { bounded, lerp, smooth } from './motionMath.js';
+import { clamp01 } from './arkitNames.ts';
+import { bounded, lerp, smooth } from './motionMath.ts';
 
 const RAD_TO_DEG = 180 / Math.PI;
 

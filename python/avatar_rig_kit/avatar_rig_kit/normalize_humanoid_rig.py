@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import struct
 from collections import Counter
 from pathlib import Path
@@ -24,18 +25,33 @@ if __package__:
 else:
     from _gltf import ARRAY_BUFFER, Document, hierarchy
 
+
+def _contracts_dir() -> Path:
+    env_dir = (os.environ.get("FOUNDRY_CONTRACTS_DIR") or "").strip()
+    if env_dir:
+        candidate = Path(env_dir).expanduser().resolve()
+        if (candidate / "humanoid-rig-v1.schema.json").is_file():
+            return candidate
+    here = Path(__file__).resolve()
+    local = here.parent / "contracts"
+    if (local / "humanoid-rig-v1.schema.json").is_file():
+        return local
+    for parent in here.parents:
+        candidate = parent / "contracts"
+        if (candidate / "humanoid-rig-v1.schema.json").is_file():
+            return candidate
+    raise FileNotFoundError("Could not locate contracts/humanoid-rig-v1.schema.json")
+
+
+_RIG_SCHEMA = json.loads((_contracts_dir() / "humanoid-rig-v1.schema.json").read_text(encoding="utf-8"))
+_CANONICAL_BONES = _RIG_SCHEMA["x-canonical-bones"]
+
 IDENTITY = [0, 0, 0, 1]
 SIDES = ("left", "right")
 FINGERS = ("Thumb", "Index", "Middle", "Ring", "Little")
 ARM = ("Shoulder", "UpperArm", "LowerArm", "Hand")
 LEG = ("UpperLeg", "LowerLeg", "Foot", "Toes")
-LIMITS = {
-    "maxWeightsPerVertex": 4,
-    "maxTotalSkinJoints": 96,
-    "maxSplitHeadVertices": 7000,
-    "maxSplitHeadMorphVramMiB": 7.5,
-    "maxMobileDressedTriangles": 15000,
-}
+LIMITS = {k: v["const"] for k, v in _RIG_SCHEMA["properties"]["limits"]["properties"].items()}
 
 
 def _phalanges(finger):
@@ -65,24 +81,16 @@ def _parents():
 
 
 PARENTS = _parents()
-CORE_54 = tuple(PARENTS)
-BASE_CORE = ("root", *CORE_54)
+CORE_54 = tuple(str(name) for name in _CANONICAL_BONES["core54"])
+if tuple(PARENTS) != CORE_54:
+    raise ValueError("Parent hierarchy does not match contracts/humanoid-rig-v1.schema.json core54")
+BASE_CORE = (str(_CANONICAL_BONES["root"]), *CORE_54)
 BUST_CORE = ("root", "hips", "spine", "chest", "upperChest", "neck", "head", "leftEye", "rightEye") + tuple(
     side + part for side in SIDES for part in ARM
 )
 # VRM 1.0 expects both leg chains even for an upper-body-only skin.
 VRM_LEG_NODES = tuple(side + part for side in SIDES for part in ("UpperLeg", "LowerLeg", "Foot"))
-TWIST_BONES = tuple(
-    {
-        "name": side + segment + "Twist",
-        "parent": side + segment,
-        "source": side + ("Hand" if segment == "LowerArm" else segment),
-        "rollAxis": "X",
-        "weight": 0.5,
-    }
-    for segment in ("UpperArm", "LowerArm")
-    for side in SIDES
-)
+TWIST_BONES = tuple(dict(item) for item in _CANONICAL_BONES["defaultTwist4"])
 TWIST_NAMES = tuple(item["name"] for item in TWIST_BONES)
 SOCKET_PARENTS = {
     "Socket_HeadTop": "head",

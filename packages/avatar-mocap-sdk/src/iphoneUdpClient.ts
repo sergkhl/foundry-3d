@@ -21,7 +21,7 @@ import {
   deriveGazeFromArkit52,
   eulerPyrToQuatXyzw,
   unpackUnifiedFaceFrame,
-} from "./unifiedFaceFrame.js";
+} from "./unifiedFaceFrame.ts";
 
 export const DEFAULT_IPHONE_WS_URL = "ws://127.0.0.1:8790/v1/mocap/iphone";
 

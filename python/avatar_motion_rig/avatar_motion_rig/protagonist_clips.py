@@ -547,7 +547,7 @@ def _action(rig, name):
 
 
 def bake_protagonist_clip(arm, name: str, destination: str | Path | None = None) -> AvatarClip:
-    """Author a 30 Hz clip on a clean, skinned protagonist-human-v1 bind.
+    """Author a 30 Hz clip on a clean, skinned protagonist-human bind.
 
     Supported names are walk, run, jump, fall, land, idle and idle_happy.
     The control action stays attached for editing. Only the two gaits carry

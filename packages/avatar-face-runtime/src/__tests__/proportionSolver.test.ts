@@ -5,28 +5,32 @@ import {
 } from 'three/webgpu';
 import schema from '../../../../contracts/avatar-recipe.schema.json' with { type: 'json' };
 import {
-  BODY_BONE_BOUNDS, CANONICAL_AVATAR_ARCHETYPE, CANONICAL_HAIRSTYLE_IDS, DEFAULT_BODY_BONES,
-  DEFAULT_PROPORTIONS, PROPORTION_BOUNDS, migrateAvatarRecipe, migrateHairstyleId,
-  sanitizeBodyBones, sanitizeProportions, type AvatarRecipeV1_0,
-} from '../avatarRecipe.js';
-import { AvatarHairMaterial } from '../hairMaterialTsl.js';
-import { AvatarProportionSolver } from '../proportionSolver.js';
-import { VrmCoreSolver } from '../vrmCoreSolver.js';
+  BODY_BONE_BOUNDS, CANONICAL_AVATAR_ARCHETYPE, CANONICAL_HAIRSTYLE_IDS, DEFAULT_AVATAR_RECIPE,
+  DEFAULT_BODY_BONES, DEFAULT_PROPORTIONS, PROPORTION_BOUNDS, isCanonicalHairstyleId,
+  parseAvatarRecipe, parseAvatarRecipeOrDefault, sanitizeBodyBones, sanitizeProportions,
+  type AvatarRecipe,
+} from '../avatarRecipe.ts';
+import { AvatarHairMaterial } from '../hairMaterialTsl.ts';
+import { AvatarProportionSolver } from '../proportionSolver.ts';
+import { VrmCoreSolver } from '../vrmCoreSolver.ts';
 
-const legacy: AvatarRecipeV1_0 = {
-  schemaVersion: '1.0.0', baseArchetype: 'hero_tripo_p2', heroAssetId: 'protagonist-human-v1',
-  displayName: 'Explorer', shaderMode: 'cel', celStrength: 0.7,
+const sampleRecipe = {
+  schemaVersion: '1.0.0' as const, baseArchetype: 'hero_tripo_p2' as const, heroAssetId: 'protagonist-human',
+  displayName: 'Explorer', shaderMode: 'cel' as const, celStrength: 0.7,
   proportions: { cartoon01: 0.55, heightM: 1.74, gender: 0.5, age: 0.32, muscle: 0.45, weight: 0.45 },
   palette: {
     skinHex: '#e6be9e', hairHex: '#2f2926', irisHex: '#4e9eb9', irisRimHex: '#1C3B4A',
     suitPrimaryHex: '#24313f', suitAccentHex: '#e5c37a', metalTrimHex: '#9aa8b4',
   },
-  wearables: { hair: 'crop', undersuit: 'base', boots: 'boots', outerwear: null, headAccessory: 'visor' },
-  bakedAsset: { glbUrl: 'avatars/hero.glb', recipeHash: '123', tier: 'mobile' },
+  wearables: { hair: 'hair_textured_crop' as const, undersuit: 'undersuit_dome_v1', boots: 'boots_plaza_v1', outerwear: null, headAccessory: 'visor' },
+  bakedAsset: { glbUrl: 'avatars/hero.glb', recipeHash: '123', tier: 'mobile' as const },
 };
 
-describe('AvatarRecipe v1.1', () => {
+describe('AvatarRecipe v1.0.0', () => {
   it('keeps every numeric default and bound in sync with the shared contract', () => {
+    expect(DEFAULT_AVATAR_RECIPE.schemaVersion).toBe('1.0.0');
+    expect(DEFAULT_AVATAR_RECIPE.heroAssetId).toBe('protagonist-human');
+    expect(DEFAULT_AVATAR_RECIPE.baseArchetype).toBe(CANONICAL_AVATAR_ARCHETYPE);
     const { bodyBones, ...controls } = schema.properties.proportions.properties;
     for (const key of Object.keys(controls) as (keyof typeof controls)[]) {
       const field = controls[key];
@@ -44,53 +48,61 @@ describe('AvatarRecipe v1.1', () => {
     }
   });
 
-  it('upgrades old rows without mutating nested fields and is idempotent on v1.1', () => {
-    const old = structuredClone(legacy);
-    const upgraded = migrateAvatarRecipe(old);
-    expect(upgraded).toEqual({
-      ...legacy, schemaVersion: '1.1.0', proportions: { ...DEFAULT_PROPORTIONS, bodyBones: DEFAULT_BODY_BONES },
+  it('parses valid v1.0.0 recipes into detached clones and is idempotent', () => {
+    const raw = structuredClone(sampleRecipe);
+    const parsed: AvatarRecipe = parseAvatarRecipe(raw);
+    expect(parsed).toEqual({
+      ...sampleRecipe, schemaVersion: '1.0.0', proportions: { ...DEFAULT_PROPORTIONS, bodyBones: DEFAULT_BODY_BONES },
     });
-    expect(migrateAvatarRecipe(upgraded)).toEqual(upgraded);
-    upgraded.palette.skinHex = '#000000';
-    upgraded.wearables.hair = 'other';
-    upgraded.bakedAsset!.tier = 'desktop';
-    upgraded.proportions.bodyBones.armLength = 1.12;
-    expect(old).toEqual(legacy);
+    expect(parseAvatarRecipe(parsed)).toEqual(parsed);
+    parsed.palette.skinHex = '#000000';
+    parsed.wearables.hair = 'hair_bound_knot';
+    parsed.bakedAsset!.tier = 'desktop';
+    parsed.proportions.bodyBones.armLength = 1.12;
+    expect(raw).toEqual(sampleRecipe);
     expect(sanitizeBodyBones().armLength).toBe(1);
   });
 
-  it('preserves negative refinements, fills partial bones, auto-migrates legacy archetype and hair IDs, clamps celStrength and ignores non-numbers', () => {
-    const upgraded = migrateAvatarRecipe({
-      ...legacy, schemaVersion: '1.1.0', celStrength: 9, baseArchetype: 'mpfb2_anny_hm08',
-      wearables: { ...legacy.wearables, hair: 'hair_explorer_crop' },
+  it('preserves negative refinements, fills partial bones, clamps celStrength, and strictly rejects non-1.0.0 or legacy rows', () => {
+    const parsed = parseAvatarRecipe({
+      ...sampleRecipe, celStrength: 9,
       proportions: {
         jawWidth: -0.62, noseBridge: -2, browHeight: -0.23, age: NaN, muscle: '1', weight: Infinity,
         cartoon01: 0.11, heightM: 45, bodyBones: { shoulderWidth: 2, waistWidth: 0, legLength: 0.91, bad: 7 },
       },
     });
-    expect(upgraded.baseArchetype).toBe(CANONICAL_AVATAR_ARCHETYPE);
-    expect(upgraded.wearables.hair).toBe('hair_textured_crop');
-    expect(upgraded.celStrength).toBe(1);
-    expect(upgraded.proportions).toEqual({
+    expect(parsed.baseArchetype).toBe(CANONICAL_AVATAR_ARCHETYPE);
+    expect(parsed.wearables.hair).toBe('hair_textured_crop');
+    expect(parsed.celStrength).toBe(1);
+    expect(parsed.proportions).toEqual({
       ...DEFAULT_PROPORTIONS, jawWidth: -0.62, noseBridge: -1, browHeight: -0.23, cartoon01: 0.11, heightM: 2,
       bodyBones: { ...DEFAULT_BODY_BONES, shoulderWidth: 1.22, waistWidth: 0.78, legLength: 0.91 },
     });
     expect(CANONICAL_HAIRSTYLE_IDS).toEqual([
       'hair_swept_part', 'hair_textured_crop', 'hair_feathered_layers', 'hair_bound_knot',
     ]);
-    expect(migrateHairstyleId('hair_explorer_crop')).toBe('hair_textured_crop');
-    expect(migrateHairstyleId('hair_short_crop')).toBe('hair_textured_crop');
-    expect(migrateHairstyleId('hair_swept_hero_cards')).toBe('hair_swept_part');
-    expect(migrateHairstyleId('hair_side_part')).toBe('hair_swept_part');
-    expect(migrateHairstyleId('hair_windswept_bob')).toBe('hair_feathered_layers');
-    for (const id of CANONICAL_HAIRSTYLE_IDS) expect(migrateHairstyleId(id)).toBe(id);
+    for (const id of CANONICAL_HAIRSTYLE_IDS) expect(isCanonicalHairstyleId(id)).toBe(true);
+    expect(isCanonicalHairstyleId('hair_explorer_crop')).toBe(false);
     expect(sanitizeProportions(null)).toEqual({ ...DEFAULT_PROPORTIONS, bodyBones: DEFAULT_BODY_BONES });
-    expect(() => migrateAvatarRecipe({ ...legacy, schemaVersion: '2.0.0' })).toThrow(/schemaVersion/);
-    expect(() => migrateAvatarRecipe({ ...legacy, palette: { ...legacy.palette, hairHex: 'blue' } })).toThrow(/color/);
+    expect(() => parseAvatarRecipe({ ...sampleRecipe, schemaVersion: '1.1.0' })).toThrow(/schemaVersion/);
+    expect(() => parseAvatarRecipe({ ...sampleRecipe, schemaVersion: '2.0.0' })).toThrow(/schemaVersion/);
+    expect(() => parseAvatarRecipe({ ...sampleRecipe, baseArchetype: 'legacy_rig' })).toThrow(/baseArchetype/);
+    expect(() => parseAvatarRecipe({
+      ...sampleRecipe, wearables: { ...sampleRecipe.wearables, hair: 'hair_explorer_crop' },
+    })).toThrow(/hairstyle/);
+    expect(() => parseAvatarRecipe({ ...sampleRecipe, palette: { ...sampleRecipe.palette, hairHex: 'blue' } })).toThrow(/color/);
+
+    // Invalid/stale rows fall back cleanly to a detached clone of DEFAULT_AVATAR_RECIPE.
+    const fallback = parseAvatarRecipeOrDefault({ ...sampleRecipe, schemaVersion: '1.1.0' });
+    expect(fallback).toEqual(DEFAULT_AVATAR_RECIPE);
+    expect(fallback).not.toBe(DEFAULT_AVATAR_RECIPE);
+    expect(fallback.palette).not.toBe(DEFAULT_AVATAR_RECIPE.palette);
+    expect(parseAvatarRecipeOrDefault(null)).toEqual(DEFAULT_AVATAR_RECIPE);
+    expect(parseAvatarRecipeOrDefault(sampleRecipe).displayName).toBe('Explorer');
   });
 });
 
-const archetypes = ['hero_tripo_p2', 'mpfb2_anny_hm08'] as const;
+const archetypes = ['hero_tripo_p2', 'alternate_proportions'] as const;
 const world = (node: Object3D) => node.getWorldPosition(new Vector3());
 const scale = (node: Object3D) => node.getWorldScale(new Vector3());
 
@@ -509,7 +521,7 @@ describe('skinned ground, hair and VRM synchronization', () => {
   });
 
   it('moves Tier 2 pivots once, preserves Tier 1 scale, and never modifies shared source inverses', () => {
-    const { skeleton, bone, baseHeightM } = rig('mpfb2_anny_hm08');
+    const { skeleton, bone, baseHeightM } = rig('alternate_proportions');
     const original = skeleton.boneInverses, cache = skeleton.clone();
     const saved = original.map(m => m.clone());
     const joint = bone('leftEye'), id = skeleton.bones.indexOf(joint);

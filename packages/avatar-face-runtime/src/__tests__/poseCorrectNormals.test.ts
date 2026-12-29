@@ -3,11 +3,11 @@ import {
   BufferAttribute, BufferGeometry, Float32BufferAttribute, LinearFilter, NoColorSpace, PlaneGeometry,
   Quaternion, RGBAFormat, SkinnedMesh, UnsignedByteType, Vector3,
 } from 'three/webgpu';
-import { ARKIT_COUNT, ARKIT_NAMES } from '../arkitNames.js';
+import { ARKIT_COUNT, ARKIT_NAMES } from '../arkitNames.ts';
 import {
   PoseCorrectNormalsUpdater, computeArkitWrinkleWeights, createDefaultArkitWrinkleTexture,
   createPoseCorrectNormalsUpdater,
-} from '../portrait/poseCorrectNormals.js';
+} from '../portrait/poseCorrectNormals.ts';
 
 function planeMorph(deform: (point: Vector3) => Vector3, columns = 32) {
   const geometry = new PlaneGeometry(2, 1, columns, 8);

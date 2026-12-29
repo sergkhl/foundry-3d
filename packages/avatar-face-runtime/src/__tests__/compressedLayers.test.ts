@@ -3,7 +3,7 @@ import {
   CompressedArrayTexture, CompressedTexture, HalfFloatType, LinearSRGBColorSpace,
   RGBA_ASTC_4x4_Format, RGBA_BPTC_Format, SRGBColorSpace,
 } from 'three/webgpu';
-import { packCompressedArrayTexture, updateCompressedArrayLayer } from '../index.js';
+import { packCompressedArrayTexture, updateCompressedArrayLayer } from '../index.ts';
 
 function layer(seed: number) {
   const mips = [8, 4, 2, 1].map((size, level) => ({

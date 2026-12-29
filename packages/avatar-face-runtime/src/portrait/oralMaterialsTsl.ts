@@ -1,10 +1,11 @@
 import {
-  Color, MeshPhysicalNodeMaterial, PhysicalLightingModel,
+  Color,
   type ColorRepresentation, type Material, type Node, type NodeBuilder, type Texture,
 } from 'three/webgpu';
 import { color, float, luminance, mix, smoothstep, texture, uniform, uv, vec3 } from 'three/tsl';
-import { clamp01 } from '../arkitNames.js';
-import { lipOpeningLimit } from '../speechCalibration.js';
+import { clamp01 } from '../arkitNames.ts';
+import { StudioLightingModel, StudioPhysicalNodeMaterial } from '../avatarMaterialNodes.ts';
+import { lipOpeningLimit } from '../speechCalibration.ts';
 
 /** Visible oral aperture in rig units. The incisors and tongue receive light on
  * parted, rounded (OW/UW), and dental (TH) shapes, but never through a sealed lip seam. */
@@ -65,7 +66,7 @@ function papillae() {
 }
 
 /** Light-responsive oral cavity bounce: scales warm interreflection by received studio light. */
-export class RealisticOralLightingModel extends PhysicalLightingModel {
+export class RealisticOralLightingModel extends StudioLightingModel {
   private readonly oral: RealisticOralMaterial;
   private readonly bounceFactor: Node<'float'>;
 
@@ -91,7 +92,7 @@ export class RealisticOralLightingModel extends PhysicalLightingModel {
 
 /** Shared, opaque oral shading. Moisture uses a narrow dielectric coat so
  * the incisal lift needs neither a second draw nor a transmission pass. */
-export class RealisticOralMaterial extends MeshPhysicalNodeMaterial {
+export class RealisticOralMaterial extends StudioPhysicalNodeMaterial {
   readonly part: RealisticOralPart;
   readonly upperArch: boolean;
   readonly uJawOpen = uniform(0).setName('uJawOpen');
@@ -122,17 +123,18 @@ export class RealisticOralMaterial extends MeshPhysicalNodeMaterial {
   }
 
   override copy(source: Material): this {
+    if (source === this) return this;
+    if (!(source instanceof RealisticOralMaterial)) return super.copy(source);
+    // StudioPhysicalNodeMaterial shares the maps and any custom environment.
+    // Restore the destination's live controls before rebuilding the oral graph.
     const { uJawOpen, uOralBounceColor, uOralBounceStrength } = this;
     super.copy(source);
-    if (source instanceof RealisticOralMaterial) {
-      Object.assign(this, {
-        part: source.part, upperArch: source.upperArch, uJawOpen, uOralBounceColor, uOralBounceStrength,
-      });
-      this.setJawOpen(source.uJawOpen.value);
-      uOralBounceColor.value.copy(source.uOralBounceColor.value);
-      uOralBounceStrength.value = source.uOralBounceStrength.value;
-      this.setupOralNodes();
-    }
+    Object.assign(this, { part: source.part, upperArch: source.upperArch, uJawOpen, uOralBounceColor, uOralBounceStrength });
+    this.setJawOpen(source.uJawOpen.value);
+    uOralBounceColor.value.copy(source.uOralBounceColor.value);
+    uOralBounceStrength.value = source.uOralBounceStrength.value;
+    this.setupOralNodes();
+    this.needsUpdate = true;
     return this;
   }
 
@@ -152,7 +154,8 @@ export class RealisticOralMaterial extends MeshPhysicalNodeMaterial {
       // portrait_face.mouth_maps spans ten crowns with 1% gutters.
       const u = uv().x.sub(0.01).div(0.098).clamp(0, 9.999);
       const edge = u.fract().mul(2).sub(1).abs();
-      const tooth = this.part === 'enamel' ? float(1) : sample ? enamelMask(sample)
+      const enamelOnly = this.part === 'enamel';
+      const tooth = enamelOnly ? float(1) : sample ? enamelMask(sample)
         : smoothstep(0.255, 0.31, uv().y.sub(edge.pow(3).mul(0.092)));
       if (this.upperArch) {
         // Let light reach the upper incisors early in a syllable. Fade
@@ -161,14 +164,16 @@ export class RealisticOralMaterial extends MeshPhysicalNodeMaterial {
         visibility = mix(visibility, float(1), opening.mul(0.26));
         bounce = aperture.add(opening.mul(0.16));
       }
-      const pigment = sample ?? mix(gum, enamel, tooth);
+      const pigment = sample ?? (enamelOnly ? enamel : mix(gum, enamel, tooth));
       const tone = u.floor().mul(4.1).sin().mul(0.026).mul(tooth);
       const incisal = smoothstep(0.63, 0.87, uv().y).mul(smoothstep(0.9, 1, uv().y).oneMinus()).mul(tooth);
       // Softened warm-neutral translucent incisal lift so enamel looks natural under warm studio light.
       tissue = pigment.mul(vec3(1).add(vec3(0.55, 0.15, -1).mul(tone)))
         .add(vec3(0.014, 0.017, 0.021).mul(incisal));
-      this.roughnessNode = mix(float(0.30), float(0.16), tooth);
-      this.iorNode = mix(float(1.37), float(1.54), tooth);
+      // Resolve constant enamel factors here so WGSL never has to infer
+      // the type of an all-literal mix() inside the physical BRDF.
+      this.roughnessNode = enamelOnly ? float(0.16) : mix(float(0.30), float(0.16), tooth);
+      this.iorNode = enamelOnly ? float(1.54) : mix(float(1.37), float(1.54), tooth);
     }
     // AO affects indirect lighting. Attenuate direct light and the wet
     // highlights as well to avoid white teeth glowing through a lip seam.

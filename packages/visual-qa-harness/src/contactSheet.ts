@@ -1,7 +1,14 @@
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, resolve } from 'node:path';
-import sharp, { type OverlayOptions, type RGBA } from 'sharp';
+import sharp, { type OverlayOptions } from 'sharp';
+
+export interface RgbaColor {
+  r: number;
+  g: number;
+  b: number;
+  alpha?: number;
+}
 
 export const MAX_HIGHLIGHT_STROKE_WIDTH = 2;
 export const DEFAULT_HIGHLIGHT_STROKE_WIDTH = 1.5;
@@ -249,7 +256,7 @@ function truncateLabel(text: string, maxPixelWidth: number, approxCharPx: number
 /**
  * Parses #RGB, #RRGGBB, #RRGGBBAA, rgb(...), or rgba(...) into sharp RGBA.
  */
-export function parseCssColor(color: string, fallback: RGBA = { r: 13, g: 16, b: 21, alpha: 1 }): RGBA {
+export function parseCssColor(color: string, fallback: RgbaColor = { r: 13, g: 16, b: 21, alpha: 1 }): RgbaColor {
   const trimmed = color.trim();
   if (trimmed === 'transparent') {
     return { r: 0, g: 0, b: 0, alpha: 0 };

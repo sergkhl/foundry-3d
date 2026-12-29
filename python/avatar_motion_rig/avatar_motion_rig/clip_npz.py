@@ -8,6 +8,7 @@ arbitrary names, so filtering by a few known prefixes would be insufficient.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -21,9 +22,6 @@ LOOP_ANGLE_DEG = 0.5
 LOOP_POSITION_M = 0.002
 IN_PLACE_M = 1e-5
 
-_SIDES = ("left", "right")
-_ARM = ("Shoulder", "UpperArm", "LowerArm", "Hand")
-_LEG = ("UpperLeg", "LowerLeg", "Foot", "Toes")
 DIGITS = {
     "thumb": ("ThumbMetacarpal", "ThumbProximal", "ThumbDistal"),
     **{
@@ -31,22 +29,38 @@ DIGITS = {
         for key, digit in (("index", "Index"), ("middle", "Middle"), ("ring", "Ring"), ("pinky", "Little"))
     },
 }
-# Same order as x-canonical-bones in contracts/humanoid-rig-v1.schema.json.
-_HAND = tuple(part for chain in DIGITS.values() for part in chain)
-CORE_BONES = (
-    "root",
-    "hips",
-    "spine",
-    "chest",
-    "upperChest",
-    "neck",
-    "head",
-    "leftEye",
-    "rightEye",
-    *(side + part for side in _SIDES for part in (*_ARM, *_HAND)),
-    *(side + part for side in _SIDES for part in _LEG),
-)
-HUMANOID_BONES = (*CORE_BONES, "jaw")
+
+
+def _contracts_dir() -> Path:
+    env_dir = (os.environ.get("FOUNDRY_CONTRACTS_DIR") or "").strip()
+    if env_dir:
+        candidate = Path(env_dir).expanduser().resolve()
+        if (candidate / "humanoid-rig-v1.schema.json").is_file():
+            return candidate
+    here = Path(__file__).resolve()
+    local = here.parent / "contracts"
+    if (local / "humanoid-rig-v1.schema.json").is_file():
+        return local
+    for parent in here.parents:
+        candidate = parent / "contracts"
+        if (candidate / "humanoid-rig-v1.schema.json").is_file():
+            return candidate
+    raise FileNotFoundError("Could not locate contracts/humanoid-rig-v1.schema.json from avatar_motion_rig")
+
+
+def _load_rig_bones() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    schema = json.loads((_contracts_dir() / "humanoid-rig-v1.schema.json").read_text(encoding="utf-8"))
+    bones = schema["x-canonical-bones"]
+    core54 = tuple(str(name) for name in bones["core54"])
+    if len(core54) != 54:
+        raise ValueError(f"Expected 54 core bones in humanoid-rig-v1.schema.json, got {len(core54)}")
+    core = (str(bones["root"]), *core54)
+    optional = tuple(str(name) for name in bones.get("optionalHumanoid", ()))
+    return core, (*core, *optional)
+
+
+# Loaded exclusively from contracts/humanoid-rig-v1.schema.json.
+CORE_BONES, HUMANOID_BONES = _load_rig_bones()
 
 
 @dataclass

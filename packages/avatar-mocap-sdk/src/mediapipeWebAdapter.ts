@@ -16,7 +16,7 @@ import {
   createNeutralUnifiedFaceFrame,
   deriveGazeFromArkit52,
   normalizeQuatXyzw,
-} from "./unifiedFaceFrame.js";
+} from "./unifiedFaceFrame.ts";
 
 export interface MediaPipeCategory {
   readonly categoryName: string;

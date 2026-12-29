@@ -1,6 +1,7 @@
 import { assert, describe, expect, it, vi } from 'vitest';
 import {
-  Bone, BufferGeometry, Color, DataArrayTexture, DirectionalLight, Float32BufferAttribute, Mesh, MeshPhysicalNodeMaterial,
+  AmbientLight, Bone, BufferGeometry, Color, CubeTexture, DataArrayTexture, DirectionalLight, Float32BufferAttribute,
+  HemisphereLight, Mesh, MeshPhysicalNodeMaterial, MeshStandardMaterial,
   NoBlending, NodeFrame, NodeMaterial, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Quaternion,
   RedFormat, RenderTarget, Scene, Skeleton,
   SkinnedMesh, StorageBufferAttribute, Texture, Uint16BufferAttribute, Uint32BufferAttribute, Vector3, WebGPURenderer, WGSLNodeBuilder,
@@ -8,23 +9,25 @@ import {
 } from 'three/webgpu';
 import { lights, mrt, output, velocity } from 'three/tsl';
 import { zipSync } from 'three/addons/libs/fflate.module.js';
-import { RealisticEyeMaterial, createRealisticTearLineMaterial } from '../realisticEyeMaterialTsl.js';
-import { AvatarHairMaterial } from '../hairMaterialTsl.js';
+import { RealisticEyeMaterial, createRealisticTearLineMaterial } from '../realisticEyeMaterialTsl.ts';
+import { AvatarHairMaterial } from '../hairMaterialTsl.ts';
+import { createPortraitHairMaterial } from '../portrait/portraitBustBinder.ts';
 import {
   RealisticOralLightingModel, RealisticOralMaterial, computeLipAperture, createRealisticOralMaterial,
-} from '../portrait/oralMaterialsTsl.js';
+} from '../portrait/oralMaterialsTsl.ts';
 import {
   MicroStrandRibbons, createTestMicroStrandData, parseMicroStrandBuffers, parseMicroStrandNpz,
-} from '../portrait/microStrandRibbons.js';
+} from '../portrait/microStrandRibbons.ts';
 
-// Compile the actual r187 graph without a device. For shadows, intercept
+// Compile the actual graph without a device. For shadows, intercept
 // the draw only after Renderer.renderObject has prepared the real override.
 function shader(input: Material | Mesh, pass: 'color' | 'shadow' | 'velocity' = 'color', orthographic = false) {
   const mesh = input instanceof Mesh ? input : new Mesh(new PlaneGeometry(), input);
   const renderer = new WebGPURenderer({ canvas: { width: 1, height: 1 } as HTMLCanvasElement });
   Object.assign(renderer, { hasFeature: () => false, _bindings: { getSharedBindGroup: (g: unknown) => g } });
+  Object.assign(renderer.backend, { renderer });
   const camera = orthographic ? new OrthographicCamera() : new PerspectiveCamera();
-  const scene = new Scene(), lightsNode = lights([new DirectionalLight()]);
+  const scene = new Scene(), lightsNode = lights([new DirectionalLight(), new AmbientLight(), new HemisphereLight()]);
   if (pass === 'velocity') {
     const target = new RenderTarget(8, 8, { count: 2 });
     target.textures[0]!.name = 'output';
@@ -57,7 +60,7 @@ function shader(input: Material | Mesh, pass: 'color' | 'shadow' | 'velocity' = 
     _handleObjectFunction: (_object: Mesh, material: Material) => { result = build(new Mesh(mesh.geometry, material)); },
   });
   renderer.renderObject(mesh, scene, camera, mesh.geometry, mesh.material as Material, null, lightsNode);
-  if (!result) throw new Error('Missing r187 shadow override');
+  if (!result) throw new Error('Missing shadow override');
   return result;
 }
 
@@ -103,7 +106,8 @@ describe('eye aperture, sclera and tear film', () => {
     expect(code.binding('uIrisSssStrength')).toBe(eye.uIrisSssStrength);
     expect(code.binding('uLimbalDarken')).toBe(eye.uLimbalDarken);
     // Clean single tile lookup + DFG only, no OETF/EOTF lid restore, no brightening bull's-eye halo.
-    expect(code.fragment.match(/textureSample\(/g)).toHaveLength(2);
+    expect(code.fragment.match(/textureSample\(/g)).toHaveLength(1);
+    expect(code.fragment.match(/textureSampleLevel\(/g)).toHaveLength(1);
     expect(code.fragment).toContain('smoothstep( 0.76, 0.98,');
     expect(code.fragment).toContain('smoothstep( 0.98, 1.08,');
     expect(code.fragment).not.toContain('26.0, 28.0, 24.0');
@@ -146,10 +150,16 @@ describe('oral cavity', () => {
       expect(code.binding('uOralBounceStrength')).toBe(oral.uOralBounceStrength);
       expect(code.fragment).toContain('AmbientOcclusion =');
       expect(code.fragment).toContain('clearcoatSpecularDirect');
+      expect(code.fragment.match(/\birradiance = \( irradiance \+/g)).toHaveLength(2);
+      expect(code.fragment).not.toMatch(/\b(radiance|clearcoatRadiance) = \( \1 \+/);
       // Oral bounce scales strictly by received studio light instead of fixed unlit emissive.
       expect(code.fragment).not.toMatch(/EmissiveColor = .*uOralBounceColor/);
       expect(code.fragment).toMatch(/indirectDiffuse = \( indirectDiffuse \+ .*directDiffuse \+ indirectDiffuse.*uOralBounceColor.*uOralBounceStrength/);
       if (part === 'tongue') expect(code.fragment).toContain('fwidth(');
+      if (part === 'enamel') {
+        expect(code.fragment).toContain('Roughness = min( ( max( 0.16,');
+        expect(code.fragment).toContain('IOR = 1.54;');
+      }
       oral.setJawOpen(0.4);
       expect(code.binding('uJawOpen')).toMatchObject({ value: 0.4 });
       oral.setJawOpen(2);
@@ -178,6 +188,41 @@ describe('oral cavity', () => {
     }
   });
 
+  it('shares borrowed maps on clone and copy into an already textured mouth, keeping controls local', () => {
+    const map = new Texture(), previous = new Texture(), clearcoatMap = new Texture();
+    const cloneMap = vi.spyOn(map, 'clone'), cloneCoat = vi.spyOn(clearcoatMap, 'clone');
+    const overwrite = vi.spyOn(previous, 'copy');
+    const source = new RealisticOralMaterial({
+      part: 'teethGums', upperArch: true, map, jawOpen: 0.4, oralBounceColor: 0xdd5588, oralBounceStrength: 0.31,
+    });
+    source.clearcoatMap = clearcoatMap;
+    const target = new RealisticOralMaterial({ part: 'tongue', map: previous });
+    const jaw = target.uJawOpen, version = target.version;
+    expect(target.copy(source)).toBe(target);
+    expect(target.version).toBeGreaterThan(version);
+    expect(target.uJawOpen).toBe(jaw);
+    for (const copy of [target, source.clone()]) {
+      expect(copy.map).toBe(map);
+      expect(copy.clearcoatMap).toBe(clearcoatMap);
+      expect(copy.part).toBe('teethGums');
+      expect(copy.upperArch).toBe(true);
+      const { binding } = shader(copy);
+      for (const key of ['uJawOpen', 'uOralBounceColor', 'uOralBounceStrength'] as const) {
+        expect(binding(key)).toBe(copy[key]);
+        expect(copy[key]).not.toBe(source[key]);
+        expect(copy[key].value).toEqual(source[key].value);
+      }
+      copy.setJawOpen(1);
+      copy.uOralBounceColor.value.set(0);
+      copy.dispose();
+    }
+    expect(source.uJawOpen.value).toBe(0.4);
+    expect(source.uOralBounceColor.value).toEqual(new Color(0xdd5588));
+    expect(cloneMap).not.toHaveBeenCalled();
+    expect(cloneCoat).not.toHaveBeenCalled();
+    expect(overwrite).not.toHaveBeenCalled();
+  });
+
   it('uses a shared texture-derived mask for enamel roughness, IOR and tooth tint', () => {
     const map = new Texture(), dispose = vi.spyOn(map, 'dispose');
     const oral = new RealisticOralMaterial({ part: 'teethGums', map, color: 0x888888, oralBounceStrength: 0 });
@@ -199,7 +244,40 @@ describe('oral cavity', () => {
   });
 });
 
-describe('r187 card coverage and depth', () => {
+describe('card coverage and depth', () => {
+  it('rejects empty blonde card texels before the strand BRDF and reserves MSAA for the combed edge', () => {
+    const raw = new MeshStandardMaterial({
+      name: 'HairCombed', alphaTest: 0.25, map: new Texture(), aoMap: new Texture(), normalMap: new Texture(),
+    });
+    const standard = { realistic: true, alphaMode: 'mask' as const, alphaToCoverage: true };
+    const combed = createPortraitHairMaterial(raw, standard);
+    const main = shader(combed).fragment;
+    expect(main.match(/textureSampleBias\(/g)).toHaveLength(1);
+    expect(main).toContain('smoothstep( 0.28, 0.32,');
+    expect(main).not.toMatch(/fwidth\( DiffuseColor.w \)|pixScale|pow\( sqrt\( max\(/);
+    expect(main.match(/discard;/g)).toHaveLength(1);
+    expect(main.indexOf('discard;')).toBeLessThan(main.indexOf('textureSample('));
+    const shadow = shader(combed, 'shadow').fragment;
+    expect(shadow.match(/textureSample\(/g)).toHaveLength(1);
+    expect(shadow.match(/discard;/g)).toHaveLength(1);
+    expect(shadow).toContain('> 0.25');
+    expect(shadow).not.toMatch(/textureSampleBias|uFiberDetail|pixScale|fwidth/);
+    for (const name of ['HairScalp', 'HairBaby', 'HairFlyaways']) {
+      raw.name = name;
+      const soft = createPortraitHairMaterial(raw, standard);
+      const color = shader(soft).fragment;
+      expect(color).not.toMatch(/textureSampleBias|pixScale|fwidth\( DiffuseColor.w \)/);
+      expect(color.match(/discard;/g)).toHaveLength(1);
+      const early = color.slice(0, color.indexOf('discard;'));
+      expect(early.match(/textureSample\(/g)).toHaveLength(1);
+      expect(early).not.toContain('object.uFiberDetail');
+      expect(soft.alphaToCoverage).toBe(false);
+      soft.dispose();
+    }
+    combed.dispose();
+    raw.dispose();
+  });
+
   it('tests map alpha once in the mask shadow override and preserves RGBA vertex fade', () => {
     const material = new AvatarHairMaterial({ map: new Texture(), alphaMode: 'mask', alphaToCoverage: true });
     const g = new PlaneGeometry();
@@ -242,6 +320,8 @@ describe('r187 card coverage and depth', () => {
     const { fragment } = shader(hair);
     expect(fragment).toContain('smoothstep( 0.28, 0.32,');
     expect(fragment.match(/textureSampleBias\(/g)).toHaveLength(1);
+    expect(fragment.match(/discard;/g)).toHaveLength(2); // Empty gutter, then native stochastic edge.
+    expect(fragment.indexOf('discard;')).toBeLessThan(fragment.indexOf('textureSample('));
     expect(shader(hair, 'shadow').fragment).not.toContain('textureSampleBias');
     expect(shader(new AvatarHairMaterial({ map, alphaMode: 'alphaHash' })).fragment).not.toContain('textureSampleBias');
   });
@@ -254,7 +334,8 @@ describe('r187 card coverage and depth', () => {
     });
     const { fragment } = shader(hair, 'velocity');
     expect(fragment).not.toMatch(/pixScale|uShadowAlphaCutoff/);
-    expect(fragment.match(/textureSample\(/g)).toHaveLength(2); // Shared RGBA plus the DFG lookup.
+    expect(fragment.match(/textureSample\(/g)).toHaveLength(1); // Shared RGBA
+    expect(fragment.match(/textureSampleLevel\(/g)).toHaveLength(1); // DFG
     expect(fragment.match(/discard;/g)).toHaveLength(1);
     const shadow = shader(hair, 'shadow');
     expect(shadow.fragment).toContain('uShadowAlphaCutoff');
@@ -283,7 +364,8 @@ describe('r187 card coverage and depth', () => {
     const texel = code.fragment.match(/(\w+) = textureSample\(/)?.[1];
     expect(texel).toBeDefined();
     for (const channel of 'xyz') expect(code.fragment).toContain('clamp( ' + texel + '.' + channel);
-    expect(code.fragment.match(/textureSample\(/g)).toHaveLength(2); // Packed atlas and DFG.
+    expect(code.fragment.match(/textureSample\(/g)).toHaveLength(1); // Packed atlas
+    expect(code.fragment.match(/textureSampleLevel\(/g)).toHaveLength(1); // DFG
     const legacy = new AvatarHairMaterial({ depthMap: new Texture() });
     expect(shader(legacy).fragment).not.toContain('uStrandIdVariation');
     expect(shader(new AvatarHairMaterial({ depthMap, depthMapChannels: 'r' })).fragment).not.toContain('uStrandIdVariation');
@@ -384,6 +466,19 @@ function skinnedHead(relative = true) {
 }
 
 describe('batched live micro-strands', () => {
+  it('attenuates the lash reflection from the material environment and keeps both fill lights diffuse', () => {
+    const ribbons = new MicroStrandRibbons({ source: skinnedHead(), data: createTestMicroStrandData(2) });
+    const environment = Object.assign(new CubeTexture(), { isPMREMTexture: true, mipmaps: [{ width: 16 }] });
+    ribbons.mesh.material.envMap = environment;
+    const { fragment } = shader(ribbons.mesh);
+    expect(fragment.match(/\birradiance = \( irradiance \+/g)).toHaveLength(3);
+    expect(fragment.match(/\bradiance = \( radiance \+/g)).toHaveLength(1);
+    expect(fragment).toMatch(/indirectSpecular = .*\bradiance \* .*diffuseEnvironment/);
+    expect(fragment).toMatch(/(\w+) = 0\.08;[\s\S]*indirectSpecular = \( indirectSpecular \* vec3<f32>\( \1 \)/);
+    ribbons.dispose();
+    environment.dispose();
+  });
+
   it.each([true, false])('reconstructs a rotated attachment frame with relative morphs = %s', relative => {
     const source = skinnedHead(relative), data = parseMicroStrandBuffers(attachments, points);
     const base = source.geometry.getAttribute('position');
@@ -457,20 +552,30 @@ describe('batched live micro-strands', () => {
     expect(geometry.index?.count).toBe(48);
     expect(material.forceSinglePass).toBe(true);
     expect(material.depthWrite).toBe(false);
+    expect(mesh.castShadow || mesh.receiveShadow).toBe(false);
     expect(ribbons.activeStrands).toBe(256);
     expect(triangles()).toBe(4096);
     expect(controlBuffer.updateRanges).toEqual([{ start: 0, count: 256 * 9 * 8 }]);
     const { vertex, fragment } = shader(mesh);
-    expect(vertex).toContain('var<storage, read>');
+    expect(vertex.match(/var<storage, read>/g)).toHaveLength(1);
+    expect(vertex).toMatch(/let strandPoint = (\w+)\.value\[ (\w+) \];\s*let strandTangent = \1\.value\[ \( \2 \+ 1u \) \];/);
+    for (const varying of ['vMicroFiber', 'vMicroAxis', 'vMicroSide']) {
+      expect(vertex).toContain('varyings.' + varying + ' =');
+      expect(fragment).toContain(varying);
+    }
     expect(vertex).toContain('@builtin( instance_index )');
     expect(vertex).toContain('let strandWidthPx = max(');
     expect(vertex).toContain('= 1.48;');
     expect(vertex).toContain('= 1.25;');
     expect(fragment).toContain('fwidth( vMicroFiber.x )');
+    for (const axis of ['microAxis', 'microR', 'microTRT']) {
+      expect(fragment.split('let ' + axis + ' =')).toHaveLength(2);
+    }
     expect(fragment).toContain('vMicroFiber.w');
-    expect(fragment).toContain('vMicroSide');
     expect(fragment).toContain('directSpecular +');
     expect(fragment).toContain('directDiffuse +');
+    expect(fragment.match(/\birradiance = \( irradiance \+/g)).toHaveLength(2);
+    expect(fragment).not.toMatch(/\bradiance = \( radiance \+/);
     expect(fragment).not.toContain('discard');
     const version = material.version;
     ribbons.setTier('ultra');
@@ -548,8 +653,17 @@ describe('batched live micro-strands', () => {
     const previousTip = point(2).sub(point(0)).applyQuaternion(q).add(previousRoot);
     expect(previousTip.distanceTo(tip)).toBeLessThan(0.00002);
     const held = Array.from(rotation.array);
-    graph.beforeDraw(3);
+    source.morphTargetInfluences![0] = 0.65;
+    ribbons.updateFromSourceMesh();
+    // The driver may advance twice between draws. A second draw in frame 2
+    // keeps its original motion even after the next pose has been staged.
+    graph.beforeDraw(2);
     expect(Array.from(rotation.array)).toEqual(held);
+    graph.beforeDraw(3);
+    expect(Array.from(rotation.array)).not.toEqual(held);
+    const next = Array.from(rotation.array);
+    graph.beforeDraw(4);
+    expect(Array.from(rotation.array)).toEqual(next);
     ribbons.dispose();
   });
 

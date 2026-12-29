@@ -5,7 +5,9 @@ Matches ``contracts/unified-face-frame.schema.json`` and ``contracts/arkit52.jso
 
 from __future__ import annotations
 
+import json
 import math
+import os
 import struct
 from collections.abc import Sequence
 from pathlib import Path
@@ -39,136 +41,41 @@ FaceSource = Literal[
 
 PrivacyZone = Literal["local_only", "vps_self_hosted", "cloud_gpu"]
 
-# Canonical 52 Apple ARKit facial blendshape names in alphabetical order (contracts/arkit52.json).
-ARKIT52_NAMES: tuple[str, ...] = (
-    "browDownLeft",
-    "browDownRight",
-    "browInnerUp",
-    "browOuterUpLeft",
-    "browOuterUpRight",
-    "cheekPuff",
-    "cheekSquintLeft",
-    "cheekSquintRight",
-    "eyeBlinkLeft",
-    "eyeBlinkRight",
-    "eyeLookDownLeft",
-    "eyeLookDownRight",
-    "eyeLookInLeft",
-    "eyeLookInRight",
-    "eyeLookOutLeft",
-    "eyeLookOutRight",
-    "eyeLookUpLeft",
-    "eyeLookUpRight",
-    "eyeSquintLeft",
-    "eyeSquintRight",
-    "eyeWideLeft",
-    "eyeWideRight",
-    "jawForward",
-    "jawLeft",
-    "jawOpen",
-    "jawRight",
-    "mouthClose",
-    "mouthDimpleLeft",
-    "mouthDimpleRight",
-    "mouthFrownLeft",
-    "mouthFrownRight",
-    "mouthFunnel",
-    "mouthLeft",
-    "mouthLowerDownLeft",
-    "mouthLowerDownRight",
-    "mouthPressLeft",
-    "mouthPressRight",
-    "mouthPucker",
-    "mouthRight",
-    "mouthRollLower",
-    "mouthRollUpper",
-    "mouthShrugLower",
-    "mouthShrugUpper",
-    "mouthSmileLeft",
-    "mouthSmileRight",
-    "mouthStretchLeft",
-    "mouthStretchRight",
-    "mouthUpperUpLeft",
-    "mouthUpperUpRight",
-    "noseSneerLeft",
-    "noseSneerRight",
-    "tongueOut",
-)
+def _contracts_dir() -> Path:
+    env_dir = (os.environ.get("FOUNDRY_CONTRACTS_DIR") or "").strip()
+    if env_dir:
+        candidate = Path(env_dir).expanduser().resolve()
+        if (candidate / "arkit52.json").is_file():
+            return candidate
+    here = Path(__file__).resolve()
+    local = here.parent / "contracts"
+    if (local / "arkit52.json").is_file():
+        return local
+    for parent in here.parents:
+        candidate = parent / "contracts"
+        if (candidate / "arkit52.json").is_file():
+            return candidate
+    raise FileNotFoundError("Could not locate contracts/arkit52.json from avatar_mocap_py")
 
-# Canonical 63 OpenXR XR_FB_face_tracking2 / XR_ANDROID_face_tracking names (indices 0..62).
-OPENXR63_NAMES: tuple[str, ...] = (
-    "BROW_LOWERER_L",
-    "BROW_LOWERER_R",
-    "CHEEK_PUFF_L",
-    "CHEEK_PUFF_R",
-    "CHEEK_RAISER_L",
-    "CHEEK_RAISER_R",
-    "CHEEK_SUCK_L",
-    "CHEEK_SUCK_R",
-    "CHIN_RAISER_B",
-    "CHIN_RAISER_T",
-    "DIMPLER_L",
-    "DIMPLER_R",
-    "EYES_CLOSED_L",
-    "EYES_CLOSED_R",
-    "EYES_LOOK_DOWN_L",
-    "EYES_LOOK_DOWN_R",
-    "EYES_LOOK_LEFT_L",
-    "EYES_LOOK_LEFT_R",
-    "EYES_LOOK_RIGHT_L",
-    "EYES_LOOK_RIGHT_R",
-    "EYES_LOOK_UP_L",
-    "EYES_LOOK_UP_R",
-    "INNER_BROW_RAISER_L",
-    "INNER_BROW_RAISER_R",
-    "JAW_DROP",
-    "JAW_SIDEWAYS_LEFT",
-    "JAW_SIDEWAYS_RIGHT",
-    "JAW_THRUST",
-    "LID_TIGHTENER_L",
-    "LID_TIGHTENER_R",
-    "LIP_CORNER_DEPRESSOR_L",
-    "LIP_CORNER_DEPRESSOR_R",
-    "LIP_CORNER_PULLER_L",
-    "LIP_CORNER_PULLER_R",
-    "LIP_FUNNELER_LB",
-    "LIP_FUNNELER_LT",
-    "LIP_FUNNELER_RB",
-    "LIP_FUNNELER_RT",
-    "LIP_PRESSOR_L",
-    "LIP_PRESSOR_R",
-    "LIP_PUCKER_L",
-    "LIP_PUCKER_R",
-    "LIP_STRETCHER_L",
-    "LIP_STRETCHER_R",
-    "LIP_SUCK_LB",
-    "LIP_SUCK_LT",
-    "LIP_SUCK_RB",
-    "LIP_SUCK_RT",
-    "LIP_TIGHTENER_L",
-    "LIP_TIGHTENER_R",
-    "LIPS_TOWARD",
-    "LOWER_LIP_DEPRESSOR_L",
-    "LOWER_LIP_DEPRESSOR_R",
-    "MOUTH_LEFT",
-    "MOUTH_RIGHT",
-    "NOSE_WRINKLER_L",
-    "NOSE_WRINKLER_R",
-    "OUTER_BROW_RAISER_L",
-    "OUTER_BROW_RAISER_R",
-    "UPPER_LID_RAISER_L",
-    "UPPER_LID_RAISER_R",
-    "UPPER_LIP_RAISER_L",
-    "UPPER_LIP_RAISER_R",
-)
 
-STYLIZED_EXTRA_NAMES: tuple[str, ...] = (
-    "earTwitchLeft",
-    "earTwitchRight",
-    "earFlatten",
-    "tailWagLeft",
-    "tailWagRight",
-)
+def _load_face_contracts() -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    root = _contracts_dir()
+    arkit_doc = json.loads((root / "arkit52.json").read_text(encoding="utf-8"))
+    uff_doc = json.loads((root / "unified-face-frame.schema.json").read_text(encoding="utf-8"))
+    arkit = tuple(str(name) for name in arkit_doc["channels"])
+    extras = tuple(str(name) for name in arkit_doc["stylizedExtraChannels"])
+    openxr = tuple(str(name) for name in uff_doc["x-openxr63-names"])
+    if len(arkit) != 52:
+        raise ValueError(f"Expected 52 ARKit channels in contracts/arkit52.json, got {len(arkit)}")
+    if len(openxr) != 63:
+        raise ValueError(
+            f"Expected 63 OpenXR channels in contracts/unified-face-frame.schema.json, got {len(openxr)}"
+        )
+    return arkit, openxr, extras
+
+
+# Loaded exclusively from contracts/arkit52.json and contracts/unified-face-frame.schema.json.
+ARKIT52_NAMES, OPENXR63_NAMES, STYLIZED_EXTRA_NAMES = _load_face_contracts()
 
 ARKIT52_INDEX: dict[str, int] = {name: idx for idx, name in enumerate(ARKIT52_NAMES)}
 ARKIT52_LOWER_INDEX: dict[str, int] = {name.lower(): idx for idx, name in enumerate(ARKIT52_NAMES)}

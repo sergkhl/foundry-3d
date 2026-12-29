@@ -5,10 +5,10 @@ import {
   ALL_AVATAR_MORPHS, ARKIT_COUNT, ARKIT_INDEX as I, ARKIT_NAMES, clamp01,
   SPEECH_MOUTH_CHANNELS, STYLIZED_EXTRA_MORPHS,
   type AvatarMorphWeights, type PartialMorphWeights,
-} from './arkitNames.js';
-import { isArticulating, type AudioFaceFrame } from './audioFaceFrame.js';
-import { smooth } from './motionMath.js';
-import { constrainMouth, lipOpeningLimit } from './speechCalibration.js';
+} from './arkitNames.ts';
+import { isArticulating, type AudioFaceFrame } from './audioFaceFrame.ts';
+import { smooth } from './motionMath.ts';
+import { constrainMouth, lipOpeningLimit } from './speechCalibration.ts';
 
 export type { UnifiedFaceFrame };
 

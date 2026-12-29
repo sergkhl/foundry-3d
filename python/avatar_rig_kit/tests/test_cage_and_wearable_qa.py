@@ -6,7 +6,6 @@ import json
 import os
 import shutil
 import struct
-import subprocess
 from pathlib import Path
 from time import perf_counter_ns
 
@@ -30,7 +29,13 @@ from avatar_rig_kit import (
     verify_vrm_core_glb,
     write_cage_bin,
 )
-from avatar_rig_kit._tooling import find_blender
+from avatar_rig_kit._tooling import (
+    find_blender,
+    ktx_extract_raw_level,
+    ktx_extract_rgba8_file,
+    ktx_validate,
+    run_blender_script,
+)
 from avatar_rig_kit.normalize_humanoid_rig import normalize_document
 from PIL import Image
 from test_normalize_and_p0d import source_rig
@@ -200,9 +205,9 @@ def test_real_linear_uastc_rgba_mask_and_dfd_rejection(tmp_path):
     assert tuple(data[dfd + 12 : dfd + 16]) == (166, 1, 1, 0)
     assert data[dfd + 31] == 3
     if shutil.which("ktx"):
-        subprocess.run(["ktx", "validate", "--warnings-as-errors", path], check=True)
+        ktx_validate(path, gltf_basisu=False)
         png = tmp_path / "decoded.png"
-        subprocess.run(["ktx", "extract", "--transcode", "rgba8", path, png], check=True)
+        ktx_extract_rgba8_file(path, png)
         with Image.open(png) as image:
             rgba = np.asarray(image.convert("RGBA"))
             np.testing.assert_allclose(rgba[8, 4::8], np.eye(4) * 255, atol=3)
@@ -226,13 +231,9 @@ def test_opaque_fourth_weight_transcodes_at_every_mip(tmp_path):
     mask[..., 3] = 255
     info = encode_linear_uastc_tint_mask(mask, path)
     assert info["channel_id"] == 3
-    subprocess.run(["ktx", "validate", "--warnings-as-errors", path], check=True)
+    ktx_validate(path, gltf_basisu=False)
     for level in range(info["levels"]):
-        pixels = subprocess.run(
-            ["ktx", "extract", "--transcode", "rgba8", "--raw", "--level", str(level), path, "-"],
-            check=True,
-            stdout=subprocess.PIPE,
-        ).stdout
+        pixels = ktx_extract_raw_level(path, level)
         count = max(1, 8 >> level) * max(1, 16 >> level)
         assert pixels == bytes([0, 0, 0, 255]) * count
 
@@ -329,26 +330,15 @@ assert bpy.app.version == (5, 3, 1)
 {code}
 print("WEARABLE_BVH_OK")
 """)
-    result = subprocess.run(
-        [
-            str(blender),
-            "--background",
-            "--factory-startup",
-            "--disable-autoexec",
-            "--python-exit-code",
-            "1",
-            "--python",
-            str(script),
-        ],
-        env=env,
-        check=False,
+    result = run_blender_script(
+        script,
+        blender=blender,
         cwd=tmp_path,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
+        env=env,
+        capture_output=True,
         timeout=90,
     )
-    assert result.returncode == 0 and "WEARABLE_BVH_OK" in result.stdout, result.stdout
+    assert "WEARABLE_BVH_OK" in result.stdout, result.stdout + result.stderr
 
 
 def test_blender_and_numpy_bvh_agree(tmp_path):
@@ -376,13 +366,12 @@ def test_native_bake_preserves_p0c_fit_bindings(tmp_path):
     legacy = ROOT / "scratch/verify/phase0/p0c_wearable_ab"
 
     def fixture(role, name):
-        return str(resolve_asset_file("explorer-tech-jacket-v1", role, legacy_fallback=legacy / name))
+        return str(resolve_asset_file("explorer-tech-jacket", role, legacy_fallback=legacy / name))
 
     try:
         hero = fixture("protagonist_basis", "support/protagonist_basis.npz")
     except (FileNotFoundError, KeyError):
         pytest.skip("Sync the local jacket regression fixtures")
-    hm08 = fixture("mpfb2_basis", "support/mpfb2_basis.npz")
     cases = []
     for key in ("w1", "w2"):
         cases.append(
@@ -390,13 +379,6 @@ def test_native_bake_preserves_p0c_fit_bindings(tmp_path):
                 hero,
                 fixture(f"{key}_glb_basis", f"support/{key}_glb_basis.npz"),
                 fixture(f"{key}_cage", f"{key}_jacket.cage.bin"),
-            )
-        )
-        cases.append(
-            (
-                hm08,
-                fixture(f"{key}_mpfb2_fit", f"support/{key}_mpfb2_fit.npz"),
-                fixture(f"{key}_mpfb2_cage", f"support/{key}_mpfb2.cage.bin"),
             )
         )
     code = f"""

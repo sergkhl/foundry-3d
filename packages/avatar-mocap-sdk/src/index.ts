@@ -37,7 +37,7 @@ export {
   type UnifiedFaceFrame,
   type UnifiedTongue,
   type UnpackFrameMeta,
-} from "./unifiedFaceFrame.js";
+} from "./unifiedFaceFrame.ts";
 
 export {
   MediaPipeWebAdapter,
@@ -49,7 +49,7 @@ export {
   type MediaPipeFaceLandmarkerResult,
   type MediaPipeMatrix,
   type MediaPipeNormalizedLandmark,
-} from "./mediapipeWebAdapter.js";
+} from "./mediapipeWebAdapter.ts";
 
 export {
   DEFAULT_IPHONE_WS_URL,
@@ -62,4 +62,4 @@ export {
   type IphoneUdpClientOptions,
   type WebSocketLike,
   type WebSocketMessageEventLike,
-} from "./iphoneUdpClient.js";
+} from "./iphoneUdpClient.ts";

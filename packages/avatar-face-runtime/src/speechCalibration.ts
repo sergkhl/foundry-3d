@@ -1,6 +1,6 @@
-import { ARKIT_INDEX as I, ARKIT_NAMES, clamp01, type ArkitName, type AvatarMorphWeights } from './arkitNames.js';
-import { copyAudioFaceFrame, type AudioFaceFrame } from './audioFaceFrame.js';
-import { smooth } from './motionMath.js';
+import { ARKIT_INDEX as I, ARKIT_NAMES, clamp01, type ArkitName, type AvatarMorphWeights } from './arkitNames.ts';
+import { copyAudioFaceFrame, type AudioFaceFrame } from './audioFaceFrame.ts';
+import { smooth } from './motionMath.ts';
 
 export interface SpeechApertureConfig {
   /** Contribution of average lower-lip depressors relative to jawOpen (9.6 / 26.2 mm ≈ 0.37). */
@@ -65,7 +65,7 @@ const STYLIZED_FULL_APERTURE: SpeechApertureConfig = Object.freeze({
   maxPucker: 0.55,
 });
 
-// On realistic_female_v1.glb, unit jawOpen is 26.2 mm; calm conversational open vowels
+// On realistic-female, unit jawOpen is 26.2 mm; calm conversational open vowels
 // target 10-12 mm (~0.38-0.46 effective opening) with a 14.4 mm (~0.55) peak soft-cap.
 export const REALISTIC_FEMALE_LAM_GAINS = Object.freeze({
   jawOpen: 2.75, lower: 0.34, upper: 0.68, mouthPucker: 4.10,
@@ -74,11 +74,11 @@ export const REALISTIC_FEMALE_LAM_GAINS = Object.freeze({
 
 const fullScale = { archetype: 'realistic', gains: null, aperture: REALISTIC_APERTURE } as const;
 export const SPEECH_CALIBRATION_PROFILES = Object.freeze({
-  'realistic-female-v1/lam-int8': {
+  'realistic-female/lam-int8': {
     archetype: 'realistic', gains: REALISTIC_FEMALE_LAM_GAINS, aperture: REALISTIC_APERTURE,
   },
-  'realistic-female-v1/full-scale': fullScale,
-  'realistic-female-v1/dsp': fullScale,
+  'realistic-female/full-scale': fullScale,
+  'realistic-female/dsp': fullScale,
   'stylized-neko/lam-int8': {
     archetype: 'stylized',
     gains: {
@@ -130,7 +130,7 @@ function apertureOf<K extends string | number>(
 /** Effective vertical mouth opening in jawOpen-equivalent units for a given rig profile. */
 export function effectiveMouthAperture(
   w: Readonly<AvatarMorphWeights> | Float32Array,
-  profile: SpeechCalibrationProfile = 'realistic-female-v1/lam-int8',
+  profile: SpeechCalibrationProfile = 'realistic-female/lam-int8',
 ): number {
   const { aperture } = SPEECH_CALIBRATION_PROFILES[profile];
   if (w instanceof Float32Array) return apertureOf<number>(w, I, aperture);
@@ -161,7 +161,7 @@ function compressAperture<K extends string | number>(
  * Call once at the speech producer / normalizer boundary (not inside repeated loops). */
 export function compressSpeechAperture(
   w: AvatarMorphWeights | Float32Array,
-  profile: SpeechCalibrationProfile = 'realistic-female-v1/lam-int8',
+  profile: SpeechCalibrationProfile = 'realistic-female/lam-int8',
 ): void {
   const { aperture } = SPEECH_CALIBRATION_PROFILES[profile];
   if (w instanceof Float32Array) compressAperture<number>(w, I, aperture);
@@ -239,7 +239,7 @@ function constrain<K extends string | number>(
 export function constrainMouth(
   w: AvatarMorphWeights | Float32Array,
   speech = true,
-  profile: SpeechCalibrationProfile = 'realistic-female-v1/lam-int8',
+  profile: SpeechCalibrationProfile = 'realistic-female/lam-int8',
 ): void {
   const { aperture } = SPEECH_CALIBRATION_PROFILES[profile];
   if (w instanceof Float32Array) constrain<number>(w, I, speech, aperture);
@@ -253,7 +253,7 @@ const upper = [I.mouthUpperUpLeft, I.mouthUpperUpRight];
  * calibrated frame. The destination may alias the input if the caller owns it. */
 export function calibrateSpeechFrame(
   out: AudioFaceFrame, frame: Readonly<AudioFaceFrame>,
-  profile: SpeechCalibrationProfile = 'realistic-female-v1/lam-int8',
+  profile: SpeechCalibrationProfile = 'realistic-female/lam-int8',
 ): AudioFaceFrame {
   const { archetype, gains, aperture } = SPEECH_CALIBRATION_PROFILES[profile];
   const w = copyAudioFaceFrame(out, frame).weights;
@@ -282,11 +282,4 @@ export function calibrateSpeechFrame(
   out.calibration = 'full-scale';
   constrain<number>(w, I, true, aperture);
   return out;
-}
-
-/** Backwards-compatible portrait entry point. */
-export function calibrateStylizedSpeech(
-  out: AudioFaceFrame, frame: Readonly<AudioFaceFrame>, supportsCatExtras: boolean,
-): AudioFaceFrame {
-  return calibrateSpeechFrame(out, frame, supportsCatExtras ? 'stylized-neko/lam-int8' : 'stylized-explorer/lam-int8');
 }

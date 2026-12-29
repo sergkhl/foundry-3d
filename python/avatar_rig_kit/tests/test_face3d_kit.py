@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import tempfile
-import tomllib
 from pathlib import Path
 
 import numpy as np
@@ -14,9 +12,9 @@ import pytest
 from avatar_rig_kit import face3d_clean as clean
 from avatar_rig_kit import face_rig3d as rig
 from avatar_rig_kit import resolve_asset_file
-from avatar_rig_kit._face3d import ARKIT_NAMES, FACE_GROUPS, MODES, normalize_config
+from avatar_rig_kit._face3d import ARKIT_NAMES, MODES, normalize_config
 from avatar_rig_kit._face3d_split import split_budget
-from avatar_rig_kit._gltf import Document
+from avatar_rig_kit._tooling import find_blender, run_blender_script
 from avatar_rig_kit.face3d_qa import verify_glb
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -25,9 +23,7 @@ _FIXTURES_ENV = (os.environ.get("FOUNDRY_FACE3D_FIXTURES_DIR") or "").strip()
 FIXTURES = (
     Path(_FIXTURES_ENV).expanduser().resolve() if _FIXTURES_ENV else ROOT / ".local/face3d-fixtures"
 )
-BLENDER = Path("/Applications/Blender.app/Contents/MacOS/Blender")
 SCHOLAR = FIXTURES / "assets/neko-scholar"
-SCARF = FIXTURES / "assets/neko-scarf"
 
 
 @pytest.fixture
@@ -37,13 +33,15 @@ def local_dir():
 
 
 def _blender(script, *args, success=True):
-    if not BLENDER.is_file():
+    try:
+        blender = find_blender()
+    except FileNotFoundError:
         pytest.skip("Local Blender 5.3.1 is unavailable")
     with tempfile.TemporaryDirectory() as folder:
-        return _run_blender(Path(folder), script, args, success)
+        return _run_blender(Path(folder), blender, script, args, success)
 
 
-def _run_blender(work, script, args, success):
+def _run_blender(work, blender, script, args, success):
     env = os.environ.copy()
     for key, folder in {
         "TMPDIR": "tmp",
@@ -61,36 +59,31 @@ def _run_blender(work, script, args, success):
         path.mkdir(parents=True, exist_ok=True)
         env[key] = str(path)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
-    result = subprocess.run(
-        [
-            BLENDER,
-            "--background",
-            "--factory-startup",
-            "--python-exit-code",
-            "1",
-            "--python",
+    try:
+        result = run_blender_script(
             script,
-            "--",
-            *map(str, args),
-        ],
-        cwd=ROOT,
-        env=env,
-        timeout=180,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        check=False,
-    )
-    assert "Blender 5.3.1" in result.stdout, result.stdout
-    assert (result.returncode == 0) == success, result.stdout
-    return result.stdout
+            args,
+            blender=blender,
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            timeout=180,
+        )
+        output = result.stdout + result.stderr
+        ok = True
+    except RuntimeError as exc:
+        output = str(exc)
+        ok = False
+    assert "Blender 5.3.1" in output, output
+    assert ok == success, output
+    return output
 
 
 def _asset(path):
     if path.parent == SCHOLAR:
         role = path.name.replace(".", "_").replace("-", "_")
         try:
-            return resolve_asset_file("neko-scholar-v1", role, legacy_fallback=path)
+            return resolve_asset_file("neko-scholar", role, legacy_fallback=path)
         except (FileNotFoundError, KeyError):
             pytest.skip(f"Local character fixture missing: {path.name} (set FOUNDRY_FACE3D_FIXTURES_DIR)")
     if not path.is_file():
@@ -98,26 +91,16 @@ def _asset(path):
     return path
 
 
-@pytest.mark.parametrize("name", ["neko-scholar", "neko-scarf"])
-def test_v1_toml(name):
-    path = _asset(FIXTURES / "cast" / name / "face3d.toml")
-    raw = tomllib.loads(path.read_text())
+def test_protagonist_face3d_toml():
+    path = ROOT / "assets-library/bases/protagonist-human/face3d.toml"
     cfg = rig.load_config(path)
     assert cfg == clean.load_config(path)
-    assert cfg["version"] == 1
+    assert cfg["version"] == 2
     assert cfg["rig"] == {key: choices[0] for key, choices in MODES.items()}
-    assert cfg["clean"]["defect_inpaint"] and cfg["clean"]["stylized_porcelain_flatten"]
-    for section in ("parts", "mouth", "eye"):
-        assert cfg[section] == raw[section]
-    if name == "neko-scarf":
-        assert cfg["head"]["midline"] == raw["parts"]["center_x"]
-        assert cfg["lining"] == raw["lining"]
-    else:
-        assert cfg["head"] == raw["head"]
-        assert cfg["clean"]["part_tints"] == raw["clean"]["part_tints"]
+    assert cfg["clean"]["defect_inpaint"] and not cfg["clean"]["stylized_porcelain_flatten"]
 
 
-def test_v2_toml(local_dir):
+def test_v2_toml_and_legacy_rejections(local_dir):
     path = local_dir / "face3d.toml"
     path.write_text("""version=2
 [rig]
@@ -128,18 +111,14 @@ brow_mode="surface_skin"
 shader_mode="stylized-pbr"
 [clean]
 defect_inpaint=true
-flatten_normal=true
 stylized_porcelain_flatten=false
 """)
     cfg = rig.load_config(path)
-    assert cfg["rig"] == {key: choices[1] for key, choices in MODES.items()}
+    assert cfg["rig"] == {key: choices[0] for key, choices in MODES.items()}
     assert cfg["head"]["bone"] == "head"
     assert cfg["clean"]["defect_inpaint"]
     assert not cfg["clean"]["stylized_porcelain_flatten"]
     assert not normalize_config({"version": 2})["clean"]["stylized_porcelain_flatten"]
-    legacy = {"clean": {"flatten_normal": False}}
-    assert not normalize_config(legacy)["clean"]["stylized_porcelain_flatten"]
-    assert legacy == {"clean": {"flatten_normal": False}}
     cfg = normalize_config(
         {"version": 2, "clean": {"defect_inpaint": False, "stylized_porcelain_flatten": True}}
     )
@@ -148,6 +127,18 @@ stylized_porcelain_flatten=false
         len(ARKIT_NAMES) == 52
         and list(ARKIT_NAMES) == json.loads((ROOT / "contracts/arkit52.json").read_text())["channels"]
     )
+    with pytest.raises(ValueError, match="Expected 2"):
+        normalize_config({"version": 1})
+    with pytest.raises(ValueError, match="lining"):
+        normalize_config({"version": 2, "lining": {}})
+    for key, legacy in (
+        ("eye_mode", "disc_slide"),
+        ("lash_mode", "ribbon"),
+        ("lip_seam", "parted_roll"),
+        ("brow_mode", "floating_ribbon"),
+    ):
+        with pytest.raises(ValueError, match=key):
+            normalize_config({"version": 2, "rig": {key: legacy}})
 
 
 @pytest.mark.parametrize("key", list(MODES))
@@ -156,7 +147,7 @@ def test_bad_mode(key):
         normalize_config({"version": 2, "rig": {key: "invalid"}})
 
 
-@pytest.mark.parametrize("flag", ["defect_inpaint", "stylized_porcelain_flatten", "flatten_normal"])
+@pytest.mark.parametrize("flag", ["defect_inpaint", "stylized_porcelain_flatten"])
 def test_reject_string_booleans(flag):
     with pytest.raises(ValueError, match=flag):
         normalize_config({"clean": {flag: "false"}})
@@ -231,64 +222,6 @@ def test_scholar_qa_cli(precheck, local_dir):
     assert f"{count}/{count}" in output
 
 
-@pytest.mark.parametrize("base,split", [(SCHOLAR, True), (SCARF, False)])
-def test_v1_rig_roundtrip(base, split, local_dir):
-    blend, glb = local_dir / "fitted.blend", local_dir / "fitted.glb"
-    rest = _asset(base / "rig-body.blend")
-    cfg = _asset(FIXTURES / "cast" / base.name / "face3d.toml")
-    log = _blender(
-        PACKAGE / "face_rig3d.py",
-        "--input",
-        rest,
-        "--config",
-        cfg,
-        "--out-blend",
-        blend,
-        "--out-glb",
-        glb,
-        *(["--split-head"] if split else []),
-    )
-    summary = json.loads(log.split("RIG_SUMMARY ", 1)[1].splitlines()[0])
-    assert set(summary["groups"]) == set(FACE_GROUPS)
-    for part in ("eye", "lash", "teeth", "brow", "tongue", "lip_seam", "crease", "no_ink"):
-        assert summary["groups"]["_face_" + part] > 0
-    if split:
-        assert summary["groups"]["_face_glasses"] > 0
-        assert min(summary["lash_clearance"].values()) > 0
-    else:
-        assert not summary["lash_clearance"]
-    doc = Document.read(glb)
-    for mesh in doc.data["meshes"]:
-        (prim,) = mesh["primitives"]
-        ink = doc.array(prim["attributes"]["_INK"])
-        assert ink.max() == 1 and ink.min() >= 0
-        if mesh["name"] == "Body":
-            assert not prim.get("targets")
-        else:
-            assert ink.min() == 0 and len(prim["targets"]) == 52
-            assert all(
-                set(t) == {"POSITION"} and "sparse" in doc.accessors[t["POSITION"]] for t in prim["targets"]
-            )
-    _blender(
-        PACKAGE / "face3d_qa.py",
-        "--blend",
-        blend,
-        "--base",
-        rest,
-        "--out",
-        local_dir,
-        "--glb",
-        glb,
-        "--no-render",
-        *(["--check-split-head"] if split else []),
-    )
-    report = json.loads((local_dir / "checks.json").read_text())
-    assert report["all_passed"] and report["total"] == 12 + split
-    if split:
-        budget = report["metrics"]["split_head"]
-        assert budget["passed"] and budget["head_vertices"] <= 7000 and budget["head_morph_vram_mib"] <= 7.5
-
-
 @pytest.mark.parametrize("smooth", [True, False], ids=["smooth", "over-budget-flat-faces"])
 def test_v2_vrm_eye_bones_and_spherical_gaze(local_dir, smooth):
     src = _asset(FIXTURES / "cast/neko-scholar/face3d.toml").read_text()
@@ -339,69 +272,6 @@ nostril = {group="SocketNostril"}""",
     assert report["all_passed"] and report["metrics"]["skeleton"] == "vrm-core"
     assert report["metrics"]["glb"]["skeleton"] == "vrm-core"
     assert report["metrics"]["bone_count"] == 54
-
-
-@pytest.mark.parametrize("base", [SCHOLAR, SCARF], ids=["disc-socket", "welded-lining"])
-def test_clean_raw_4k_atlas_and_static_glb(base, local_dir):
-    """Rebuild both untouched scans without writing into the source tree."""
-    from io import BytesIO
-
-    from PIL import Image
-
-    raw = FIXTURES / "art/raw" / base.name / "base-raw"
-    rest = _asset(raw / "rig-raw.blend")
-    source = _asset(raw / "model-raw.glb")
-    expected = _asset(base / "model.glb")
-    cfg = _asset(FIXTURES / "cast" / base.name / "face3d.toml")
-    blend, glb = local_dir / "rig-body.blend", local_dir / "model.glb"
-    log = _blender(
-        PACKAGE / "face3d_clean.py",
-        "--input",
-        rest,
-        "--config",
-        cfg,
-        "--out-blend",
-        blend,
-        "--in-model",
-        source,
-        "--out-model",
-        glb,
-        "--diag-dir",
-        local_dir / "diag",
-    )
-    summary = json.loads(log.split("CLEAN_SUMMARY ", 1)[1].splitlines()[0])
-    assert summary["glb_patch"]["patched_views"] == 3
-    assert summary["defect_inpaint"] and summary["stylized_porcelain_flatten"]
-    assert summary["sclera_texels"] > 0
-    sizes = set()
-    for name in ("before", "after", "mask_overlay"):
-        with Image.open(local_dir / "diag" / f"uv_{name}.png") as image:
-            sizes.add(image.size)
-            image.verify()
-    assert len(sizes) == 1
-    raw_doc, ref, doc = (Document.read(p) for p in (source, expected, glb))
-    assert doc.accessors == raw_doc.accessors and doc.data["meshes"] == raw_doc.data["meshes"]
-    image_views = {im["bufferView"] for im in doc.data["images"]}
-    assert len(image_views) == 3
-
-    def payload(document, i):
-        view = document.views[i]
-        offset = view.get("byteOffset", 0)
-        return document.binary[offset : offset + view["byteLength"]]
-
-    for i in range(len(doc.views)):
-        if i in image_views:
-            with (
-                Image.open(BytesIO(payload(doc, i))) as baked,
-                Image.open(BytesIO(payload(ref, i))) as reference,
-            ):
-                assert baked.size == reference.size == (4096, 4096)
-                assert np.array_equal(np.asarray(baked), np.asarray(reference))
-        else:
-            assert payload(doc, i) == payload(raw_doc, i)
-    _blender(PACKAGE / "face3d_qa.py", "--precheck", "--blend", blend, "--out", local_dir, "--no-render")
-    report = json.loads((local_dir / "precheck.json").read_text())
-    assert report["all_passed"] and report["passed"] == 4
 
 
 def test_qa_rejects_unsplit_without_losing_report(local_dir):
@@ -460,8 +330,8 @@ def test_unversioned_new_controls_are_idempotent():
     assert cfg["rig"]["shader_mode"] == "stylized-pbr"
     assert normalize_config(cfg) == cfg
     assert "rig" not in original and "clean" not in original
-    with pytest.raises(ValueError, match="Conflicting eye_mode"):
-        normalize_config({**original, "rig": {"eye_mode": "disc_slide"}})
+    with pytest.raises(ValueError, match="Conflicting shader_mode"):
+        normalize_config({**original, "rig": {"shader_mode": "cel"}})
 
 
 def test_v2_scan_keeps_normal_and_roughness_detail(local_dir):

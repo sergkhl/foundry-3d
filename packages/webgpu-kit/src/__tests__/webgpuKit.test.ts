@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  HalfFloatType,
   OrthographicCamera,
   PerspectiveCamera,
   RenderTarget,
@@ -82,6 +83,7 @@ function createFakeRenderer(options: {
     },
     getMRT: () => currentMrt,
     getDrawingBufferSize: (v: { set(x: number, y: number): unknown }) => v.set(640, 360),
+    getOutputBufferType: () => HalfFloatType,
     render: vi.fn(() => {
       renderCount += 1;
     }),

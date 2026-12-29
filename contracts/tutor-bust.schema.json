@@ -72,7 +72,7 @@
         "morphVramMiB": {
           "type": "number",
           "minimum": 0,
-          "maximum": 7.5
+          "maximum": 5.8
         },
         "glbSizeMB": {
           "type": "number",

@@ -3,37 +3,37 @@ import { Euler, Quaternion, type Object3D } from 'three/webgpu';
 import {
   ALL_AVATAR_MORPHS, ARKIT_COUNT, ARKIT_INDEX, SPEECH_MOUTH_CHANNELS, STYLIZED_EXTRA_MORPHS, clamp01,
   type AvatarMorphName, type AvatarMorphWeights, type PartialMorphWeights,
-} from './arkitNames.js';
-import { copyAudioFaceFrame, createEmptyAudioFaceFrame, isArticulating, type AudioFaceFrame } from './audioFaceFrame.js';
-import { ArticulatorDynamics } from './articulatorDynamics.js';
-import { IdleLifeEngine, noise, type IdleLifePose } from './idleLifeEngine.js';
-import { bounded, smooth, lerp } from './motionMath.js';
+} from './arkitNames.ts';
+import { copyAudioFaceFrame, createEmptyAudioFaceFrame, isArticulating, type AudioFaceFrame } from './audioFaceFrame.ts';
+import { ArticulatorDynamics } from './articulatorDynamics.ts';
+import { IdleLifeEngine, noise, type IdleLifePose } from './idleLifeEngine.ts';
+import { bounded, smooth, lerp } from './motionMath.ts';
 import {
   applyBilabialClosure, calibrateSpeechFrame, constrainMouth, isRawLam,
   SPEECH_CALIBRATION_PROFILES, type SpeechCalibrationProfile,
-} from './speechCalibration.js';
-import { TUTOR_REACTIONS, TUTOR_REACTION_IDS, type TutorReactionId } from './tutorReactions.js';
-import { composeAvatarFaceFrame, type UnifiedFaceFrame } from './unifiedFaceFrame.js';
+} from './speechCalibration.ts';
+import { TUTOR_REACTIONS, TUTOR_REACTION_IDS, type TutorReactionId } from './tutorReactions.ts';
+import { composeAvatarFaceFrame, type UnifiedFaceFrame } from './unifiedFaceFrame.ts';
 
 export {
   ARKIT_COUNT, ARKIT_INDEX, ARKIT_NAMES, STYLIZED_EXTRA_MORPHS, clamp01,
   type ArkitName, type AvatarMorphName, type AvatarMorphWeights, type PartialMorphWeights,
-} from './arkitNames.js';
+} from './arkitNames.ts';
 export {
   AudioFaceDsp, copyAudioFaceFrame, createEmptyAudioFaceFrame, type AudioFaceFrame,
-} from './audioFaceDsp.js';
-export { NeuralBilabialDetector } from './neuralBilabialDetector.js';
+} from './audioFaceDsp.ts';
+export { NeuralBilabialDetector } from './neuralBilabialDetector.ts';
 
-export * from './tutorReactions.js';
+export * from './tutorReactions.ts';
 export {
   SPEECH_CALIBRATION_PROFILES, REALISTIC_FEMALE_LAM_GAINS,
   applyBilabialClosure, calibrateSpeechFrame, compressSpeechAperture, constrainMouth, effectiveMouthAperture,
   type SpeechApertureConfig, type SpeechCalibrationProfile,
-} from './speechCalibration.js';
-export * from './visemeSolver.js';
-export * from './articulatorDynamics.js';
-export { IdleLifeEngine, fbm1d, type IdleLifeInput, type IdleLifeOptions, type IdleLifePose } from './idleLifeEngine.js';
-export { DeterministicPcmA2F, PcmFaceFallback } from './pcmFaceFallback.js';
+} from './speechCalibration.ts';
+export * from './visemeSolver.ts';
+export * from './articulatorDynamics.ts';
+export { IdleLifeEngine, fbm1d, type IdleLifeInput, type IdleLifeOptions, type IdleLifePose } from './idleLifeEngine.ts';
+export { DeterministicPcmA2F, PcmFaceFallback } from './pcmFaceFallback.ts';
 
 export interface TutorFaceDriverOptions {
   /** Select the rig response for raw packets. Full-scale frames always bypass gains. */

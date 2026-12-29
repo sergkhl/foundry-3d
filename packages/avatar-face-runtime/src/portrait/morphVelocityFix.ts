@@ -1,12 +1,11 @@
 import {
-  DataTexture, FloatType, NodeMaterial, RedFormat,
-  type BufferGeometry, type InstancedMesh, type Material, type Node, type NodeBuilder, type Object3D,
-  type SkinnedMesh, type UniformNode,
+  BufferAttribute, DynamicDrawUsage, NodeMaterial,
+  type BufferGeometry, type Material, type NodeBuilder, type Object3D, type SkinnedMesh,
 } from 'three/webgpu';
 import {
-  If, OnAfterObjectUpdate, OnObjectUpdate, morphReference, normalGeometry, normalLocal,
-  positionGeometry, positionLocal, positionPrevious, uniform,
+  If, OnAfterObjectUpdate, OnBeforeObjectUpdate, OnObjectUpdate, attribute, positionLocal, positionPrevious, skinning, uniform,
 } from 'three/tsl';
+import { SparsePositions } from './sparsePositions.ts';
 
 type PositionMaterial = Material & { setupPosition?: NodeMaterial['setupPosition'] };
 interface MaterialHook {
@@ -14,6 +13,63 @@ interface MaterialHook {
   restore(): void;
 }
 const hooks = new WeakMap<Material, MaterialHook>();
+
+// Blend only affected vertices instead of walking every morph twice at
+// every vertex in the velocity pass. Keep the original rows for raycasts
+// and strand attachments.
+class FacePositions {
+  readonly current: BufferAttribute;
+  readonly previous: BufferAttribute;
+  private readonly weights: Float32Array;
+  private frame = -1;
+
+  constructor(private readonly mesh: SkinnedMesh, private readonly source: SparsePositions) {
+    const { geometry } = mesh;
+    const stream = () => new BufferAttribute(new Float32Array(source.rest.length), 3).setUsage(DynamicDrawUsage);
+    this.current = stream();
+    this.previous = stream();
+    this.weights = new Float32Array(geometry.morphAttributes.position!.length).fill(NaN);
+    geometry.setAttribute('portraitCurrent', this.current);
+    geometry.setAttribute('portraitPrevious', this.previous);
+  }
+
+  update(frame: number, prior?: Float32Array): void {
+    const { weights, current, previous, source } = this;
+    const live = this.mesh.morphTargetInfluences!;
+    if (prior && this.frame !== frame) {
+      this.frame = frame;
+      // A Standard draw or a quality switch may separate two velocity draws.
+      // Only copy the last blend if it describes the actual rendered history.
+      let match = true;
+      for (let i = 0; i < weights.length; ++i) {
+        if (weights[i] !== prior[i]) { match = false; break; }
+      }
+      if (match) previous.array.set(current.array);
+      else source.blend(prior, previous.array as Float32Array);
+      previous.needsUpdate = true;
+    }
+    let changed = false;
+    for (let i = 0; i < weights.length; ++i) {
+      const w = Math.fround(live[i] ?? 0);
+      if (weights[i] === w) continue;
+      weights[i] = w;
+      changed = true;
+    }
+    if (changed) {
+      source.blend(weights, current.array as Float32Array);
+      current.needsUpdate = true;
+    }
+  }
+
+  dispose(): void {
+    const { geometry } = this.mesh;
+    this.current.dispose();
+    this.previous.dispose();
+    if (geometry.getAttribute('portraitCurrent') === this.current) geometry.deleteAttribute('portraitCurrent');
+    if (geometry.getAttribute('portraitPrevious') === this.previous) geometry.deleteAttribute('portraitPrevious');
+  }
+}
+
 type SkinAttribute = ReturnType<BufferGeometry['getAttribute']>;
 const boneOffsets = new WeakMap<BufferGeometry, {
   index: SkinAttribute; weights: SkinAttribute;
@@ -58,20 +114,22 @@ function hookPosition(material: PositionMaterial): MaterialHook {
   const trackers = new Map<Object3D, MorphVelocityTracker>();
   const original = material.setupPosition;
   const own = Object.hasOwn(material, 'setupPosition');
-  // r187's NodeLibrary copies enumerable properties of standard GLTF
+  // r188's NodeLibrary copies enumerable properties of standard GLTF
   // materials to their NodeMaterial equivalents before calling setupPosition.
   const setup = original ?? NodeMaterial.prototype.setupPosition;
   function setupPosition(this: NodeMaterial, builder: NodeBuilder) {
     const tracker = trackers.get(builder.object);
-    if (!tracker || !builder.renderer.getMRT()?.has('velocity')) return setup.call(this, builder);
-
-    const held = uniform(false).setName('portraitPoseHeld');
+    if (!tracker) return setup.call(this, builder);
+    const velocity = !!builder.renderer.getMRT()?.has('velocity');
     const morph = tracker.previousInfluences.length > 0;
-    if (morph) tracker.setupPreviousPosition(held);
-    const result = setup.call(this, builder);
-    // Run after Skinning.js advances the bone buffers. Metal can round the
-    // two blends differently even with identical inputs. Reuse the same
-    // vertex exactly in this case, leaving camera/model motion untouched.
+    if (velocity && morph) tracker.setupMorphHooks();
+    const result = (!this.positionNode && !('displacementMap' in this && this.displacementMap)
+      && tracker.setupFacePositions(velocity)) || setup.call(this, builder);
+    if (!velocity) return result;
+    const held = uniform(false).setName('portraitPoseHeld');
+    // Run after Morph.js and Skinning.js advance their previous-frame buffers.
+    // Metal can round the two blends differently even with identical inputs.
+    // Reuse positionLocal exactly when held, leaving camera/model motion untouched.
     OnObjectUpdate(({ object }) => {
       held.value = (!morph || tracker.weightsHeld()) && bonesHeld(object as SkinnedMesh);
     });
@@ -95,10 +153,10 @@ function hookPosition(material: PositionMaterial): MaterialHook {
 }
 
 /**
- * r187 Morph.js changes positionLocal only. Skinning.js then applies the
- * previous bones to positionPrevious, which still contains the rest vertex.
- * Seed that input with the previous morph before native skinning, leaving
- * VelocityNode's model/view history and TRAA's unjittered projection intact.
+ * Pairs with Three.js r188 native morph + skinning velocity to guarantee exact
+ * zero local motion on held poses (preventing Metal FP rounding jitter across
+ * morph + skin blends while preserving unused-joint filtering and VelocityNode's
+ * model/view history for TRAA).
  */
 export class MorphVelocityTracker {
   /** Snapshot of the last rendered weights. Never aliases the driver's array. */
@@ -106,9 +164,7 @@ export class MorphVelocityTracker {
   readonly previousInfluences: Float32Array;
   private readonly row: Float32Array;
   private hook?: MaterialHook;
-  private texture?: DataTexture;
-  private previousBase = 1;
-  private baseCorrection?: UniformNode<'float', number>;
+  private positions?: FacePositions;
   private hasHistory = false;
   private preparedFrame = -1;
   private capturedFrame = -1;
@@ -118,7 +174,7 @@ export class MorphVelocityTracker {
     this.mesh = mesh;
     const count = mesh.geometry.morphAttributes.position?.length ?? 0;
     this.previousInfluences = new Float32Array(count);
-    this.row = new Float32Array(count + 1);
+    this.row = new Float32Array(count);
     if (count) this.prepareFrame();
     if (material) this.setMaterial(material);
   }
@@ -129,6 +185,37 @@ export class MorphVelocityTracker {
     this.detach();
     this.hook = hooks.get(material) ?? hookPosition(material);
     this.hook.trackers.set(this.mesh, this);
+  }
+
+  /** @internal Studio depth overrides can use the same current positions. */
+  static setupDepthPosition(builder: NodeBuilder): typeof positionLocal | undefined {
+    const mesh = builder.object as SkinnedMesh;
+    if (!mesh.isSkinnedMesh || Array.isArray(mesh.material)) return;
+    return hooks.get(mesh.material)?.trackers.get(mesh)?.setupFacePositions(false);
+  }
+
+  /** @internal Only for bound, unshared, relative POSITION-only primitives. */
+  useFacePositions(source?: SparsePositions): void {
+    const { geometry } = this.mesh;
+    if (this.disposed || this.positions || !geometry.morphTargetsRelative ||
+        geometry.morphAttributes.normal?.length || 'tangent' in geometry.morphAttributes ||
+        !this.previousInfluences.length || geometry.morphAttributes.color ||
+        geometry.hasAttribute('portraitCurrent') || geometry.hasAttribute('portraitPrevious')) return;
+    this.positions = new FacePositions(this.mesh, source ?? new SparsePositions(geometry));
+  }
+
+  /** @internal Preserve Three's current and previous bone matrices and bind transforms. */
+  setupFacePositions(velocity: boolean): typeof positionLocal | undefined {
+    const positions = this.positions;
+    if (!positions) return;
+    OnBeforeObjectUpdate(({ frameId }) => {
+      if (velocity && this.preparedFrame !== frameId) this.prepareFrame(frameId);
+      positions.update(frameId, velocity ? this.row : undefined);
+    });
+    positionLocal.assign(attribute('portraitCurrent', 'vec3'));
+    if (velocity) positionPrevious.assign(attribute('portraitPrevious', 'vec3'));
+    skinning(this.mesh);
+    return positionLocal;
   }
 
   private detach(): void {
@@ -142,13 +229,9 @@ export class MorphVelocityTracker {
   private capture(): void {
     const current = this.mesh.morphTargetInfluences;
     if (!current) return;
-    let sum = 0;
     for (let i = 0; i < this.previousInfluences.length; i++) {
-      const w = current[i] ?? 0;
-      this.previousInfluences[i] = w;
-      sum += w;
+      this.previousInfluences[i] = current[i] ?? 0;
     }
-    this.previousBase = this.mesh.geometry.morphTargetsRelative ? 1 : Math.fround(1 - sum);
   }
 
   /** Commit after rendering. The velocity pass calls this once per frame. */
@@ -168,58 +251,23 @@ export class MorphVelocityTracker {
     this.preparedFrame = frameId ?? -1;
     if (!this.hasHistory) this.capture();
     const { row, previousInfluences } = this;
-    let changed = row[0] !== this.previousBase;
-    row[0] = this.previousBase;
     for (let i = 0; i < previousInfluences.length; i++) {
-      if (row[i + 1] !== previousInfluences[i]) {
-        row[i + 1] = previousInfluences[i]!;
-        changed = true;
-      }
-    }
-    if (changed && this.texture) this.texture.needsUpdate = true;
-    if (this.baseCorrection) {
-      let sum = 0;
-      const current = this.mesh.morphTargetInfluences!;
-      for (let i = 0; i < current.length; i++) sum += current[i]!;
-      this.baseCorrection.value = this.previousBase - Math.fround(1 - sum);
+      row[i] = previousInfluences[i]!;
     }
   }
 
   /** @internal Compare against the row used by this draw, including repeated draws in one frame. */
   weightsHeld(): boolean {
-    const live = this.mesh.morphTargetInfluences!;
-    for (let i = 0; i < live.length; i++) if (Math.fround(live[i]!) !== this.row[i + 1]) return false;
-    return !this.baseCorrection?.value;
+    const live = this.mesh.morphTargetInfluences;
+    if (!live) return true;
+    for (let i = 0; i < this.row.length; i++) {
+      if (Math.fround(live[i] ?? 0) !== this.row[i]) return false;
+    }
+    return true;
   }
 
-  /** @internal Called inside the material's vertex stack only for a velocity MRT. */
-  setupPreviousPosition(held: Node<'bool'>): void {
-    const { geometry } = this.mesh;
-    if (!this.texture) {
-      this.texture = new DataTexture(this.row, this.row.length, 1, RedFormat, FloatType);
-      this.texture.name = 'Previous morph influences';
-      this.texture.needsUpdate = true;
-    }
-    // Use morphReference's instanced-weight path (selected by count > 1)
-    // as a second influence source. The actual draw is a single SkinnedMesh,
-    // so instanceIndex is zero. Only one row is needed (212 B for ARKit-52).
-    // The geometry key is identical: Three reuses its dense DataArrayTexture.
-    const source = { geometry, count: 2, morphTexture: this.texture };
-    // Keep initialization outside the branch so TSL does not reinitialize
-    // positionPrevious from the geometry before the native skinning step.
-    positionLocal.assign(positionGeometry);
-    If(held.not(), () => { morphReference(source as InstancedMesh); });
-    if (geometry.morphTargetsRelative) {
-      positionPrevious.assign(positionLocal);
-    } else {
-      // Morph.js uses the live base coefficient for both calls. Correct
-      // absolute morphs by the difference, exactly zero for a held pose.
-      this.baseCorrection ??= uniform(0);
-      positionPrevious.assign(positionLocal.add(positionGeometry.mul(this.baseCorrection)));
-    }
-    positionLocal.assign(positionGeometry);
-    if (geometry.morphAttributes.normal && geometry.hasAttribute('normal')) normalLocal.assign(normalGeometry);
-
+  /** @internal Register per-frame morph history hooks inside the velocity graph. */
+  setupMorphHooks(): void {
     OnObjectUpdate(({ frameId }) => {
       if (this.preparedFrame !== frameId) this.prepareFrame(frameId);
     });
@@ -233,9 +281,8 @@ export class MorphVelocityTracker {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.positions?.dispose();
     this.detach();
-    this.texture?.dispose();
-    this.texture = undefined;
   }
 }
 

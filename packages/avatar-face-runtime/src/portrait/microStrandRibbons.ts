@@ -1,8 +1,7 @@
 import {
   DoubleSide, Float32BufferAttribute, InstancedBufferAttribute, InstancedBufferGeometry, InstancedInterleavedBuffer,
-  InterleavedBufferAttribute, Matrix4, Mesh, MeshStandardNodeMaterial, PhysicalLightingModel, Quaternion,
-  SkinnedMesh, Sphere, StorageBufferAttribute, Vector3,
-  type LightingModelDirectInput, type Node, type NodeBuilder,
+  InterleavedBufferAttribute, Matrix4, Mesh, Quaternion, SkinnedMesh, Sphere, StorageBufferAttribute, Vector3,
+  type LightingModelDirectInput, type MeshStandardNodeMaterial, type Node, type NodeBuilder,
 } from 'three/webgpu';
 import {
   OnBeforeObjectUpdate, attribute, cameraProjectionMatrix, cameraWorldMatrix, color, cross, diffuseContribution, dot, float,
@@ -11,6 +10,7 @@ import {
   vertexIndex, viewportSize,
 } from 'three/tsl';
 import { unzipSync } from 'three/addons/libs/fflate.module.js';
+import { StudioLightingModel, StudioStandardNodeMaterial } from '../avatarMaterialNodes.ts';
 
 export type MicroStrandTier = 'standard' | 'ultra';
 const limits = { standard: 256, ultra: 1024 };
@@ -153,7 +153,7 @@ function attachSkin(geometry: InstancedBufferGeometry, head: SkinnedMesh, data: 
   if (!head.skeleton || indices?.itemSize !== 4 || weights?.itemSize !== 4) {
     throw new Error('Expected a bound Head with four skin indices and weights per vertex');
   }
-  // r187 widens standalone uint16 attributes. Interleaving keeps one
+  // Three widens standalone uint16 attributes. Interleaving keeps one
   // 16-byte instance record (uint16x4, unorm16x4) resident on the GPU.
   const skin = new Uint16Array(capacity * 8);
   const influence = new Map<number, number>();
@@ -214,7 +214,7 @@ function stripGeometry(data: MicroStrandData, capacity: number) {
 
 function unit(v: Node<'vec3'>, fallback: Node<'vec3'>) {
   const d = dot(v, v);
-  return d.greaterThan(1e-10).select(v.div(d.max(1e-12).sqrt()), fallback);
+  return d.greaterThan(1e-10).select(v.mul(d.max(1e-12).inverseSqrt()), fallback);
 }
 
 // Width coordinate, root-to-tip fraction, kind and integrated subpixel coverage.
@@ -241,28 +241,43 @@ function ribbonFootprint(x: Node<'float'>) {
   return { coverage, across: x.clamp(-0.985, 0.985).mul(resolved) };
 }
 
-class MicroFiberLighting extends PhysicalLightingModel {
+class MicroFiberLighting extends StudioLightingModel {
+  // The two shifted axes and pigmentation are common to all four lights.
+  private reflection!: Node<'vec3'>;
+  private internal!: Node<'vec3'>;
+  private readonly lash = fiber.z.lessThan(1.5);
+  private readonly fair = fiber.z.greaterThan(2.5);
+  private readonly glintScale = fiber.y.mul(0.4).add(0.6);
+  private readonly secondaryScale = this.fair.select(0.46, this.lash.select(0.05, 0.24));
+  private readonly transmittedColor = diffuseContribution.mul(vec3(1.25, 0.83, 0.53))
+    .mul(fiber.z.greaterThan(3.5).select(0.85, this.fair.select(0.52, this.lash.select(0, 0.19))))
+    .mul(fiber.y.mul(0.7).add(0.3));
+
+  override start(builder: NodeBuilder): void {
+    const axis = unit(fiberAxis, vec3(0, 1, 0)).toConst('microAxis');
+    this.reflection = unit(axis.add(normalView.mul(-0.11)), axis).toConst('microR');
+    this.internal = unit(axis.add(normalView.mul(0.22)), axis).toConst('microTRT');
+    super.start(builder);
+  }
+
   override direct(input: LightingModelDirectInput): void {
     const l = input.lightDirection as Node<'vec3'>, v = positionViewDirection;
     const light = input.lightColor as Node<'vec3'>;
-    const h = unit(l.add(v), normalView);
-    const t = unit(fiberAxis, vec3(0, 1, 0));
+    const h = unit(l.add(v), normalView).toConst();
     const nl = dot(normalView, l);
     const front = nl.add(0.33).div(1.33).clamp();
-    const lash = fiber.z.lessThan(1.5), fair = fiber.z.greaterThan(2.5);
     // Shifted Kajiya-Kay lobes for surface reflection and pigmented TRT.
     // Taking half the exponent operates directly on squared sin(theta).
-    const lobe = (shift: number, exponent: number) => {
-      const along = dot(unit(t.add(normalView.mul(shift)), t), h);
+    const lobe = (axis: Node<'vec3'>, exponent: number) => {
+      const along = dot(axis, h);
       return along.pow2().oneMinus().clamp().pow(exponent * 0.5).mul(smoothstep(-1, 0, along));
     };
-    const highlight = lobe(-0.11, 92);
-    const primary = vec3(1, 0.96, 0.9).mul(lash.select(highlight.pow2().mul(0.006), highlight.mul(0.16)));
-    const secondary = diffuseContribution.mul(lobe(0.22, 39)).mul(fair.select(0.46, lash.select(0.05, 0.24)));
-    const glint = primary.add(secondary).mul(front).mul(fiber.y.mul(0.4).add(0.6));
+    const highlight = lobe(this.reflection, 92).toConst();
+    const primary = vec3(1, 0.96, 0.9).mul(this.lash.select(highlight.pow2().mul(0.006), highlight.mul(0.16)));
+    const secondary = diffuseContribution.mul(lobe(this.internal, 39)).mul(this.secondaryScale);
+    const glint = primary.add(secondary).mul(front).mul(this.glintScale);
     const back = dot(l.negate(), v).clamp().pow2();
-    const transmission = fiber.z.greaterThan(3.5).select(0.85, fair.select(0.52, lash.select(0, 0.19)));
-    const tt = diffuseContribution.mul(vec3(1.25, 0.83, 0.53)).mul(back).mul(transmission).mul(fiber.y.mul(0.7).add(0.3));
+    const tt = this.transmittedColor.mul(back);
     const diffuse = diffuseContribution.mul(front).mul(1 / Math.PI);
     (input.reflectedLight.directDiffuse as Node<'vec3'>).addAssign(diffuse.add(tt).mul(light));
     (input.reflectedLight.directSpecular as Node<'vec3'>).addAssign(glint.mul(light));
@@ -272,19 +287,20 @@ class MicroFiberLighting extends PhysicalLightingModel {
     super.indirect(builder);
     // The studio PMREM has bright softboxes, even on the shaded lid.
     const { reflectedLight } = builder.context as { reflectedLight: { indirectSpecular: Node<'vec3'> } };
-    reflectedLight.indirectSpecular.mulAssign(fiber.z.lessThan(1.5).select(0.08, 1));
+    reflectedLight.indirectSpecular.mulAssign(this.lash.select(0.08, 1));
   }
 }
 
-class MicroRibbonMaterial extends MeshStandardNodeMaterial {
+class MicroRibbonMaterial extends StudioStandardNodeMaterial {
   private readonly controls;
   private readonly prepareMotion: (frame: number) => number;
 
   constructor(points: StorageBufferAttribute, missing: Node<'float'>, prepareMotion: (frame: number) => number) {
     super({ side: DoubleSide, transparent: true, depthWrite: false, metalness: 0, roughness: 0.41 });
     this.name = 'MicroStrandFibers';
+    this.metalnessNode = float(0);
     this.forceSinglePass = true;
-    this.controls = storage(points, 'vec4', points.count).toReadOnly();
+    this.controls = storage(points, 'vec4').toReadOnly();
     this.prepareMotion = prepareMotion;
     const kind = fiber.z;
     const lashes = kind.lessThan(0.5).select(color('#140E0C').rgb, color('#221915').rgb);
@@ -304,13 +320,15 @@ class MicroRibbonMaterial extends MeshStandardNodeMaterial {
     this.opacityNode = coverage.mul(fiber.w).mul(density).clamp();
   }
 
-  override setupLightingModel(): PhysicalLightingModel {
+  override setupLightingModel(): StudioLightingModel {
     return new MicroFiberLighting();
   }
 
   override setupPosition(builder: NodeBuilder): Node {
-    const rows = builder.geometry.getAttribute('position').count / 2;
-    const range = builder.geometry.hasAttribute('strandRange') ? attribute('strandRange', 'uvec2') : null;
+    const { geometry } = builder;
+    if (!geometry) throw new Error('Micro-strand ribbons require strip geometry');
+    const rows = geometry.getAttribute('position').count / 2;
+    const range = geometry.hasAttribute('strandRange') ? attribute('strandRange', 'uvec2') : null;
     const first = range ? range.x : instanceIndex.mul(uint(rows));
     const last = range ? range.y : uint(rows - 1);
     const raw = vertexIndex.div(uint(2));
@@ -336,10 +354,10 @@ class MicroRibbonMaterial extends MeshStandardNodeMaterial {
     super.setupPosition(builder);
 
     const center = modelViewMatrix.mul(vec4(positionLocal, 1)).xyz.toConst('strandCenter');
-    const axis = unit(modelViewMatrix.mul(vec4(normalLocal, 0)).xyz, vec3(0, 1, 0));
+    const axis = unit(modelViewMatrix.mul(vec4(normalLocal, 0)).xyz, vec3(0, 1, 0)).toConst('strandAxis');
     const eye = builder.camera && 'isOrthographicCamera' in builder.camera
-      ? vec3(0, 0, 1) : unit(center.negate(), vec3(0, 0, 1));
-    const side = unit(cross(axis, eye), vec3(1, 0, 0));
+      ? vec3(0, 0, 1) : unit(center.negate(), vec3(0, 0, 1)).toConst('strandEye');
+    const side = unit(cross(axis, eye), vec3(1, 0, 0)).toConst('strandSide');
     const localSide = modelWorldMatrixInverse.mul(cameraWorldMatrix.mul(vec4(side, 0))).xyz;
 
     // Differentiate the perspective divide along the expansion direction.
@@ -408,6 +426,11 @@ export class MicroStrandRibbons {
   private readonly delta = new Quaternion();
   private readonly missing = uniform(0);
   private previous?: Float32Array;
+  private pending?: {
+    pose: Float32Array;
+    shift: InstancedBufferAttribute;
+    rotation: InstancedBufferAttribute;
+  };
   private previousCount = 0;
   private motionFrame = -1;
   private motionVersion = -1;
@@ -461,6 +484,8 @@ export class MicroStrandRibbons {
       this.mesh = new Mesh(geometry, material);
     }
     this.mesh.name = 'MicroStrandRibbons';
+    // Camera-facing subpixel fibers are beauty-only, including in the MRT.
+    this.mesh.castShadow = this.mesh.receiveShadow = false;
     this.mesh.layers.mask = source.layers.mask;
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 4;
@@ -477,6 +502,7 @@ export class MicroStrandRibbons {
     this.mesh.geometry.instanceCount = Math.min(limits[tier], this.capacity);
     this.missing.value = 1 - this.activeStrands / this.capacity;
     this.previousCount = Math.min(this.previousCount, this.activeStrands);
+    if (tier === 'standard') this.pending = undefined;
     if (this.activeStrands > previous) this.updateFromSourceMesh(true);
   }
 
@@ -499,9 +525,10 @@ export class MicroStrandRibbons {
     const active = this.activeStrands;
     const vertexCount = this.prefixVertices[active - 1]!;
     for (let i = 0; i < vertexCount; ++i) {
-      // Mesh implements both relative and absolute morphs. Deliberately
-      // bypass SkinnedMesh.getVertexPosition's second, skeletal transform.
-      Mesh.prototype.getVertexPosition.call(this.source, this.indices[i]!, this.positions[i]!);
+      // Mesh.getVertexAttribute implements both relative and absolute morphs.
+      // Call it on Mesh.prototype directly so r188's Mesh.getVertexPosition ->
+      // this.getVertexAttribute dispatch cannot invoke SkinnedMesh's second skeletal transform.
+      Mesh.prototype.getVertexAttribute.call(this.source, 'position', this.indices[i]!, this.positions[i]!);
     }
     for (let s = 0; s < active; ++s) this.writeStrand(s);
     const end = this.data.firstPoints[active - 1]! + this.data.pointCounts[active - 1]!;
@@ -530,8 +557,33 @@ export class MicroStrandRibbons {
     y.crossVectors(z, x);
   }
 
-  // Snapshot the last rendered pose, not every intermediate driver update.
-  // Each SNORM16 vec4 encodes either a unit quaternion or direction * scale.
+  // Stage motion while the attachment basis is hot. Only the first velocity
+  // draw needs to rebuild that basis, e.g. after switching out of Standard.
+  private stageMotion(s: number): void {
+    const { pose, shift, rotation } = this.pending!;
+    const { basis, orientation: q, delta, controlBuffer } = this;
+    q.setFromRotationMatrix(basis.makeBasis(this.x, this.y, this.z));
+    const i = 7 * s, root = 8 * this.data.firstPoints[s]!;
+    const x = pose[i] = controlBuffer.array[root]!;
+    const y = pose[i + 1] = controlBuffer.array[root + 1]!;
+    const z = pose[i + 2] = controlBuffer.array[root + 2]!;
+    q.toArray(pose, i + 3);
+    if (s < this.previousCount) {
+      // Each SNORM16 vec4 encodes either direction * scale or a unit quaternion.
+      const previous = this.previous!;
+      const dx = previous[i]! - x, dy = previous[i + 1]! - y, dz = previous[i + 2]! - z;
+      const scale = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz)) * 32767)) / 32767;
+      shift.setXYZW(s, dx / scale, dy / scale, dz / scale, scale);
+      delta.fromArray(previous, i + 3).multiply(q.conjugate()).normalize();
+      rotation.setXYZW(s, delta.x, delta.y, delta.z, delta.w);
+    } else {
+      shift.setXYZW(s, 0, 0, 0, 0);
+      rotation.setXYZW(s, 0, 0, 0, 1);
+    }
+  }
+
+  // Only commit a rendered pose, once per frame. Intermediate driver updates
+  // must neither advance history nor overwrite the live velocity attributes.
   private prepareMotion(frame: number): number {
     if (this.motionFrame === frame) return this.moving;
     this.motionFrame = frame;
@@ -542,29 +594,20 @@ export class MicroStrandRibbons {
     const previous = this.previous ??= new Float32Array(this.capacity * 7);
     const shift = this.mesh.geometry.getAttribute('strandShift');
     const rotation = this.mesh.geometry.getAttribute('strandRotation');
-    const { basis, orientation: q, delta } = this;
-    const storage = this.controlBuffer.array;
-    for (let s = 0; s < this.activeStrands; ++s) {
-      this.attachmentFrame(s);
-      q.setFromRotationMatrix(basis.makeBasis(this.x, this.y, this.z));
-      const i = 7 * s, root = 8 * this.data.firstPoints[s]!;
-      const x = storage[root]!, y = storage[root + 1]!, z = storage[root + 2]!;
-      if (s < this.previousCount) {
-        const dx = previous[i]! - x, dy = previous[i + 1]! - y, dz = previous[i + 2]! - z;
-        const scale = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz)) * 32767)) / 32767;
-        shift.setXYZW(s, dx / scale, dy / scale, dz / scale, scale);
-        delta.fromArray(previous, i + 3).multiply(q.conjugate()).normalize();
-        q.conjugate();
-        rotation.setXYZW(s, delta.x, delta.y, delta.z, delta.w);
-      } else {
-        shift.setXYZW(s, 0, 0, 0, 0);
-        rotation.setXYZW(s, 0, 0, 0, 1);
+    if (!this.pending) {
+      this.pending = {
+        pose: new Float32Array(previous.length),
+        shift: new InstancedBufferAttribute(new Int16Array(this.capacity * 4), 4, true),
+        rotation: new InstancedBufferAttribute(new Int16Array(this.capacity * 4), 4, true),
+      };
+      for (let s = 0; s < this.activeStrands; ++s) {
+        this.attachmentFrame(s);
+        this.stageMotion(s);
       }
-      previous[i] = x;
-      previous[i + 1] = y;
-      previous[i + 2] = z;
-      q.toArray(previous, i + 3);
     }
+    previous.set(this.pending.pose);
+    shift.array.set(this.pending.shift.array);
+    rotation.array.set(this.pending.rotation.array);
     shift.needsUpdate = rotation.needsUpdate = true;
     this.moving = Number(this.previousCount > 0);
     this.previousCount = this.activeStrands;
@@ -592,6 +635,7 @@ export class MicroStrandRibbons {
       if (tangent.lengthSq() < 1e-20) tangent.copy(z);
       tangent.normalize().toArray(out, 8 * p + 4);
     }
+    if (this.pending) this.stageMotion(s);
   }
 
   dispose(): void {

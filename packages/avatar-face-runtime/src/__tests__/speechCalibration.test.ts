@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   ARKIT_COUNT, ARKIT_INDEX as I, NEURAL_CROSSFADE_MS, NeuralFaceClient, REALISTIC_FEMALE_LAM_GAINS,
   SPEECH_CALIBRATION_PROFILES, TutorFaceDriver, VISEME_CROSSFADE_MS,
-  blendAudioFaceFrames, calibrateSpeechFrame, calibrateStylizedSpeech, composeAvatarFaceFrame,
+  blendAudioFaceFrames, calibrateSpeechFrame, composeAvatarFaceFrame,
   compressSpeechAperture, constrainMouth, copyAudioFaceFrame, createEmptyAudioFaceFrame,
   createVisemeFrame, effectiveMouthAperture,
   type AudioFaceFrame, type SpeechCalibrationProfile,
-} from '../index.js';
+} from '../index.ts';
 
 function frame(source: AudioFaceFrame['source'], calibration?: AudioFaceFrame['calibration']) {
   const f = createEmptyAudioFaceFrame();
@@ -51,9 +51,6 @@ describe('source and calibration ownership', () => {
         expect(w[key]).toBeCloseTo(input.weights[I[key]]!, 6);
       }
     }
-    for (const cat of [true, false]) {
-      expect(calibrateStylizedSpeech(createEmptyAudioFaceFrame(), input, cat).weights).toEqual(input.weights);
-    }
     expect(input).toEqual(before);
   });
 
@@ -64,7 +61,7 @@ describe('source and calibration ownership', () => {
     expect(scaled.calibration).toBe('full-scale');
     // At energy = 0.68 >= 0.65, drive = 1.0 -> (0.14 - 0.016) * REALISTIC_FEMALE_LAM_GAINS.jawOpen.
     expect(scaled.weights[I.jawOpen]).toBeCloseTo((0.14 - 0.016) * REALISTIC_FEMALE_LAM_GAINS.jawOpen, 6);
-    const driver = new TutorFaceDriver({ speechProfile: 'realistic-female-v1/lam-int8' });
+    const driver = new TutorFaceDriver({ speechProfile: 'realistic-female/lam-int8' });
     for (const speech of [
       scaled,
       raw,
@@ -80,7 +77,7 @@ describe('source and calibration ownership', () => {
     expect(quietScaled.weights[I.jawOpen]).toBeLessThan(scaled.weights[I.jawOpen]! * 0.62);
     expect(quietScaled.weights[I.jawOpen]).toBeGreaterThan(scaled.weights[I.jawOpen]! * 0.50);
 
-    expect(calibrateSpeechFrame(createEmptyAudioFaceFrame(), raw, 'realistic-female-v1/full-scale').weights)
+    expect(calibrateSpeechFrame(createEmptyAudioFaceFrame(), raw, 'realistic-female/full-scale').weights)
       .toEqual(raw.weights);
     expect(calibrateSpeechFrame(createEmptyAudioFaceFrame(), scaled)).toEqual(scaled);
   });
@@ -94,11 +91,11 @@ describe('source and calibration ownership', () => {
     loud.weights[I.mouthUpperUpLeft] = loud.weights[I.mouthUpperUpRight] = 0.75;
     loud.weights[I.mouthFunnel] = 0.25;
     loud.weights[I.mouthPucker] = 0.20;
-    const calReal = calibrateSpeechFrame(createEmptyAudioFaceFrame(), loud, 'realistic-female-v1/lam-int8');
+    const calReal = calibrateSpeechFrame(createEmptyAudioFaceFrame(), loud, 'realistic-female/lam-int8');
     expect(calReal.weights[I.jawOpen]).toBeLessThanOrEqual(0.45);
     expect(calReal.weights[I.mouthFunnel]).toBeLessThanOrEqual(0.38);
     expect(calReal.weights[I.mouthPucker]).toBeLessThanOrEqual(0.50);
-    expect(effectiveMouthAperture(calReal.weights, 'realistic-female-v1/lam-int8')).toBeLessThanOrEqual(0.55 + 1e-6);
+    expect(effectiveMouthAperture(calReal.weights, 'realistic-female/lam-int8')).toBeLessThanOrEqual(0.55 + 1e-6);
 
     // Stylized Explorer (27.3 mm mouthFunnel): strictly caps mouthFunnel <= 0.32.
     const calExp = calibrateSpeechFrame(createEmptyAudioFaceFrame(), loud, 'stylized-explorer/lam-int8');
@@ -109,8 +106,8 @@ describe('source and calibration ownership', () => {
     const apertures = [0.40, 0.46, 0.55, 0.70, 0.95].map(jaw => {
       const w = new Float32Array(ARKIT_COUNT);
       w[I.jawOpen] = jaw;
-      compressSpeechAperture(w, 'realistic-female-v1/lam-int8');
-      return effectiveMouthAperture(w, 'realistic-female-v1/lam-int8');
+      compressSpeechAperture(w, 'realistic-female/lam-int8');
+      return effectiveMouthAperture(w, 'realistic-female/lam-int8');
     });
     expect(apertures[0]).toBeCloseTo(0.40, 5);
     expect(apertures[1]).toBeCloseTo(0.46, 5);
@@ -132,7 +129,7 @@ describe('source and calibration ownership', () => {
   });
 
   it('treats a fractional DSP handoff as full-scale even if its scale tag was lost or stale', () => {
-    const driver = new TutorFaceDriver({ speechProfile: 'realistic-female-v1/lam-int8' });
+    const driver = new TutorFaceDriver({ speechProfile: 'realistic-female/lam-int8' });
     for (const calibration of [undefined, 'raw-lam-int8', 'lam-int8'] as const) {
       const speech = frame('neural', calibration);
       speech.neuralBlend = 0.48;
@@ -206,7 +203,7 @@ describe('source and calibration ownership', () => {
     const rawJaw = 0.16;
     const calJaw = (rawJaw - 0.016) * REALISTIC_FEMALE_LAM_GAINS.jawOpen;
     const client = new NeuralFaceClient();
-    const driver = new TutorFaceDriver({ speechProfile: 'realistic-female-v1/lam-int8' });
+    const driver = new TutorFaceDriver({ speechProfile: 'realistic-female/lam-int8' });
     client.injectFloatFrames('a', 0, track(10, rawJaw));
     const fadeSamples = Math.round(NEURAL_CROSSFADE_MS * 24);
     for (const [cursor, alpha] of [
@@ -278,7 +275,7 @@ describe('source and calibration ownership', () => {
     client.sampleAt(0, dsp);
     const speech = client.sampleAt(6000, dsp);
     expect(speech.weights[I.jawOpen]).toBeCloseTo((0.14 - 0.018) * SPEECH_CALIBRATION_PROFILES['stylized-neko/lam-int8'].gains.jawOpen, 6);
-    const driver = new TutorFaceDriver({ speechProfile: 'realistic-female-v1/lam-int8' });
+    const driver = new TutorFaceDriver({ speechProfile: 'realistic-female/lam-int8' });
     const crest = frame('neural', 'full-scale');
     crest.weights.fill(0);
     crest.weights[I.jawOpen] = 0.02;
@@ -310,7 +307,7 @@ describe('source and calibration ownership', () => {
     raw.weights[I.mouthFunnel] = 0.02;
     raw.weights[I.mouthStretchLeft] = raw.weights[I.mouthStretchRight] = 0.52;
     raw.weights[I.mouthSmileLeft] = 0.3;
-    const driver = new TutorFaceDriver({ speechProfile: 'realistic-female-v1/lam-int8' });
+    const driver = new TutorFaceDriver({ speechProfile: 'realistic-female/lam-int8' });
     const spread = driver.update({ dt: 0, speech: raw }).weights;
     expect(spread.mouthStretchRight).toBeCloseTo(0.52, 5);
     expect(spread.mouthSmileLeft).toBeCloseTo(0.3, 5);

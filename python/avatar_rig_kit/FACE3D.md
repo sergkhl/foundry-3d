@@ -81,20 +81,15 @@ clean_sclera = true
 clean_glasses_projection = true
 ```
 
-| Setting | v1 default | Sculpted option |
-| --- | --- | --- |
-| `eye_mode` | `disc_slide` translates a curved iris and its highlights | `spherical_eyeball` rotates the globe, cornea, iris and highlights around one pivot |
-| `lash_mode` | `ribbon` seats detached lashes over blink and squint poses | `sculpted_rim` follows the lid with the authored relief |
-| `lip_seam` | `parted_roll` fits the lip profile | `sealed_recess` brings the contact points together behind the roll |
-| `brow_mode` | `floating_ribbon` moves the strip and softens nearby skin | `surface_skin` moves the brow ridge directly |
-| `shader_mode` | `cel` applies contour normals | `stylized-pbr` keeps authored shading normals |
+| Setting | Canonical value(s) |
+| --- | --- |
+| `eye_mode` | `spherical_eyeball` rotates the globe, cornea, iris and highlights around one pivot |
+| `lash_mode` | `sculpted_rim` follows the lid with the authored relief |
+| `lip_seam` | `sealed_recess` brings the contact points together behind the roll |
+| `brow_mode` | `surface_skin` moves the brow ridge directly |
+| `shader_mode` | `stylized-pbr` keeps authored shading normals; `cel` applies contour normals |
 
-Unversioned legacy landmarks select the original shell or UV-lining solver
-by layout. The welded-mouth solver reuses the original vertex slots and
-skin weights. The normal and roughness finish is independent of the rig's
-shader setting. v1 retains the authored palette and finish. In v2, defect
-repair defaults on and porcelain defaults off. Explicit
-`stylized_porcelain_flatten` takes priority over legacy `flatten_normal`.
+Defect repair defaults on and porcelain flattening defaults off.
 Per-part tints apply during repair. A flatten-only run leaves the albedo
 unchanged. For PBR, supply the same
 config to QA so it checks tangent normals and roughness range without

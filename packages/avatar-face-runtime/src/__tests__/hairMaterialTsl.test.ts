@@ -1,7 +1,7 @@
 import { assert, describe, expect, it, vi } from 'vitest';
 import {
-  Bone, Color, CompressedTexture, DirectionalLight, DoubleSide, Float32BufferAttribute, FloatType,
-  FrontSide, LinearSRGBColorSpace, Mesh, MeshStandardMaterial, MeshStandardNodeMaterial,
+  AmbientLight, Bone, Color, CompressedTexture, DirectionalLight, DoubleSide, Float32BufferAttribute, FloatType,
+  FrontSide, HemisphereLight, LinearSRGBColorSpace, Mesh, MeshStandardMaterial, MeshStandardNodeMaterial,
   PerspectiveCamera, PlaneGeometry, PointLight, RGBA_BPTC_Format, RGB_ETC2_Format, Scene, Skeleton, SkinnedMesh,
   SpotLight, SRGBColorSpace, Texture, Uint16BufferAttribute, Vector3, WebGPURenderer, WGSLNodeBuilder,
   type Light, type Material, type Node,
@@ -9,10 +9,10 @@ import {
 import { attribute, lights, uniform } from 'three/tsl';
 import {
   ARKIT_NAMES, AvatarHairMaterial, AvatarLiveRig, AvatarMaterial, createAvatarHairMaterial, createAvatarMaterial,
-} from '../index.js';
+} from '../index.ts';
 import { resolveHairAlphaMode } from '@foundry-3d/webgpu-kit';
 
-/** Exercise the real r187 node builder without requesting a browser device. */
+/** Exercise the real node builder without requesting a browser device. */
 function shader(mesh: Mesh, sceneLights: Light[] = [new DirectionalLight()]) {
   const renderer = new WebGPURenderer({ canvas: { width: 1, height: 1 } as HTMLCanvasElement });
   Object.assign(renderer, { hasFeature: () => false, _bindings: { getSharedBindGroup: (g: unknown) => g } });
@@ -67,7 +67,7 @@ describe('AvatarHairMaterial', () => {
     expect(m.uSecondaryStrength.value).toBeGreaterThan(0);
     const g = new PlaneGeometry();
     g.setAttribute('_region_id', new Uint16BufferAttribute(4, 1));
-    const { vertex, fragment } = shader(new Mesh(g, m));
+    const { vertex, fragment } = shader(new Mesh(g, m), [new DirectionalLight(), new AmbientLight(), new HemisphereLight()]);
     expect(fragment).not.toMatch(/discard|uHideRegionMask|pixScale/);
     expect(vertex).toContain('position - object.uHairCenter');
     expect(vertex).toContain('object.uHairRadii');
@@ -77,10 +77,12 @@ describe('AvatarHairMaterial', () => {
       expect(stage).not.toContain('inverseSqrt(');
     }
     for (const feature of ['uSpecSharpness', 'uPrimaryShift', 'uSecondaryShift', 'uSecondaryStrength',
-      'uRimTransmission', 'uRootAO', 'uFiberDetail', 'directSpecular +', 'directDiffuse +', 'iblIrradiance']) {
+      'uRimTransmission', 'uRootAO', 'uFiberDetail', 'directSpecular +', 'directDiffuse +']) {
       expect(fragment).toContain(feature);
     }
     expect(fragment.match(/pow\( sqrt\( max\(/g)).toHaveLength(2);
+    expect(fragment.match(/\birradiance = \( irradiance \+/g)).toHaveLength(2);
+    expect(fragment).not.toMatch(/\bradiance = \( radiance \+/);
   });
 
   it('shares cel and updates the compiled optical and dye uniforms without a material rebuild', () => {
@@ -109,6 +111,35 @@ describe('AvatarHairMaterial', () => {
     expect(clamped.uNormalTransfer.value).toBe(1);
     expect(clamped.uRootAO.value).toBe(1);
     expect(clamped.uFiberDetail.value).toBe(0);
+  });
+
+  it('shares borrowed avatar and groom maps when cloning or reusing a textured material', () => {
+    const maps = {
+      map: new Texture(), normalMap: new Texture(), ormMap: new Texture(),
+      tintMaskMap: new Texture(), flowMap: new Texture(), depthMap: new Texture(),
+    };
+    const cloneCalls = Object.values(maps).map(map => vi.spyOn(map, 'clone'));
+    const previous = new Texture(), overwrite = vi.spyOn(previous, 'copy');
+    const source = createAvatarHairMaterial(maps);
+    const reused = createAvatarHairMaterial({
+      map: previous, normalMap: previous, ormMap: previous, tintMaskMap: previous,
+      flowMap: previous, depthMap: previous,
+    });
+    const geometry = new PlaneGeometry();
+    const original = shader(new Mesh(geometry, source));
+    for (const copy of [source.clone(), reused.copy(source)]) {
+      for (const key of ['map', 'normalMap', 'tintMaskMap', 'flowMap', 'depthMap'] as const) {
+        expect(copy[key]).toBe(maps[key]);
+      }
+      expect(copy.roughnessMap).toBe(maps.ormMap);
+      expect(copy.aoMap).toBe(maps.ormMap);
+      expect(copy.metalnessMap).toBe(maps.ormMap);
+      expect(shader(new Mesh(geometry, copy)).fragment).toBe(original.fragment);
+      copy.dispose();
+    }
+    expect(overwrite).not.toHaveBeenCalled();
+    for (const clone of cloneCalls) expect(clone).not.toHaveBeenCalled();
+    source.dispose();
   });
 
   it('uses native single-pass cutoff and hashed coverage on double-sided cards only', () => {
@@ -152,6 +183,35 @@ describe('AvatarHairMaterial', () => {
     expect(createAvatarHairMaterial({ tintMaskMap: rgba }).tintMaskMap).toBe(rgba);
   });
 
+  it('packs both fiber lobes for the four fixed studio lights and keeps flexible materials on the general path', () => {
+    const map = new Texture(), flowMap = new Texture(), depthMap = new Texture();
+    const options = { map, flowMap, depthMap, alphaMode: 'blend' as const, studioCards: true };
+    const m = createAvatarHairMaterial(options);
+    const mesh = skinned(new Skeleton([new Bone()]), m);
+    mesh.geometry.computeTangents();
+    const lamps = Array.from({ length: 4 }, () => new DirectionalLight());
+    const { vertex, fragment } = shader(mesh, lamps);
+    expect(m.studioCards).toBe(true);
+    expect(m.side).toBe(DoubleSide);
+    expect(m.forceSinglePass && m.premultipliedAlpha).toBe(true);
+    expect(vertex).toMatch(/varyings\.vHairTangent = vec4<f32>.*\.w/);
+    expect(fragment.match(/smoothstep\( vec4<f32>\( -1\.0/g)).toHaveLength(2);
+    expect(fragment).toContain('inverseSqrt( max(');
+    expect(fragment.indexOf('discard;')).toBeLessThan(fragment.indexOf('vHairTangent.xyz'));
+    expect(fragment).not.toMatch(/NaN|Infinity|undefined/);
+    const threeLights = shader(mesh, lamps.slice(0, 3)).fragment;
+    expect(threeLights).not.toContain('smoothstep( vec4<f32>( -1.0');
+    expect(threeLights).toContain('uRimTransmission');
+    for (const extra of [{ celStrength: 0.5 }, { metalness: 0.2 }, { normalMap: new Texture() }, { flowMap: null }]) {
+      const general = createAvatarHairMaterial({ ...options, ...extra });
+      expect(general.studioCards).toBe(false);
+      general.dispose();
+    }
+    mesh.geometry.dispose();
+    m.dispose();
+    mesh.skeleton.dispose();
+  });
+
   it('transfers a proxy before morphs and skinning, then rotates flow in the skinned tangent frame', () => {
     const m = createAvatarHairMaterial({
       flowMap: new Texture(), depthMap: new Texture(), hairCenter: new Vector3(0, 1.5, 0),
@@ -168,8 +228,9 @@ describe('AvatarHairMaterial', () => {
     expect(vertex.indexOf('skinWeight.x')).toBeLessThan(vertex.indexOf('varyings.vHairTangent ='));
     expect(fragment).toContain('vHairTangent');
     expect(fragment).toContain('.xy * vec2<f32>( 2.0 )');
-    // Flow, relief and Three's split-sum environment LUT, each sampled once.
-    expect(fragment.match(/textureSample\(/g)).toHaveLength(3);
+    // Flow and relief use implicit gradients. The DFG LUT uses level zero.
+    expect(fragment.match(/textureSample\(/g)).toHaveLength(2);
+    expect(fragment.match(/textureSampleLevel\(.*, 0\.0 \)\.xy/g)).toHaveLength(1);
     expect(fragment).not.toContain('discard');
   });
 
@@ -252,7 +313,8 @@ describe('AvatarHairMaterial', () => {
     });
     const rig = [new DirectionalLight(), new PointLight(), new SpotLight()];
     const { fragment } = shader(new Mesh(g, m), rig);
-    expect(fragment.match(/textureSample\(/g)).toHaveLength(3);
+    expect(fragment.match(/textureSample\(/g)).toHaveLength(2);
+    expect(fragment.match(/textureSampleLevel\(/g)).toHaveLength(1);
     for (const uniformName of ['uPrimaryShift', 'uSecondaryShift', 'uRimTransmission']) {
       expect(fragment.split('object.' + uniformName)).toHaveLength(2);
     }

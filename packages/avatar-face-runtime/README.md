@@ -1,6 +1,6 @@
 # @foundry-3d/avatar-face-runtime
 
-TypeScript ESM for Three.js r187 WebGPU. The package exports its public API from
+TypeScript ESM for Three.js r188 WebGPU. The package exports its public API from
 `src/index.ts`. Imports and server frame injection perform no network requests.
 
 ## Face and speech
@@ -16,7 +16,7 @@ import {
   ARKIT_COUNT, NeuralFaceClient, composeAvatarFaceFrame,
 } from '@foundry-3d/avatar-face-runtime'
 
-const client = new NeuralFaceClient({ speechProfile: 'realistic-female-v1/lam-int8' })
+const client = new NeuralFaceClient({ speechProfile: 'realistic-female/lam-int8' })
 const projectionScratch = new Float32Array(ARKIT_COUNT)
 const weights = composeAvatarFaceFrame({})
 
@@ -42,7 +42,7 @@ composeAvatarFaceFrame({ frame, projectionScratch, speech, expression }, weights
   `{ calibration: 'full-scale' }`. Tags belong to each packet, including corrections.
 - The client calibrates raw LAM before combining sources. It owns the single
   250 ms handoff from live DSP to neural speech. Mixed frames are full-scale.
-  The default mixing profile is `realistic-female-v1/lam-int8`. Select
+  The default mixing profile is `realistic-female/lam-int8`. Select
   `stylized-neko/lam-int8` or `stylized-explorer/lam-int8` on the client when
   mixing for those rigs. With no explicit profile, DSP or timed word to mix,
   the client returns the original tagged track for caller-side calibration.
@@ -67,7 +67,7 @@ package root and the driver entry point.
 import { TutorFaceDriver, VisemeTimeline, fuseVisemeWithSpeech } from '@foundry-3d/avatar-face-runtime/driver'
 
 const timeline = new VisemeTimeline()
-const driver = new TutorFaceDriver({ speechProfile: 'realistic-female-v1/lam-int8' })
+const driver = new TutorFaceDriver({ speechProfile: 'realistic-female/lam-int8' })
 timeline.beginTurn(turnId)
 timeline.pushWords(turnId, timedWords)
 const shape = timeline.sampleAt(playedSamples24k / 24000)
@@ -178,9 +178,9 @@ rig.resumeEditing()
   enforces 15,000 dressed body triangles. Socket props, optional ink hulls,
   shadow passes and renderer output conversion have separate draw costs.
 - Explicit cel settings style a standard PBR head and share the body's cel
-  control. A custom head node graph is preserved. `createPolarIrisNode` takes
-  iris-local UVs. Set `_ink` to zero on eyes, lashes, brows, teeth, tongue,
-  nostrils and front lips for `createInkOutlineMaterial`.
+  control. A custom head node graph is preserved. Set `_ink` to zero on eyes,
+  lashes, brows, teeth, tongue, nostrils and front lips for
+  `createInkOutlineMaterial`.
 - `commit` switches visibility only after a successful bake. `resumeEditing`
   releases the committed resources. `rig.dispose()` also detaches mounted
   meshes and restores source bindings. For standalone baking, mount the

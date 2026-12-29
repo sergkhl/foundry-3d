@@ -6,20 +6,24 @@ import {
   LoopOnce,
   LoopRepeat,
   MathUtils,
+  Matrix4,
   Quaternion,
+  Vector2,
   Vector3,
+  WebGPUCoordinateSystem,
   type AnimationAction,
   type Object3D,
   type WebGPURenderer,
 } from 'three/webgpu';
 import { createRimDepthTransmissionPass, type RimDepthTransmissionPass } from '@foundry-3d/webgpu-kit';
-import { ARKIT_INDEX, ARKIT_NAMES, SPEECH_MOUTH_CHANNELS } from '../arkitNames.js';
-import type { AudioFaceFrame } from '../audioFaceDsp.js';
-import type { SpeechCalibrationProfile } from '../speechCalibration.js';
-import { TutorFaceDriver, type TutorFacePoseOutput } from '../tutorFaceDriver.js';
-import type { PortraitBustBinding, PortraitGltfSource, PortraitSkinnedMesh } from './portraitBustBinder.js';
-import type { PortraitQualitySettings } from './portraitPostPass.js';
-import type { PortraitFraming, PortraitStudioRig, PortraitStyle } from './portraitStudioRig.js';
+import { ARKIT_INDEX, ARKIT_NAMES, SPEECH_MOUTH_CHANNELS } from '../arkitNames.ts';
+import type { AudioFaceFrame } from '../audioFaceDsp.ts';
+import type { SpeechCalibrationProfile } from '../speechCalibration.ts';
+import { TutorFaceDriver, type TutorFacePoseOutput } from '../tutorFaceDriver.ts';
+import type { PortraitBustBinding, PortraitGltfSource, PortraitSkinnedMesh } from './portraitBustBinder.ts';
+import type { PortraitQualitySettings } from './portraitPostPass.ts';
+import type { PortraitFraming, PortraitStudioRig, PortraitStyle } from './portraitStudioRig.ts';
+import { bindRimPositions } from './studioDepth.ts';
 
 export const DEFAULT_PORTRAIT_ACTIVITY_CLIPS: Readonly<Record<string, string>> = Object.freeze({
   listen: 'listen_think',
@@ -53,7 +57,8 @@ export interface GestureVorTargets {
 const GESTURE_VOR_GAIN = 0.65;
 const GESTURE_VOR_MAX_PITCH_RAD = 0.22;
 const GESTURE_VOR_MAX_YAW_RAD = 0.28;
-const EYE_MESH_RE = /^Eye_(Conjunctiva|Caruncle|Interior|Cornea|TearLine)/i;
+const RIM_DEPTH_SIZE = 256;
+const RIM_RADIUS = 0.17;
 
 /**
  * Mix authored upper-body study loops under `TutorFaceDriver`.
@@ -198,8 +203,6 @@ export class PortraitStudyMotion {
   }
 }
 
-export { calibrateStylizedSpeech } from '../speechCalibration.js';
-
 export interface PortraitBustManifestLike {
   readonly id?: string;
   readonly style: PortraitStyle;
@@ -253,6 +256,11 @@ export class PortraitBustController<TManifest extends PortraitBustManifestLike =
     rightEyeYawRad: 0,
     pupilScale: 1,
   };
+  private rimReady = false;
+  private releaseRimPositions?: () => void;
+  private depthRig?: PortraitStudioRig;
+  private readonly rimProjection = new Matrix4();
+  private readonly rimPlanes = new Vector2();
   private readonly rimView = {
     center: new Vector3(),
     rimLightPos: new Vector3(),
@@ -269,7 +277,7 @@ export class PortraitBustController<TManifest extends PortraitBustManifestLike =
     this.binding = binding;
     this.root = binding.root;
     this.real = manifest.style === 'realistic';
-    this.speechProfile = options.speechProfile ?? (this.real ? 'realistic-female-v1/lam-int8' : undefined);
+    this.speechProfile = options.speechProfile ?? (this.real ? 'realistic-female/lam-int8' : undefined);
     const { head, neck } = binding.solver.humanoidBones;
     if (!head || !neck) throw new Error('Missing tutor head/neck humanoid bones.');
     const cat = Boolean(manifest.framing.supportsCatExtras);
@@ -350,7 +358,7 @@ export class PortraitBustController<TManifest extends PortraitBustManifestLike =
     // Keep wet-eye catchlights synced with the studio environment rotation on orbit.
     this.binding.setEyeEnvMapRotationY(rig.scene.environmentRotation.y);
     // Finish the spring pose before either depth or beauty can visit the
-    // skeleton. r187 snapshots the last draw's boneMatrices on first use.
+    // skeleton. r188 snapshots the last draw's boneMatrices on first use.
     this.binding.solver.step(paused ? 0 : dt);
     const hasVor = this.vorOffset.pitchRad !== 0 || this.vorOffset.yawRad !== 0;
     if (hasVor) {
@@ -380,6 +388,10 @@ export class PortraitBustController<TManifest extends PortraitBustManifestLike =
     this.binding.setMicroStrandTier(settings.microStrandTier);
     this.binding.setMicroPoreEnabled(settings.realisticUltra);
     rig.setQualityMode(settings.realisticUltra ? 'desktop-ultra' : 'standard');
+    const ribbons = this.real ? this.binding.microStrandRibbons?.mesh : undefined;
+    this.depthRig?.keyShadow.detach(ribbons);
+    rig.keyShadow.attach(ribbons);
+    this.depthRig = ribbons ? rig : undefined;
     this.setRimEnabled(settings.realisticUltra, rig);
   }
 
@@ -387,40 +399,73 @@ export class PortraitBustController<TManifest extends PortraitBustManifestLike =
     if (!enabled || !this.real) {
       this.disposeRim();
     } else if (!this.rimPass) {
-      const eyeMeshes = new Set<Object3D>(this.binding.eyeMeshes);
+      // Only the bound head (including ears) and neck skin can contribute
+      // tissue thickness. Do not let unrelated meshes invalidate cached depth.
+      const skinMeshes = new Set<Object3D>(this.binding.skinMeshes);
       this.rimPass = createRimDepthTransmissionPass({
         ...this.updateRimView(rig),
         tier: 'ultra',
-        radius: 0.17,
-        // Blended hair casters have a deterministic shadow mask. Exclude all eye
-        // meshes (conjunctiva, caruncle, interior, cornea, tearline) and camera-facing
-        // micro-strands so ocular anatomy never blocks skin rim transmission.
-        filter: mesh => !eyeMeshes.has(mesh)
-          && !Array.isArray(mesh.material)
-          && !EYE_MESH_RE.test(mesh.name)
-          && !EYE_MESH_RE.test(mesh.material.name)
-          && (!mesh.material.transparent || mesh.castShadow),
+        radius: RIM_RADIUS,
+        filter: mesh => skinMeshes.has(mesh) && !Array.isArray(mesh.material)
+          && mesh.material.depthWrite && !mesh.material.transparent,
       });
+      // One 1.33 mm sample across the 0.34 m frustum, before the first
+      // allocation. The skin shader queries the actual depth dimensions.
+      this.rimPass.renderTarget.setSize(RIM_DEPTH_SIZE, RIM_DEPTH_SIZE);
+      if (this.face.geometry.hasAttribute('portraitCurrent')) {
+        this.releaseRimPositions = bindRimPositions(this.face, this.rimPass.camera);
+      }
       this.binding.setRimDepthTransmission(this.rimPass.getShaderUniforms());
     }
   }
 
+  /** Request this frame's depth before the Ultra beauty draw. Standalone
+   * calls render immediately. A paired pipeline can queue a moving-light
+   * redraw. Unchanged views still let the pass report an exact cache hit. */
   renderRim(renderer: WebGPURenderer, rig: PortraitStudioRig): boolean {
-    if (!this.rimPass) return false;
-    const rendered = this.rimPass.render(renderer, rig.scene, this.updateRimView(rig));
-    this.binding.setRimDepthTransmission(this.rimPass.getShaderUniforms());
-    return rendered;
+    const pass = this.rimPass;
+    if (!pass) return false;
+    const view = this.updateRimView(rig), uniforms = pass.getShaderUniforms();
+    const moved = this.rimReady && !view.rimLightPos.equals(uniforms.rimLightPos);
+    return rig.keyShadow.renderRim(renderer, this.binding.microStrandRibbons?.mesh, () => {
+      const rendered = pass.render(renderer, rig.scene, view);
+      this.binding.setRimDepthTransmission(uniforms);
+      this.rimReady = true;
+      return rendered;
+    }, moved && (() => {
+      // The light moves even in the idle orbit. Record the current projection
+      // before the receivers bind it, without modifying the pass's dirty keys.
+      const { camera } = pass, { center, rimLightPos, rimLightColor } = view;
+      const r = RIM_RADIUS, d = center.distanceTo(rimLightPos);
+      camera.position.copy(rimLightPos);
+      camera.up.set(0, 1, 0);
+      if (Math.abs(rimLightPos.y - center.y) > d * 0.999) camera.up.set(0, 0, 1);
+      camera.lookAt(center);
+      camera.updateMatrixWorld();
+      const range = this.rimPlanes.set(Math.max(0, d - r), d + r);
+      this.binding.setRimDepthTransmission({
+        ...uniforms, rimLightPos, rimLightColor, rimDepthNearFar: range,
+        rimLightViewProj: this.rimProjection.makeOrthographic(-r, r, r, -r,
+          range.x, range.y, WebGPUCoordinateSystem).multiply(camera.matrixWorldInverse),
+      });
+    }));
   }
 
   private disposeRim(): void {
     if (!this.rimPass) return;
+    this.depthRig?.keyShadow.cancelRim(this.binding.microStrandRibbons?.mesh);
+    this.releaseRimPositions?.();
+    this.releaseRimPositions = undefined;
     this.binding.setRimDepthTransmission(null);
     this.rimPass.dispose();
     this.rimPass = undefined;
+    this.rimReady = false;
   }
 
   dispose(): void {
     this.disposeRim();
+    this.depthRig?.keyShadow.detach(this.binding.microStrandRibbons?.mesh);
+    this.depthRig = undefined;
     this.root.removeFromParent();
     this.motion.dispose();
     this.binding.dispose();

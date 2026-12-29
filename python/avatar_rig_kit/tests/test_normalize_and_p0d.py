@@ -1,10 +1,8 @@
-"""Synthetic wire tests run without Blender. Integration tests read an optional local hm08 rig when present."""
+"""Synthetic wire tests for VRM-Core normalization and audit without Blender."""
 
 from __future__ import annotations
 
-import hashlib
 import json
-import os
 import struct
 from pathlib import Path
 
@@ -18,7 +16,6 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[3]
 SCHEMA = json.loads((ROOT / "contracts/humanoid-rig-v1.schema.json").read_text())
 WIRE = SCHEMA["x-canonical-bones"]
-ARKIT = json.loads((ROOT / "contracts/arkit52.json").read_text())["channels"]
 
 
 def assert_contract(audit):
@@ -288,208 +285,6 @@ def test_truncated_file_is_rejected(tmp_path):
     assert not rig.verify_vrm_core_glb(path)["ok"]
 
 
-def _minimum_area_ratio(pos, tri, delta):
-    base = np.cross(pos[tri[:, 1]] - pos[tri[:, 0]], pos[tri[:, 2]] - pos[tri[:, 0]])
-    posed = pos + delta
-    after = np.cross(posed[tri[:, 1]] - posed[tri[:, 0]], posed[tri[:, 2]] - posed[tri[:, 0]])
-    denom = (base * base).sum(axis=1)
-    valid = denom > 1e-18
-    return float(((base[valid] * after[valid]).sum(axis=1) / denom[valid]).min())
-
-
-@pytest.fixture(scope="module")
-def bake_paths():
-    env_dir = (os.environ.get("FOUNDRY_HM08_DIR") or "").strip()
-    if not env_dir:
-        pytest.skip("Optional local rig bake fixture is not present (set FOUNDRY_HM08_DIR)")
-    folder = Path(env_dir).expanduser()
-    names = {
-        "vrm_core_glb": "mpfb2_human_vrm_core.glb",
-        "report_json": "p0d_report.json",
-        "contact_sheet": "p0d_contact_sheet.png",
-        "expression_sheet": "p0d_arkit52.png",
-    }
-    candidate = {role: folder / filename for role, filename in names.items()}
-    if not all(path.is_file() for path in candidate.values()):
-        pytest.skip(f"Optional local rig bake fixture is incomplete in {folder}")
-    return candidate
-
-
-@pytest.fixture(scope="module")
-def artifact(bake_paths):
-    return Document.read(bake_paths["vrm_core_glb"]), json.loads(bake_paths["report_json"].read_text())
-
-
-def test_generated_report_and_skeleton(artifact, bake_paths):
-    doc, report = artifact
-    glb = bake_paths["vrm_core_glb"]
-    audit = rig.verify_vrm_core_glb(glb)
-    assert_contract(audit)
-    assert audit == report["audit"]
-    assert audit == rig.verify_vrm_core_glb(glb)
-    assert report["glb_sha256"] == hashlib.sha256(glb.read_bytes()).hexdigest()
-    assert report["normalization"]["max_vertex_error"] < 1e-4
-    assert report["normalization"]["vertices_compared"] == audit["vertices"]
-    assert report["avatar"] == "protagonist_p0d"
-    assert report["blender_version"] == "5.3.1" and report["mpfb_version"] == "2.0.18"
-    assert 0.45 <= report["cartoon01"] <= 0.65
-    assert audit["height_m"] == pytest.approx(1.74, abs=0.001)
-    assert audit["total_skin_joints"] == 59
-    assert set(audit["twist_weighted_vertices"]) == set(rig.TWIST_NAMES)
-    assert min(audit["twist_weighted_vertices"].values()) > 0
-    data = doc.data
-    vrm = data["extensions"]["VRMC_vrm"]
-    assert vrm["specVersion"] == "1.0" and vrm["meta"]["name"] == report["avatar"]
-    assert set(vrm["humanoid"]["humanBones"]) == set(WIRE["core54"])
-    assert {"VRMC_node_constraint", "VRMC_vrm"} <= set(data["extensionsUsed"])
-    assert len(data["skins"]) == 1
-    skin = data["skins"][0]
-    nodes = data["nodes"]
-    by_name = {n["name"]: i for i, n in enumerate(nodes)}
-    parents, world = hierarchy(nodes)
-    np.testing.assert_allclose(world[by_name["root"]], np.eye(4))
-    for index in skin["joints"]:
-        assert nodes[index]["rotation"] == [0, 0, 0, 1]
-    for twist in WIRE["defaultTwist4"]:
-        i = by_name[twist["name"]]
-        assert parents[i] == by_name[twist["parent"]]
-        roll = nodes[i]["extensions"]["VRMC_node_constraint"]["constraint"]["roll"]
-        assert roll == {"rollAxis": "X", "source": by_name[twist["source"]], "weight": 0.5}
-    for name in WIRE["standardSockets"]:
-        assert by_name[name] not in skin["joints"] and parents[by_name[name]] in skin["joints"]
-    for mesh in data["meshes"]:
-        attrs = mesh["primitives"][0]["attributes"]
-        assert "JOINTS_1" not in attrs and "WEIGHTS_1" not in attrs
-        weights, joints = (doc.array(attrs[k]) for k in ("WEIGHTS_0", "JOINTS_0"))
-        assert weights.shape[1] == 4 and joints.max() < 59
-        np.testing.assert_allclose(weights.sum(axis=1), 1, atol=2e-6)
-
-
-def test_generated_split_and_fitting(artifact):
-    doc, report = artifact
-    by_name = {mesh["name"]: mesh for mesh in doc.data["meshes"]}
-    assert set(by_name) == {"Head", "Body_Wearables"}
-    assert sum(len(m["primitives"]) for m in by_name.values()) == report["draw_calls"] == 2
-    body = by_name["Body_Wearables"]["primitives"][0]
-    assert not body.get("targets") and not by_name["Body_Wearables"].get("weights")
-    count = len(doc.array(body["indices"])) // 3
-    assert 0 < count == report["audit"]["body_triangles"] <= 15000
-    assert report["delete_group_vertices"] > 0
-    assert (
-        report["skin_triangles_original"] - report["skin_triangles_retained"]
-        == report["hidden_body_triangles_pruned"]
-        > 0
-    )
-    assert report["skin_triangles_retained"] == sum(
-        report["geometry"][p]["triangles"] for p in ("head_skin", "body_skin")
-    )
-    assert report["anny_compat"]["compatible"]
-    assert report["anny_compat"]["visible_vertices"] == 13380
-    assert (report["anny_compat"]["first_vertex"], report["anny_compat"]["last_vertex"]) == (0, 13379)
-    assert report["anny_compat"]["visible_triangles"] == report["skin_triangles_original"]
-    for part in ("suit", "shoes", "eyes", "hair", "teeth", "tongue"):
-        fit = report["fits"][part]
-        assert fit["asset"].endswith(".mhclo")
-        assert fit["vertices_fitted"] > 0 and fit["max_fit_error_m"] < 1e-5
-        if part in ("suit", "shoes"):
-            assert fit["visible_delete_vertices"] > 0
-
-
-def test_generated_morphs(artifact):
-    doc, report = artifact
-    head = next(m for m in doc.data["meshes"] if m["name"] == "Head")
-    prim = head["primitives"][0]
-    names = head["extras"]["targetNames"]
-    assert names == report["audit"]["head_morph_names"] == ARKIT
-    assert len(names) == len(prim["targets"]) == 52
-    pos = doc.array(prim["attributes"]["POSITION"])
-    tri = doc.array(prim["indices"]).reshape(-1, 3)
-    assert len(pos) == report["audit"]["head_vertices"] <= 7000
-    vram = len(pos) * 52 * 4 * 4
-    assert report["audit"]["head_morph_vram_bytes"] == vram
-    assert report["audit"]["head_morph_vram_mib"] == vram / (1024**2) <= 7.5
-    shapes = {}
-    for name, target in zip(names, prim["targets"], strict=True):
-        assert list(target) == ["POSITION"]
-        accessor = doc.accessors[target["POSITION"]]
-        assert accessor["componentType"] == 5126 and "bufferView" not in accessor
-        assert 0 < accessor["sparse"]["count"] < len(pos)
-        delta = doc.array(target["POSITION"])
-        assert delta.shape == pos.shape and np.isfinite(delta).all()
-        assert 0.0001 < np.linalg.norm(delta, axis=1).max() < 0.06
-        assert _minimum_area_ratio(pos, tri, delta) > 0.10, name
-        shapes[name] = delta
-    assert len({v.tobytes() for v in shapes.values()}) == 52
-    for side, sign in (("Left", 1), ("Right", -1)):
-        blink = shapes["eyeBlink" + side]
-        assert blink[:, 1].min() < -0.006
-        assert np.mean(pos[blink[:, 1] < -0.004, 0]) * sign > 0
-        assert shapes["mouthSmile" + side][:, 1].max() > 0.005
-        assert np.max(shapes["jaw" + side][:, 0] * sign) > 0.002
-    assert shapes["jawOpen"][:, 1].min() < -0.012
-    assert shapes["tongueOut"][:, 2].max() > 0.015
-    for prefix in ("eyeBlink", "mouthSmile"):
-        assert _minimum_area_ratio(pos, tri, shapes[prefix + "Left"] + shapes[prefix + "Right"]) > 0.1
-    smile = shapes["mouthSmileLeft"] + shapes["mouthSmileRight"]
-    rendered = {
-        "smile": smile + 0.2 * (shapes["cheekSquintLeft"] + shapes["cheekSquintRight"]),
-        "speech": 0.45 * shapes["mouthFunnel"] + 0.25 * shapes["jawOpen"],
-        "hero": 0.35 * shapes["mouthSmileLeft"]
-        + 0.30 * shapes["mouthSmileRight"]
-        + 0.22 * shapes["browInnerUp"],
-        "together": 0.36 * smile,
-        "tongue": shapes["tongueOut"] + 0.72 * shapes["jawOpen"],
-    }
-    for name, delta in rendered.items():
-        assert _minimum_area_ratio(pos, tri, delta) > 0.1, name
-
-
-def test_round_trip_and_contact_sheet(artifact, bake_paths):
-    _, report = artifact
-    view = report["render"]
-    assert view["engine"] == "BLENDER_EEVEE" and view["glb_round_trip"]
-    assert view["frames"] == ["front", "hero", "side", "back", "neutral", "smile", "blink", "jaw", "together"]
-    for key, height in (("human", 1.74), ("neko_scholar", 1.60)):
-        assert view[key]["height_m"] == pytest.approx(height, abs=0.001)
-        assert abs(view[key]["min_z"]) < 0.001
-    with Image.open(bake_paths["contact_sheet"]) as image:
-        assert image.format == "PNG" and image.size == (2400, 1600)
-        rgb = np.asarray(image.convert("RGB"))
-    for x, width in ((32, 828), (870, 492), (1372, 493), (1875, 493)):
-        assert rgb[110:890, x : x + width].std() > 20
-    faces = [rgb[1014:1528, 32 + i * 388 : 413 + i * 388].astype(float) for i in range(4)]
-    for other in faces[1:]:
-        assert np.abs(faces[0] - other).mean() > 0.1
-    assert rgb[1014:1528, 1598:2368].std() > 20
-
-
-def test_expression_catalog(artifact, bake_paths):
-    _, report = artifact
-    qa = report["morph_qa"]
-    minima = qa["minimum_signed_area_ratios"]
-    assert qa["unique_arkit_shapes"] == report["render"]["expression_catalog"]["channels"] == 52
-    assert set(minima) == set(ARKIT) | {"smilePair", "blinkPair", "tongueWithJaw"}
-    assert qa["slider_interval"] == [0, 1]
-    assert qa["worst_ratio"] == min(minima.values()) > 0.1
-    with Image.open(bake_paths["expression_sheet"]) as image:
-        assert image.format == "PNG" and image.size == (2080, 2180)
-        rgb = np.asarray(image.convert("RGB"))
-
-    # Exclude the labels. Even the smallest unilateral sneer must change the face.
-    def tile(i):
-        x, y = 28 + (i % 8) * 254, 92 + (i // 8) * 296
-        return rgb[y : y + 246, x : x + 246]
-
-    neutral = tile(0).astype(np.int16)
-    shapes = set()
-    for index, name in enumerate(ARKIT, 4):
-        face = tile(index)
-        changed = np.max(np.abs(face - neutral), axis=2) > 10
-        assert np.count_nonzero(changed) > 25, name
-        shapes.add(hashlib.sha256(face.tobytes()).digest())
-    assert len(shapes) == 52
-
-
 def test_external_resources_survive_repeated_bakes(tmp_path):
     doc, _ = source_rig(extra_weights=True)
     # An external glTF BIN with a URI-escaped filename, plus a second buffer.
@@ -523,25 +318,6 @@ def test_external_resources_survive_repeated_bakes(tmp_path):
         start = view["byteOffset"]
         assert baked.binary[start : start + view["byteLength"]] == image.read_bytes()
     assert len(first.binary) == len(second.binary)
-
-
-def test_neck_seam_survives_pose_and_expression(artifact):
-    doc, _ = artifact
-    meshes = {m["name"]: m["primitives"][0] for m in doc.data["meshes"]}
-    common = ("POSITION", "NORMAL", "JOINTS_0", "WEIGHTS_0")
-
-    def load(primitive):
-        return {name: doc.array(primitive["attributes"][name]) for name in common}
-
-    head, body = load(meshes["Head"]), load(meshes["Body_Wearables"])
-    lookup = {tuple(p): i for i, p in enumerate(body["POSITION"])}
-    seam = [(i, lookup[tuple(p)]) for i, p in enumerate(head["POSITION"]) if tuple(p) in lookup]
-    assert seam
-    top, bottom = np.asarray(seam).T
-    for name in common:
-        np.testing.assert_array_equal(head[name][top], body[name][bottom])
-    for target in meshes["Head"]["targets"]:
-        assert not doc.array(target["POSITION"])[top].any()
 
 
 @pytest.mark.parametrize(

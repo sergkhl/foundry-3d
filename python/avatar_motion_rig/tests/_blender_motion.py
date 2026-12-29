@@ -536,10 +536,10 @@ def locomotion(path, tmp, preset, mode, rate):
 def override(path, tmp):
     from avatar_motion_rig import bake_locomotion_cycle, get_locomotion_profile
 
-    profile = get_locomotion_profile("mpfb", speed_mps=1.85)
+    profile = get_locomotion_profile("human", speed_mps=1.75)
     clip = bake_locomotion_cycle(_import(path), profile=profile, frame_start=7)
     assert bpy.context.scene.frame_start == 7
-    assert clip.meta["stride_speed_mps"] == 1.85
+    assert clip.meta["stride_speed_mps"] == 1.75
     arm = _import(path)
     apply_clip_npz_to_armature(arm, clip, start=7)
     report = run_qa(arm, clip, frame_start=7)

@@ -1,0 +1,44 @@
+{
+  "id": "neko-scholar",
+  "category": "base",
+  "version": "1.0.0",
+  "license": "CC-BY-4.0",
+  "description": "Neko Scholar packed companion and locomotion.",
+  "source": "Foundry face3d_kit / Neko Scholar companion",
+  "files": [
+    {
+      "role": "runtime_glb",
+      "path": "bases/neko-scholar/companion_desktop.glb",
+      "sha256": "ecb82ec982a40abeaa195c2e30307643f54f897dbff2fb615455fd7b5eb8a487",
+      "sizeBytes": 8274564,
+      "tier": "desktop"
+    },
+    {
+      "role": "runtime_glb",
+      "path": "bases/neko-scholar/companion_mobile.glb",
+      "sha256": "222033d85b2168ecc5c25622ac5bca09960fa85c09669b447d585f2e5ef9537f",
+      "sizeBytes": 2486780,
+      "tier": "mobile"
+    },
+    {
+      "role": "walk_npz",
+      "path": "bases/neko-scholar/clips/walk.npz",
+      "sha256": "f306598591b3fbcc5ad8044876ada2a25039dffee6cebb9ee0a8e44af2997816",
+      "sizeBytes": 17321,
+      "tier": "shared"
+    },
+    {
+      "role": "run_npz",
+      "path": "bases/neko-scholar/clips/run.npz",
+      "sha256": "703c330cbf2b6acfec6c89ef50fb6fb4d61e71eda092b62d9ab8906d6028ea1f",
+      "sizeBytes": 11971,
+      "tier": "shared"
+    }
+  ],
+  "metadata": {
+    "sourceSkeleton": "mixamo",
+    "rig": "humanoid-rig-v1",
+    "expressions": "ARKit-52",
+    "motion": "avatar-clip-npz-v1"
+  }
+}

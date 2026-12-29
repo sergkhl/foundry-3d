@@ -243,3 +243,54 @@ def test_run_gltf_asset_pack_bridge(tmp_path, monkeypatch):
 
     with pytest.raises(FileNotFoundError, match="gltf-asset-pack"):
         tooling.run_gltf_asset_pack("verify", cli=Path(tmp_path / "absent.ts"))
+
+
+def test_read_glb_chunks_and_ktx_helpers(tmp_path, monkeypatch):
+    from avatar_rig_kit._gltf import Document, read_glb_chunks, write_glb_chunks
+
+    doc = Document()
+    doc.data["nodes"].append({"name": "root"})
+    doc.add([[0.0, 1.0, 2.0]], "VEC3")
+    glb_path = tmp_path / "sample.glb"
+    doc.write(glb_path)
+
+    parsed_path, bin_path = read_glb_chunks(glb_path)
+    parsed_bytes, bin_bytes = read_glb_chunks(glb_path.read_bytes())
+    assert parsed_path == parsed_bytes
+    assert bin_path == bin_bytes
+    assert parsed_path["nodes"][0]["name"] == "root"
+
+    parsed_path["extras"] = {"assetId": "protagonist-human"}
+    rewritten = tmp_path / "rewritten.glb"
+    write_glb_chunks(rewritten, parsed_path, bin_path)
+    rt_data, rt_bin = read_glb_chunks(rewritten)
+    assert rt_data == parsed_path
+    assert rt_bin == bin_path
+
+    with pytest.raises(ValueError, match="Invalid GLB"):
+        read_glb_chunks(b"not-a-glb-payload")
+
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(tooling.subprocess, "run", fake_run)
+    tooling.ktx_validate(b"ktx-bytes")
+    tooling.ktx_validate(tmp_path / "a.ktx2", gltf_basisu=False, warnings_as_errors=False)
+    tooling.ktx_extract_rgba8_file(tmp_path / "a.ktx2", tmp_path / "a.png", level=2)
+    assert calls[0][0] == ["ktx", "validate", "--gltf-basisu", "--warnings-as-errors", "--stdin"]
+    assert calls[0][1]["input"] == b"ktx-bytes"
+    assert calls[1][0] == ["ktx", "validate", str(tmp_path / "a.ktx2")]
+    assert calls[2][0] == [
+        "ktx",
+        "extract",
+        "--transcode",
+        "rgba8",
+        "--level",
+        "2",
+        str(tmp_path / "a.ktx2"),
+        str(tmp_path / "a.png"),
+    ]
+

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_EYE_PITCH_RAD, MAX_EYE_YAW_RAD } from '@foundry-3d/avatar-mocap-sdk';
-import { IdleLifeEngine, TutorFaceDriver, createVisemeFrame, fbm1d } from '../index.js';
+import { IdleLifeEngine, TutorFaceDriver, createVisemeFrame, fbm1d } from '../index.ts';
 
 const realistic = { seed: 7, archetype: 'realistic' } as const;
 const ranges = (values: number[]) => Math.max(...values) - Math.min(...values);
@@ -142,7 +142,7 @@ describe('seeded idle animation', () => {
     expect(peak).toBeGreaterThan(2 * speeds.at(-1)!);
 
     // Driver adds binocular convergence on top of VOR + micro-drift; eyes remain smoothly VOR-coupled.
-    const face = new TutorFaceDriver({ seed: 7, speechProfile: 'realistic-female-v1/lam-int8' });
+    const face = new TutorFaceDriver({ seed: 7, speechProfile: 'realistic-female/lam-int8' });
     const pose = face.update({ dt: 0, timeSec: 0.55 });
     const lifePose = new IdleLifeEngine(realistic).sampleAt(0.55);
     const meanYaw = (pose.leftEyeYawRad + pose.rightEyeYawRad) * 0.5;
@@ -213,7 +213,7 @@ describe('seeded idle animation', () => {
     expect(off.pupilScale).toBe(1);
     expect(off.gazeX).toBe(0);
     expect(off.gazeY).toBe(0);
-    const driver = new TutorFaceDriver({ seed: 7, speechProfile: 'realistic-female-v1/lam-int8' });
+    const driver = new TutorFaceDriver({ seed: 7, speechProfile: 'realistic-female/lam-int8' });
     driver.update({ dt: 0, timeSec: 8.1, speech: null });
     const p = driver.update({ dt: 1 / 60, timeSec: 8.2, [flag]: true });
     for (const key of ['headYawRad', 'headPitchRad', 'headRollRad', 'neckPitchRad', 'neckYawRad',

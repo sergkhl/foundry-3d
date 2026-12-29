@@ -52,45 +52,45 @@ function buildValidCatalog(fixtureRoot: string): {
 } {
   const rigFile = writeFixtureFile(
     fixtureRoot,
-    'bases/mpfb2-anny-hm08-v1/rig.glb',
-    'fake-glb-rig-payload-v1',
+    'bases/protagonist-human/rig.glb',
+    'fake-glb-rig-payload-01',
   );
   const mobileFile = writeFixtureFile(
     fixtureRoot,
-    'bases/mpfb2-anny-hm08-v1/mobile.glb',
-    'fake-mobile-glb-payload-v1',
+    'bases/protagonist-human/mobile.glb',
+    'fake-mobile-glb-payload-01',
   );
 
   const catalog: SharedAssetCatalog = {
     schemaVersion: '1.0.0',
     updatedAt: '2026-12-26T09:00:00Z',
     assets: {
-      'mpfb2-anny-hm08-v1': {
-        id: 'mpfb2-anny-hm08-v1',
+      'protagonist-human': {
+        id: 'protagonist-human',
         category: 'base',
         version: '1.0.0',
         license: 'CC0-1.0',
-        description: 'Canonical MPFB2 hm08 human base rig.',
+        description: 'Canonical protagonist human base rig.',
         source: 'local-blender-bake',
-        r2Prefix: 'assets-library/bases/mpfb2-anny-hm08-v1',
+        r2Prefix: 'assets-library/bases/protagonist-human',
         files: [
           {
             role: 'rig_glb',
-            path: 'bases/mpfb2-anny-hm08-v1/rig.glb',
+            path: 'bases/protagonist-human/rig.glb',
             sha256: rigFile.sha256,
             sizeBytes: rigFile.sizeBytes,
             tier: 'source',
           },
           {
             role: 'mobile_glb',
-            path: 'bases/mpfb2-anny-hm08-v1/mobile.glb',
+            path: 'bases/protagonist-human/mobile.glb',
             sha256: mobileFile.sha256,
             sizeBytes: mobileFile.sizeBytes,
             tier: 'mobile',
           },
           {
             role: 'sculpt_bin',
-            path: 'bases/mpfb2-anny-hm08-v1/optional_sculpt.bin',
+            path: 'bases/protagonist-human/optional_sculpt.bin',
             sha256: sha256Of('not-downloaded-yet'),
             sizeBytes: 18,
             tier: 'shared',
@@ -146,7 +146,7 @@ describe('validateCatalogShape', () => {
     const { catalog } = buildValidCatalog(dir);
     const validated = validateCatalogShape(catalog);
     expect(validated.schemaVersion).toBe('1.0.0');
-    expect(Object.keys(validated.assets)).toEqual(['mpfb2-anny-hm08-v1']);
+    expect(Object.keys(validated.assets)).toEqual(['protagonist-human']);
   });
 
   it('rejects path traversal (".."), absolute paths, and backslashes', () => {
@@ -154,7 +154,7 @@ describe('validateCatalogShape', () => {
       '../etc/passwd',
       'bases/../../secret.glb',
       '/abs/path/rig.glb',
-      'bases\\mpfb2\\rig.glb',
+      'bases\\protagonist-human\\rig.glb',
       'bases/./rig.glb',
       'bases//rig.glb',
       'bases/rig/',
@@ -189,10 +189,10 @@ describe('validateCatalogShape', () => {
 
   it('rejects private tutor reference media paths (tutors/<id>/reference/...)', () => {
     const forbiddenPaths = [
-      'tutors/realistic-female-v1/reference/foo.jpg',
-      'tutors/realistic-female-v1/reference/nested/front.png',
-      'tutors/realistic-female-v1/reference',
-      'Tutors/realistic-female-v1/Reference/foo.jpg',
+      'tutors/realistic-female/reference/foo.jpg',
+      'tutors/realistic-female/reference/nested/front.png',
+      'tutors/realistic-female/reference',
+      'Tutors/realistic-female/Reference/foo.jpg',
     ];
 
     for (const badPath of forbiddenPaths) {
@@ -201,8 +201,8 @@ describe('validateCatalogShape', () => {
           schemaVersion: '1.0.0',
           updatedAt: '2026-12-26T09:00:00Z',
           assets: {
-            'realistic-female-v1': {
-              id: 'realistic-female-v1',
+            'realistic-female': {
+              id: 'realistic-female',
               category: 'tutor',
               version: '1.0.0',
               license: 'Proprietary',
@@ -226,8 +226,8 @@ describe('validateCatalogShape', () => {
       schemaVersion: '1.0.0',
       updatedAt: '2026-12-26T09:00:00Z',
       assets: {
-        'realistic-female-v1': {
-          id: 'realistic-female-v1',
+        'realistic-female': {
+          id: 'realistic-female',
           category: 'tutor',
           version: '1.0.0',
           license: 'MIT',
@@ -235,13 +235,13 @@ describe('validateCatalogShape', () => {
           files: [
             {
               role: 'bust_glb',
-              path: 'tutors/realistic-female-v1/bust.v1.0.glb',
+              path: 'tutors/realistic-female/realistic_female.glb',
               sha256: 'b'.repeat(64),
               sizeBytes: 512,
             },
             {
               role: 'notes',
-              path: 'tutors/realistic-female-v1/reference-notes.json',
+              path: 'tutors/realistic-female/reference-notes.json',
               sha256: 'c'.repeat(64),
               sizeBytes: 64,
             },
@@ -249,7 +249,7 @@ describe('validateCatalogShape', () => {
         },
       },
     });
-    expect(valid.assets['realistic-female-v1']?.files).toHaveLength(2);
+    expect(valid.assets['realistic-female']?.files).toHaveLength(2);
   });
 
   it('rejects invalid sha256, mismatched asset id, unknown fields, and empty files', () => {
@@ -327,12 +327,12 @@ describe('catalog loading, resolution, checksum verification, and legacy fallbac
     const { rigFile, mobileFile } = buildValidCatalog(dir);
 
     const catalog = loadAssetCatalog(dir);
-    expect(catalog.assets['mpfb2-anny-hm08-v1']?.category).toBe('base');
+    expect(catalog.assets['protagonist-human']?.category).toBe('base');
 
-    const entry = resolveAssetEntry('mpfb2-anny-hm08-v1', { assetsDir: dir });
+    const entry = resolveAssetEntry('protagonist-human', { assetsDir: dir });
     expect(entry.version).toBe('1.0.0');
 
-    const resolvedRig = resolveAssetFile('mpfb2-anny-hm08-v1', 'rig_glb', {
+    const resolvedRig = resolveAssetFile('protagonist-human', 'rig_glb', {
       assetsDir: dir,
       tier: 'source',
     });
@@ -341,7 +341,7 @@ describe('catalog loading, resolution, checksum verification, and legacy fallbac
     expect(resolvedRig.usedLegacyFallback).toBe(false);
     expect(resolvedRig.sha256).toBe(rigFile.sha256);
 
-    const resolvedMobile = resolveAssetFile('mpfb2-anny-hm08-v1', 'mobile_glb', {
+    const resolvedMobile = resolveAssetFile('protagonist-human', 'mobile_glb', {
       assetsDir: dir,
       tier: 'mobile',
     });
@@ -349,7 +349,7 @@ describe('catalog loading, resolution, checksum verification, and legacy fallbac
     expect(resolvedMobile.tier).toBe('mobile');
 
     expect(() =>
-      resolveAssetFile('mpfb2-anny-hm08-v1', 'mobile_glb', {
+      resolveAssetFile('protagonist-human', 'mobile_glb', {
         assetsDir: dir,
         tier: 'desktop',
       }),
@@ -362,12 +362,12 @@ describe('catalog loading, resolution, checksum verification, and legacy fallbac
     const legacyDir = makeTempDir('foundry-legacy-corrupt-');
     const legacyFile = writeFixtureFile(legacyDir, 'legacy.glb', 'legacy-bytes');
 
-    // Same length as original ('fake-glb-rig-payload-v1' = 23 bytes) to specifically test SHA-256 mismatch
-    writeFileSync(rigFile.absPath, 'fake-glb-rig-payload-vX', 'utf8');
+    // Same length as original ('fake-glb-rig-payload-01' = 23 bytes) to specifically test SHA-256 mismatch
+    writeFileSync(rigFile.absPath, 'fake-glb-rig-payload-XX', 'utf8');
 
     const warnings: string[] = [];
     expect(() =>
-      resolveAssetFile('mpfb2-anny-hm08-v1', 'rig_glb', {
+      resolveAssetFile('protagonist-human', 'rig_glb', {
         assetsDir: dir,
         legacyFallbackPath: legacyFile.absPath,
         onWarning: (msg) => warnings.push(msg),
@@ -376,7 +376,7 @@ describe('catalog loading, resolution, checksum verification, and legacy fallbac
     expect(warnings).toHaveLength(0);
 
     // Explicitly disabling checksum verification succeeds without checking digest
-    const unverified = resolveAssetFile('mpfb2-anny-hm08-v1', 'rig_glb', {
+    const unverified = resolveAssetFile('protagonist-human', 'rig_glb', {
       assetsDir: dir,
       verifyChecksum: false,
     });
@@ -390,7 +390,7 @@ describe('catalog loading, resolution, checksum verification, and legacy fallbac
     const legacyFile = writeFixtureFile(legacyDir, 'sculpt.bin', 'legacy-sculpt-data');
 
     const warnings: string[] = [];
-    const resolved = resolveAssetFile('mpfb2-anny-hm08-v1', 'sculpt_bin', {
+    const resolved = resolveAssetFile('protagonist-human', 'sculpt_bin', {
       assetsDir: dir,
       legacyFallbackPath: legacyFile.absPath,
       onWarning: (msg) => warnings.push(msg),
@@ -401,13 +401,13 @@ describe('catalog loading, resolution, checksum verification, and legacy fallbac
     expect(resolved.absolutePath).toBe(legacyFile.absPath);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain('DEPRECATED');
-    expect(warnings[0]).toContain('mpfb2-anny-hm08-v1');
+    expect(warnings[0]).toContain('protagonist-human');
     expect(warnings[0]).toContain('sculpt_bin');
 
     // Missing catalog entirely also falls back with warning
     const emptyDir = makeTempDir('foundry-empty-');
     const catalogWarnings: string[] = [];
-    const fromMissingCatalog = resolveAssetFile('neko-scholar-v1', 'rig_glb', {
+    const fromMissingCatalog = resolveAssetFile('neko-scholar', 'rig_glb', {
       assetsDir: emptyDir,
       legacyFallbackPath: legacyFile.absPath,
       onWarning: (msg) => catalogWarnings.push(msg),
@@ -445,15 +445,22 @@ describe('catalog loading, resolution, checksum verification, and legacy fallbac
 });
 
 describe('contract schema sanity checks', () => {
-  it('avatar-recipe.schema.json supports 1.0.0 and 1.1.0, preserves all 11 proportions, and defines bounded bodyBones', () => {
+  it('avatar-recipe.schema.json enforces single-version 1.0.0, canonical archetype/hairstyles, preserves all 11 proportions, and defines bounded bodyBones', () => {
     const schema = JSON.parse(
       readFileSync(resolve(REPO_ROOT, 'contracts/avatar-recipe.schema.json'), 'utf8'),
     );
 
     expect(schema.properties.schemaVersion).toEqual({
       type: 'string',
-      enum: ['1.0.0', '1.1.0'],
+      const: '1.0.0',
     });
+    expect(schema.properties.baseArchetype.const).toBe('hero_tripo_p2');
+    expect(schema.properties.wearables.properties.hair.enum).toEqual([
+      'hair_swept_part',
+      'hair_textured_crop',
+      'hair_feathered_layers',
+      'hair_bound_knot',
+    ]);
 
     const propKeys = Object.keys(schema.properties.proportions.properties);
     for (const existingKey of [
@@ -508,8 +515,8 @@ describe('contract schema sanity checks', () => {
     expect(schema.$defs.AssetFileEntry.properties.sha256.pattern).toBe('^[0-9a-f]{64}$');
 
     const pathRegex = new RegExp(schema.$defs.AssetFileEntry.properties.path.pattern);
-    expect(pathRegex.test('bases/mpfb2-anny-hm08-v1/rig.glb')).toBe(true);
-    expect(pathRegex.test('tutors/realistic-female-v1/bust.v1.0.glb')).toBe(true);
+    expect(pathRegex.test('bases/protagonist-human/rig.glb')).toBe(true);
+    expect(pathRegex.test('tutors/realistic-female/realistic_female.glb')).toBe(true);
     expect(pathRegex.test('/abs/path.glb')).toBe(false);
     expect(pathRegex.test('../escape.glb')).toBe(false);
     expect(pathRegex.test('bases/../escape.glb')).toBe(false);
@@ -528,7 +535,7 @@ describe('contract schema sanity checks', () => {
     const geom = schema.properties.geometry.properties;
     expect(geom.headVertices.maximum).toBe(7000);
     expect(geom.morphTargetCount.const).toBe(52);
-    expect(geom.morphVramMiB.maximum).toBe(7.5);
+    expect(geom.morphVramMiB.maximum).toBe(5.8);
     expect(geom.glbSizeMB.maximum).toBe(6.0);
     expect(geom.sceneVramBudgetMB.maximum).toBe(22.0);
     expect(geom.bodyBustMorphs.const).toBe(0);

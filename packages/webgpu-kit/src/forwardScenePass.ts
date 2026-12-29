@@ -85,7 +85,7 @@ function sanitizeDimension(value: number): number {
 }
 
 /**
- * Creates a canonical, decoupled forward scene pass (`Three.js r187 PassNode`) that executes
+ * Creates a canonical, decoupled forward scene pass (`Three.js r188 PassNode`) that executes
  * cleanly BEFORE any optional `PostPipeline`.
  *
  * Intentionally carries zero post-processing imports (no bloom, upscaler, blur, or RenderPipeline)

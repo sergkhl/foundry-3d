@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   ARKIT_COUNT, ARKIT_INDEX as I, AudioFaceDsp, NeuralFaceClient, blendAudioFaceFrames, copyAudioFaceFrame,
   createEmptyAudioFaceFrame, mapSpectralBandsToArkit, resamplePcm16To16kFloat, type SpectralBands,
-} from '../index.js';
+} from '../index.ts';
 
 const open: SpectralBands = { f0: 0.4, lowF1: 0.15, highF1: 0.85, midF2: 0.25, highF2: 0.08, sibilant: 0.04, rms: 0.55 };
 

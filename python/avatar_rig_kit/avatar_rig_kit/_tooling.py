@@ -251,9 +251,79 @@ def run_toktx(
     return proc
 
 
+def ktx_validate(
+    source: bytes | str | Path,
+    *,
+    gltf_basisu: bool = True,
+    warnings_as_errors: bool = True,
+    cwd: str | Path | None = None,
+) -> None:
+    """Validate a KTX2 file or byte payload via local ktx validate."""
+    cmd = ["ktx", "validate"]
+    if gltf_basisu:
+        cmd.append("--gltf-basisu")
+    if warnings_as_errors:
+        cmd.append("--warnings-as-errors")
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        cmd.append("--stdin")
+        proc = subprocess.run(
+            cmd,
+            input=bytes(source),
+            cwd=None if cwd is None else Path(cwd),
+            capture_output=True,
+            check=False,
+        )
+        label = "stdin"
+    else:
+        cmd.append(str(source))
+        proc = subprocess.run(
+            cmd,
+            cwd=None if cwd is None else Path(cwd),
+            capture_output=True,
+            check=False,
+        )
+        label = Path(source).name
+    if proc.returncode != 0:
+        detail = (proc.stdout + proc.stderr).decode(errors="replace").strip()
+        raise RuntimeError(f"ktx validate failed for {label} (exit {proc.returncode}): {detail}")
+
+
 def ktx_extract_rgba8(payload: bytes) -> bytes:
     """Transcode embedded KTX2 bytes to an RGBA8 PNG buffer via local ktx."""
     return subprocess.check_output(["ktx", "extract", "--transcode", "rgba8", "-", "-"], input=payload)
+
+
+def ktx_extract_rgba8_file(
+    source: str | Path,
+    dest: str | Path,
+    *,
+    level: int | None = None,
+    cwd: str | Path | None = None,
+) -> None:
+    """Transcode a KTX2 file to an RGBA8 PNG file via local ktx."""
+    cmd = ["ktx", "extract", "--transcode", "rgba8"]
+    if level is not None:
+        cmd.extend(["--level", str(level)])
+    cmd.extend([str(source), str(dest)])
+    proc = subprocess.run(
+        cmd,
+        cwd=None if cwd is None else Path(cwd),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"ktx extract failed for {Path(source).name} (exit {proc.returncode}){_proc_detail(proc)}"
+        )
+
+
+def ktx_extract_raw_level(source: str | Path, level: int, *, cwd: str | Path | None = None) -> bytes:
+    """Transcode one mip level of a KTX2 file to raw RGBA8 bytes via local ktx."""
+    return subprocess.check_output(
+        ["ktx", "extract", "--transcode", "rgba8", "--raw", "--level", str(level), str(source), "-"],
+        cwd=None if cwd is None else Path(cwd),
+    )
 
 
 def image_bytes(doc, index: int) -> bytes:
@@ -337,7 +407,10 @@ __all__ = [
     "find_blender",
     "find_toktx",
     "image_bytes",
+    "ktx_extract_raw_level",
     "ktx_extract_rgba8",
+    "ktx_extract_rgba8_file",
+    "ktx_validate",
     "read_glb",
     "read_primitive",
     "require",

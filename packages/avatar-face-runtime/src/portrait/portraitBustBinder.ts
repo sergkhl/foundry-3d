@@ -4,33 +4,33 @@ import {
   type MeshStandardMaterial, type Node, type Object3D, type SkinnedMesh,
 } from 'three/webgpu';
 import { attribute, float, mix, positionGeometry, smoothstep, uv, vec2, vertexStage } from 'three/tsl';
-import { ARKIT_COUNT, ARKIT_NAMES, clamp01 } from '../arkitNames.js';
-import { AvatarMaterial } from '../avatarMaterialTsl.js';
-import { AvatarHairMaterial, type AvatarHairAlphaMode } from '../hairMaterialTsl.js';
+import { ARKIT_COUNT, ARKIT_NAMES, clamp01 } from '../arkitNames.ts';
+import { AvatarMaterial } from '../avatarMaterialTsl.ts';
+import { AvatarHairMaterial, type AvatarHairAlphaMode } from '../hairMaterialTsl.ts';
 import {
   RealisticEyeMaterial, createRealisticCaruncleMaterial, createRealisticConjunctivaMaterial,
   createRealisticCorneaMaterial, createRealisticTearLineMaterial,
   type RealisticCaruncleMaterial, type RealisticConjunctivaMaterial, type RealisticCorneaMaterial,
   type RealisticLidState,
-} from '../realisticEyeMaterialTsl.js';
-import { RealisticSkinMaterial, type RimDepthTransmissionConfig } from '../realisticSkinMaterialTsl.js';
-import type { TutorFacePoseOutput, TutorFaceRigTargets } from '../tutorFaceDriver.js';
-import { VrmCoreSolver, type VrmCoreSource } from '../vrmCoreSolver.js';
-import { applyMorphAwareVelocityFix, type MorphVelocityTracker } from './morphVelocityFix.js';
+} from '../realisticEyeMaterialTsl.ts';
+import { RealisticSkinMaterial, type RimDepthTransmissionConfig } from '../realisticSkinMaterialTsl.ts';
+import type { TutorFacePoseOutput, TutorFaceRigTargets } from '../tutorFaceDriver.ts';
+import { VrmCoreSolver, type VrmCoreSource } from '../vrmCoreSolver.ts';
+import { applyMorphAwareVelocityFix, type MorphVelocityTracker } from './morphVelocityFix.ts';
 import {
   computeArkitWrinkleWeights, createDefaultArkitWrinkleTexture, createPoseCorrectNormalsUpdater,
   type ArkitWrinkleWeights, type PoseCorrectNormalsUpdater,
-} from './poseCorrectNormals.js';
+} from './poseCorrectNormals.ts';
 import {
   MicroStrandRibbons, parseMicroStrandBuffers, type MicroStrandData, type MicroStrandTier,
-} from './microStrandRibbons.js';
+} from './microStrandRibbons.ts';
 import {
   RealisticOralMaterial, computeLipAperture, createRealisticOralMaterial, type RealisticOralPart,
-} from './oralMaterialsTsl.js';
-import type { PortraitStyle } from './portraitStudioRig.js';
+} from './oralMaterialsTsl.ts';
+import type { PortraitStyle } from './portraitStudioRig.ts';
 
-export * from './morphVelocityFix.js';
-export * from './poseCorrectNormals.js';
+export * from './morphVelocityFix.ts';
+export * from './poseCorrectNormals.ts';
 
 export type PortraitDisposable = { dispose(): void };
 export type PortraitReflectionTarget = { readonly texture: Texture; dispose(): void };
@@ -137,8 +137,10 @@ export interface PortraitHairMaterialConfig {
   realistic: boolean;
   /** Base coverage mode. The realistic groom resolves soft layers separately. */
   alphaMode: AvatarHairAlphaMode;
-  /** Enable MSAA alpha-to-coverage for Standard mask mode A/B evaluation. */
+  /** Enable MSAA alpha-to-coverage at the edge of the depth-writing cards. */
   alphaToCoverage?: boolean;
+  /** Specialize the fixed photorealistic preset when there is no material editor. */
+  studioCards?: boolean;
 }
 
 export interface PortraitBustBindOptions {
@@ -156,7 +158,7 @@ export interface PortraitBustBindOptions {
   microStrandData?: MicroStrandData | null;
   /** Micro-strand ribbon density tier ('standard' = 256, 'ultra' = 1,024). */
   microStrandTier?: MicroStrandTier;
-  /** Factory for the wet-eye PMREM reflection target (required for `style === 'realistic'`). */
+  /** Factory for the wet-eye reflection target (required for `style === 'realistic'`). */
   createEyeReflection?: () => PortraitReflectionTarget;
   /** Explicit binding hints override; defaults to `gltf.parser.json.scenes[0].extras.foundryTutorBust`. */
   hints?: PortraitBindingHints;
@@ -276,17 +278,21 @@ export function createPortraitHairMaterial(
   const blonde = config.realistic || raw.name === 'HairScalp';
   const shell = raw.name === 'Scalp';
   const scalp = raw.name === 'HairScalp', baby = raw.name === 'HairBaby';
-  const soft = blonde && config.alphaMode === 'alphaHash' && (scalp || baby || raw.name === 'HairFlyaways');
+  // The fine layers contain partial density throughout each strand. Four MSAA
+  // samples cannot represent these fades. Composite them over the combed depth
+  // in both tiers, retaining explicit opaque mode for callers that request it.
+  const soft = blonde && config.alphaMode !== 'opaque' && (scalp || baby || raw.name === 'HairFlyaways');
   const material = new AvatarHairMaterial({
     color: raw.color,
     roughness: raw.roughness,
     metalness: raw.metalness,
     map: raw.map,
+    studioCards: config.studioCards && config.realistic && !shell,
     alphaMode: shell ? 'opaque' : soft ? 'blend' : config.alphaMode,
     alphaCutoff: scalp && !raw.alphaTest ? undefined : raw.alphaTest,
     // The combed atlas keeps a faint fringe even in filtered gutter texels.
     hashAlphaFloor: blonde ? 0.28 : 0,
-    alphaToCoverage: !shell && config.alphaMode === 'mask' && Boolean(config.alphaToCoverage),
+    alphaToCoverage: !shell && !soft && config.alphaMode === 'mask' && Boolean(config.alphaToCoverage),
     hairCenter: blonde ? new Vector3(0, 1.607, 0.019) : new Vector3(0, 1.645, 0),
     hairRadii: blonde ? new Vector3(0.077, 0.096, 0.09) : new Vector3(0.097, 0.106, 0.108),
     normalTransfer: shell ? 0.36 : blonde ? 0.74 : 0.7,
@@ -315,28 +321,24 @@ export function createPortraitHairMaterial(
     material.opacityNode = (material.opacityNode as Node<'float'>).mul(mix(0.45, 1, smoothstep(0, 0.55, root)));
   }
   if (soft && baby) material.opacity = 0.62;
-  if (blonde && material.alphaToCoverage && material.opacityNode) {
-    // r187 smoothsteps alphaTest over another pixel, erasing the fine roots
-    // in this prefiltered atlas. Keep the authored cutoff for shadows and
-    // let MSAA resolve the fractional coverage of fine roots and flyaways.
-    const coverage = material.opacityNode as Node<'float'>;
-    material.maskShadowNode = coverage.greaterThan(material.alphaTest);
-    material.maskNode = coverage.greaterThan(0.08);
-    material.alphaTest = 0;
-    if (raw.name === 'HairCombed' || raw.name === 'HairFlyaways') {
-      material.opacityNode = coverage.mul(1.42).clamp();
-    }
-  }
   material.vertexColors = raw.vertexColors;
   material.side = raw.side;
   return material;
 }
 
-// The opaque combed cards have already populated depth. Composite the
-// undercoat against skin first, then temple wisps and the outer flyaways.
-function hairOrder(raw: MeshStandardMaterial, material: AvatarHairMaterial, original: number): number {
-  if (!material.transparent) return original;
-  return raw.name === 'HairScalp' ? -3 : raw.name === 'HairBaby' ? -2 : -1;
+function configureHairLayer(
+  mesh: PortraitSkinnedMesh, raw: MeshStandardMaterial, material: AvatarHairMaterial,
+  originalOrder: number, hints?: PortraitBindingHints,
+): void {
+  // Older assets also nominate blended flyaways, which would cast a
+  // detached, hard-edged shadow onto the shirt.
+  const primary = hints ? raw.name === 'HairCombed' && hints.hair.shadowCasters.includes(raw.name)
+    : !raw.transparent && (raw.name === 'Scalp' || raw.name === 'Cards');
+  mesh.castShadow = primary && material.depthWrite && !material.transparent;
+  // Composite over combed depth in a stable order, from the undercoat
+  // against the skin to the temple wisps and finally the outer flyaways.
+  mesh.renderOrder = !material.transparent ? originalOrder
+    : raw.name === 'HairScalp' ? -3 : raw.name === 'HairBaby' ? -2 : -1;
 }
 
 interface HairCardEntry {
@@ -573,7 +575,9 @@ export class PortraitBustBinding {
       const pbr = { color, roughness, metalness };
       mesh.frustumCulled = false;
       mesh.receiveShadow = true;
-      mesh.castShadow = !raw.transparent;
+      // The stylized busts combine the anatomy into Avatar. The primary
+      // groom is opted in separately, after choosing its coverage mode.
+      mesh.castShadow = !raw.transparent && name === (hints?.skin.material ?? 'Avatar');
       let material: Material = raw;
       let card = false;
 
@@ -618,6 +622,7 @@ export class PortraitBustBinding {
           ...(options.microPoreMap ? { microPoreMap: options.microPoreMap } : {}),
         };
         const skin = new RealisticSkinMaterial(skinOptions);
+        if (!options.onSkinMaterial && skin.metalness === 0) skin.metalnessNode = float(0);
         this.attachResource(skin);
         this.skinMeshes.push(mesh);
         this.skinMaterials.push(skin);
@@ -709,18 +714,18 @@ export class PortraitBustBinding {
           this.hairCardMeshes.push(mesh);
           this._alphaMode = mode;
         }
-        if (hints) mesh.castShadow = hints.hair.shadowCasters.includes(name);
         if (name === 'HairScalp' && (!raw.vertexColors || mesh.geometry.getAttribute('color')?.itemSize !== 4)) {
           throw new Error('Missing RGBA scalp coverage.');
         }
         const hair = createPortraitHairMaterial(raw, {
           realistic: !!hints,
+          studioCards: !options.onHairMaterial,
           alphaMode: mode,
           alphaToCoverage: this._alphaToCoverage,
         });
         this.attachResource(hair);
         this.hairMeshes.push(mesh);
-        mesh.renderOrder = hairOrder(raw, hair, renderOrder);
+        configureHairLayer(mesh, raw, hair, renderOrder, hints);
         options.onHairMaterial?.(hair, raw, mesh);
         material = hair;
       } else if (hints && /^(Teeth|Tongue|Gum|Enamel|Oral)/i.test(name)) {
@@ -742,6 +747,7 @@ export class PortraitBustBinding {
         this.oralMaterials.push(oral);
         material = oral;
       } else if (/^(Eyelash|Eyebrow)/.test(name)) {
+        mesh.castShadow = false;
         mesh.renderOrder = 3;
         material.depthWrite = false;
         material.forceSinglePass = true;
@@ -792,11 +798,18 @@ export class PortraitBustBinding {
     for (const mesh of this.morphMeshes) {
       const geometry = mesh.geometry, morphs = geometry.morphAttributes;
       if (!morphs.position?.length) continue;
+      let updater: PoseCorrectNormalsUpdater | undefined;
       if ((this.skinMeshes.includes(mesh) || mesh === this._primaryFaceMesh) &&
           geometry.hasAttribute('normal') && !morphs.normal?.length && !('tangent' in morphs)) {
-        const updater = createPoseCorrectNormalsUpdater(mesh);
+        updater = createPoseCorrectNormalsUpdater(mesh);
         this.poseNormalUpdaters.push(updater);
         this.attachResource(updater);
+      }
+      // r188 normally visits every shape for every vertex in both velocity
+      // rows. Lids, lashes and mouth pieces use very few of the 52 channels.
+      if (hints && this.faceMeshes.includes(mesh) && !(mesh.material instanceof AvatarMaterial) &&
+          !this.meshes.some(other => other !== mesh && other.geometry === geometry)) {
+        this.morphVelocityTrackers.find(tracker => tracker.mesh === mesh)?.useFacePositions(updater?.positions);
       }
     }
     this.setMicroPoreEnabled(options.microStrandTier === 'ultra');
@@ -823,6 +836,7 @@ export class PortraitBustBinding {
   /** Preserve each skin's calibrated strength across quality switches. */
   setMicroPoreEnabled(enabled: boolean): void {
     for (const [skin, strength] of this.poreStrengths) {
+      skin.setMicroPoreEnabled(enabled);
       skin.uMicroPoreStrength.value = enabled ? strength : 0;
     }
   }
@@ -918,11 +932,12 @@ export class PortraitBustBinding {
       const old = mesh.material;
       const next = createPortraitHairMaterial(raw, {
         realistic: !!this.hints,
+        studioCards: !this.onHairMaterial,
         alphaMode: mode,
         alphaToCoverage,
       });
       this.attachResource(next);
-      mesh.renderOrder = hairOrder(raw, next, renderOrder);
+      configureHairLayer(mesh, raw, next, renderOrder, this.hints);
       this.onHairMaterial?.(next, raw, mesh);
       velocity.setMaterial(next);
       mesh.material = next;

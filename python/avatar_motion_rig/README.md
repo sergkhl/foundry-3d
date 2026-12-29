@@ -82,7 +82,7 @@ from avatar_motion_rig import bake_locomotion_cycle, get_locomotion_profile
 from avatar_motion_rig.anim_rig_qa import run_qa
 from avatar_motion_rig.control_rig import apply_clip_npz_to_armature
 
-profile = get_locomotion_profile("mpfb", "walk", speed_mps=1.75)
+profile = get_locomotion_profile("human", "walk", speed_mps=1.75)
 clip = bake_locomotion_cycle(arm, mode="walk", profile=profile, destination="walk.npz")
 apply_clip_npz_to_armature(target_arm, clip)
 report = run_qa(target_arm, clip, ground_substeps=4)
@@ -97,7 +97,6 @@ Pass a preset name directly or override fields of the immutable
 | `human` (default) | 1.85 | 5.00 | General athletic stride |
 | `explorer` | 1.85 | 5.00 | Wider boots and jacket cuffs |
 | `scholar` | 1.81 | 4.85 | Extra elbow and wrist clearance for a coat |
-| `mpfb` | 1.58 | 5.00 | Longer walk cycle for a human base |
 
 The cycle has an even number of intervals at the requested `fps` (default
 30). The last pose repeats the first one stride ahead. Count contacts on

@@ -4,8 +4,8 @@ import {
   calibrateSpeechFrame, composeAvatarFaceFrame, copyAudioFaceFrame,
   createEmptyAudioFaceFrame, createVisemeFrame, effectiveMouthAperture, englishG2P, fuseVisemeWithSpeech,
   sampleVisemeCues, wordToVisemes, wordsToVisemeCues, type TimedWord, type VisemeCue, type VisemeId,
-} from '../index.js';
-import * as driverEntry from '../tutorFaceDriver.js';
+} from '../index.ts';
+import * as driverEntry from '../tutorFaceDriver.ts';
 
 const sentence = "Now, let's practice. An interviewer asks 12 teachers how frustrating they find grading homework. What makes this question leading, and how could it be rewritten?";
 const words = sentence.split(' ').map((text, i) => ({ text, startSec: i / 2, endSec: (i + 1) / 2 }));
@@ -93,7 +93,7 @@ describe('coarticulated viseme targets', () => {
     expect(speech.weights).toEqual(target.weights);
     for (const key of SPEECH_MOUTH_CHANNELS) expect(pose[key]).toBe(target.weights[I[key]]);
     expect(pose.jawOpen).toBeCloseTo(jaw, 5);
-    const mm = effectiveMouthAperture(pose, 'realistic-female-v1/lam-int8') * 26.2;
+    const mm = effectiveMouthAperture(pose, 'realistic-female/lam-int8') * 26.2;
     expect(mm).toBeGreaterThanOrEqual(minMm);
     expect(mm).toBeLessThanOrEqual(maxMm);
     for (const side of ['Left', 'Right'] as const) {
@@ -126,7 +126,7 @@ describe('coarticulated viseme targets', () => {
       encountered.add(cue.viseme);
       expect(f.source).toBe('viseme');
       expect(f.calibration).toBe('full-scale');
-      expect(effectiveMouthAperture(f.weights, 'realistic-female-v1/lam-int8')).toBeLessThanOrEqual(0.55);
+      expect(effectiveMouthAperture(f.weights, 'realistic-female/lam-int8')).toBeLessThanOrEqual(0.55);
     }
     expect(encountered.size).toBe(14);
     for (const token of ['b', 'm', 'p']) expect(wordToVisemes(token)).toEqual(['PP']);
@@ -154,14 +154,14 @@ describe('coarticulated viseme targets', () => {
       return { text, startSec, endSec };
     }));
     for (const hz of [30, 60]) {
-      const driver = new TutorFaceDriver({ speechProfile: 'realistic-female-v1/lam-int8' });
+      const driver = new TutorFaceDriver({ speechProfile: 'realistic-female/lam-int8' });
       let prevJaw = 0, maxJawVel = 0, maxAperture = 0;
       const frames = Array.from({ length: Math.ceil(clock * hz) }, (_, i) => {
         const speech = sampleVisemeCues(track, i / hz);
         const { weights } = driver.update({ dt: 1 / hz, speech, reducedMotion: true });
         if (i > 0) maxJawVel = Math.max(maxJawVel, Math.abs(weights.jawOpen - prevJaw) * hz);
         prevJaw = weights.jawOpen;
-        maxAperture = Math.max(maxAperture, effectiveMouthAperture(weights, 'realistic-female-v1/lam-int8'));
+        maxAperture = Math.max(maxAperture, effectiveMouthAperture(weights, 'realistic-female/lam-int8'));
         return { target: speech.weights, pose: { ...weights } };
       });
       // Smooth articulation: jaw never teleports (<= 6.5 units/s) and never exceeds ~12-13 mm conversational peak.
@@ -199,7 +199,7 @@ describe('coarticulated viseme targets', () => {
 
     // No (1 - u)^2 double attenuation on aa -> PP through TutorFaceDriver!
     const midBlend = pair('aa', 'PP', 18); // near 50% blend (bilabialContact ~ 0.6)
-    const driver = new TutorFaceDriver({ speechProfile: 'realistic-female-v1/lam-int8' });
+    const driver = new TutorFaceDriver({ speechProfile: 'realistic-female/lam-int8' });
     const pose = driver.update({ dt: 0, speech: midBlend, reducedMotion: true }).weights;
     expect(pose.jawOpen).toBeCloseTo(midBlend.weights[I.jawOpen]!, 5);
   });
@@ -271,7 +271,7 @@ describe('phonetic and acoustic fusion', () => {
     expect(rolls[1]).toBeGreaterThan(0.30);
     expect(rolls[2]).toBeGreaterThan(0.50);
     expect(rolls).toEqual([...rolls].sort((a, b) => a - b));
-    const pose = new TutorFaceDriver({ speechProfile: 'realistic-female-v1/lam-int8' })
+    const pose = new TutorFaceDriver({ speechProfile: 'realistic-female/lam-int8' })
       .update({ dt: 0, speech: fuse(0.015) }).weights;
     expect(pose.mouthRollLower).toBeGreaterThan(0.50);
     expect(pose.jawOpen).toBeLessThan(0.05);
@@ -446,7 +446,7 @@ describe('phonetic and acoustic fusion', () => {
   });
 
   it('fuses streamed words against the playback cursor, using live silence even under an active prediction', () => {
-    const client = new NeuralFaceClient(), driver = new TutorFaceDriver({ speechProfile: 'realistic-female-v1/lam-int8' });
+    const client = new NeuralFaceClient(), driver = new TutorFaceDriver({ speechProfile: 'realistic-female/lam-int8' });
     const word = { text: 'be', startSec: 0.4, endSec: 0.9 };
     const [b, ee] = wordsToVisemeCues([word]).map(c => Math.round(midpoint(c) * 24000));
     client.injectWords('t', [word]);
