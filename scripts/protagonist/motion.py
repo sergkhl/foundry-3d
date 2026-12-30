@@ -1,143 +1,54 @@
-"""Check and ground the avatar on its actual skinned soles, between keys as well."""
+"""Check and ground the avatar on its actual skinned soles, between keys as well.
+
+Delegates quaternion math, resampling, glTF FK sole clearance, and 8x substep
+motion QA to avatar_motion_rig so there is one single source of truth.
+"""
+
+from __future__ import annotations
 
 from dataclasses import replace
 
 import numpy as np
 from anatomy import skeleton
-from avatar_motion_rig.anim_rig_qa import check_foot_motion, qa_clip
-from avatar_motion_rig.clip_npz import load_clip_npz, save_clip_npz
-from avatar_motion_rig.locomotion import _contact_step
-from avatar_rig_kit.armpit_qa import quat_xyzw_to_matrix
+from avatar_motion_rig._quat import quat_conjugate_xyzw, quat_multiply_xyzw
+from avatar_motion_rig.anim_rig_qa import (
+    compute_sole_clearances,
+    verify_clip_grounding,
+    verify_clips_folder,
+)
+from avatar_motion_rig.clip_npz import load_clip_npz, resample_clip, sample_clip, save_clip_npz
+from avatar_motion_rig.locomotion import (
+    CANONICAL_GAITS,
+    RUN_TARGET_HZ,
+    LocomotionProfile,
+    _contact_step,
+    get_locomotion_profile,
+)
 
-
-def resample(clip, subdivisions):
-    """Preserve authored beats and duration. Slerp through the shortest arc."""
-    if subdivisions == 1:
-        return clip
-    n = len(clip.hips_pos) - 1
-    return sample(clip, np.arange(n * subdivisions + 1) / subdivisions, clip.fps * subdivisions)
-
-
-def sample(clip, times, fps):
-    i = times.astype(int)
-    j = np.minimum(len(clip.hips_pos) - 1, i + 1)
-    t = times - i
-
-    def lerp(track):
-        if track is None:
-            return None
-        u = t.reshape((-1,) + (1,) * (track.ndim - 1))
-        return (track[i] + u * (track[j] - track[i])).astype(np.float32)
-
-    r = clip.rot_xyzw.astype(float)
-    r /= np.linalg.norm(r, axis=2, keepdims=True)
-    dot = (r[i] * r[j]).sum(axis=2)
-    theta = np.arccos(np.clip(abs(dot), 0, 1))
-    den = np.sinc(theta / np.pi)
-    u = t[:, None]
-    a = (1 - u) * np.sinc((1 - u) * theta / np.pi) / den
-    b = u * np.sinc(u * theta / np.pi) / den * np.where(dot < 0, -1, 1)
-    q = (a[..., None] * r[i] + b[..., None] * r[j]).astype(np.float32)
-    q[t == 0] = clip.rot_xyzw[i[t == 0]]
-    contact = clip.foot_contacts[i] & (clip.foot_contacts[j] | (t == 0)[:, None])
-    return replace(
-        clip,
-        fps=fps,
-        rot_xyzw=q,
-        hips_pos=lerp(clip.hips_pos),
-        root_yaw=lerp(clip.root_yaw),
-        root_pos=lerp(clip.root_pos),
-        face_arkit52=lerp(clip.face_arkit52),
-        foot_contacts=contact,
-    )
+# Shared single-source-of-truth delegates kept under historic module names for scripts.
+sample = sample_clip
+resample = resample_clip
+multiply = quat_multiply_xyzw
 
 
 def soles(clip, rig, v, weights, support=None, tracks=None):
-    """Independent, batched glTF FK. Only contacts contribute to the plant gap."""
-    sk = skeleton(rig)
-    hip = sk.names.index("hips")
-    result = []
-    rotations = quat_xyzw_to_matrix(clip.rot_xyzw)
-    cache = {}
-
-    def fk(index):
-        if index not in cache:
-            name = sk.names[index]
-            t = np.broadcast_to(np.eye(4), (len(rotations), 4, 4)).copy()
-            if name in clip.bone_names:
-                t[:, :3, :3] = rotations[:, clip.bone_names.index(name)]
-            t = sk.rest[index] @ t @ np.linalg.inv(sk.rest[index])
-            if sk.parents[index] >= 0:
-                t = fk(sk.parents[index]) @ t
-            cache[index] = t
-        return cache[index]
-
-    for side, sign in (("left", 1), ("right", -1)):
-        foot = sk.names.index(side + "Foot")
-        ix = (sign * v[:, 0] > 0) & (v[:, 1] <= 1.35 * sk.rest[foot, 1, 3])
-        points = np.column_stack((v[ix], np.ones(ix.sum())))
-        w = weights[ix]
-        channels = np.flatnonzero(w.max(0) > 0)
-        matrices = np.stack([fk(c)[:, 1, :] for c in channels], axis=1)
-        homogeneous = (points[:, None, :] * w[:, channels, None]).reshape(len(points), -1)
-        clearance = matrices.reshape(len(matrices), -1) @ homogeneous.T
-        if tracks is not None:
-            fk3 = np.stack([fk(c)[:, :3, :] for c in channels], axis=2)
-            world = fk3.reshape(-1, homogeneous.shape[1]) @ homogeneous.T
-            world = world.reshape(len(matrices), 3, -1).transpose(0, 2, 1)
-            world += (clip.hips_pos - sk.rest[hip, :3, 3])[:, None]
-            if clip.root_pos is not None:
-                world += clip.root_pos[:, None]
-            tracks.append(world[:, :, (0, 2, 1)] * [1, -1, 1])
-        if support is not None:
-            support[np.flatnonzero(ix)[clearance.argmin(1)]] = True
-        gaps = clearance.min(1)
-        result.append(gaps + clip.hips_pos[:, 1] - sk.rest[hip, 1, 3])
-    return np.column_stack(result)
-
-
-def legacy_run(clip, rig, body):
-    """Fit a jog to the existing 30 Hz legacy player with no inter-key sag.
-
-    Reserve ten loaded intervals per step, sampling more closely at
-    toe-off. Preserve the paired flight phases and the upper body cadence.
-    """
-    half = 14
-    tick = np.arange(2 * half + 1)
-    step = np.interp(np.arange(half), [0, 5, 7, 10, half], [0, 2.64, 3.71, 5, 9])
-    phase = np.r_[step, step + 9, 18.0]
-    paced = sample(clip, phase, 30.0)
-    beat = sample(clip, np.linspace(0, 18, len(tick)), 30.0)
-    for j, name in enumerate(clip.bone_names):
-        if name not in ("hips", "root") and not name.endswith(("Leg", "Foot", "Toes")):
-            paced.rot_xyzw[:, j] = beat.rot_xyzw[:, j]
-    # Between plants the root travels at mean speed. Keep the trajectory
-    # continuous at the step boundaries and across the loop seam.
-    distance = clip.root_pos[5, 2] - clip.root_pos[0, 2]
-    stride = 2 * distance * half / 10
-    progress = np.interp(step, [0, 5, 9], [0, distance, stride / 2])
-    paced.root_pos[:, 2] = np.r_[progress, progress + stride / 2, stride]
-    plant = paced.foot_contacts.any(1)
-    gap = soles(paced, rig, body["v"], body["w"]).min(1)
-    paced.hips_pos[plant, 1] += 0.00185 - gap[plant]
-    return replace(
-        paced,
-        meta={**clip.meta, "stride_m": float(stride), "stride_speed_mps": float(stride * 30 / (half * 2))},
-    )
+    """Independent batched glTF FK sole clearance (delegated to anim_rig_qa)."""
+    return compute_sole_clearances(clip, skeleton(rig), v, weights, support=support, tracks=tracks)
 
 
 def stabilize_run(clip, rig, body):
-    """Remove integrated horizontal toe-roll drift. Leave hips in place.
+    """Remove integrated horizontal toe-roll drift while keeping hips in place.
 
-    Derive the horizontal correction from the loaded vertices. Split the
-    residual between knot-time and interpolated contact, and fade out in
-    flight so the stride and loop endpoints remain exactly unchanged.
+    Derives the horizontal correction from loaded sole vertices at both native
+    and 8x interpolated times, fading smoothly in flight so the stride and loop
+    endpoints remain unchanged.
     """
+    sk = skeleton(rig)
     corrections = []
     for rate in (1, 8):
-        dense = resample(clip, rate)
+        dense = resample_clip(clip, rate)
         tracks = []
-        soles(dense, rig, body["v"], body["w"], tracks=tracks)
+        compute_sole_clearances(dense, sk, body["v"], body["w"], tracks=tracks)
         offset = np.zeros((len(dense.hips_pos), 2))
         for side, xyz in enumerate(tracks):
             plant = dense.foot_contacts[:, side]
@@ -151,74 +62,83 @@ def stabilize_run(clip, rig, body):
     return clip
 
 
-def ground(clip, rig, body, *, legacy=False):
-    """Correct 30 Hz interpolation sag at toe-off without changing the stride."""
-    if clip.clip_name == "walk":
-        # The worst inter-key swing through the stance plane is below 1.85 mm.
-        clip.hips_pos[:, 1] -= 0.00012
-    elif clip.clip_name == "run":
-        if legacy:
-            return stabilize_run(legacy_run(clip, rig, body), rig, body)
-        # Keep all original key times. Refine the curved sole trajectory
-        # where the 30 Hz chord through plantar flexion cuts the floor.
-        clip = resample(clip, 4)
-        gap = soles(clip, rig, body["v"], body["w"]).min(1)
-        plant = clip.foot_contacts.any(axis=1)
-        correction = np.interp(np.arange(len(gap)), np.flatnonzero(plant), gap[plant])
-        clip.hips_pos[:, 1] += 0.00125 - np.minimum(gap, correction)
-        return stabilize_run(clip, rig, body)
+def ground(
+    clip,
+    rig,
+    body,
+    *,
+    profile: LocomotionProfile | None = None,
+    run_target_hz: float = RUN_TARGET_HZ,
+):
+    """Ground canonical 2-gait locomotion clips targeting Wave 1's 60 Hz run contract.
+
+    Native 30 Hz walk and 60 Hz run clips from avatar_motion_rig.locomotion
+    already pass 8x substep sole grounding and are preserved without upsampling
+    or directory-name workarounds. If a lower-rate run clip is provided, refine
+    it cleanly to run_target_hz (60 Hz) and settle any residual sole clearance.
+    """
+    if clip.clip_name not in CANONICAL_GAITS:
+        return clip
+    target_hz = float(profile.default_fps if profile is not None else run_target_hz)
+    sk = skeleton(rig)
+    if clip.clip_name == "run":
+        if float(clip.fps) < target_hz - 1e-6:
+            ratio = round(target_hz / float(clip.fps))
+            if ratio > 1 and abs(float(clip.fps) * ratio - target_hz) < 1e-4:
+                clip = resample_clip(clip, ratio)
+        report = verify_clip_grounding(clip, sk, body["v"], body["w"], substeps=8)
+        m = report["metrics"]
+        if m["minHeightMm"] < 0.0 or m["maxPlantMm"] >= 2.0:
+            gap = compute_sole_clearances(clip, sk, body["v"], body["w"]).min(1)
+            plant = clip.foot_contacts.any(axis=1)
+            correction = np.interp(np.arange(len(gap)), np.flatnonzero(plant), gap[plant])
+            clip.hips_pos[:, 1] += 0.00125 - np.minimum(gap, correction)
+            if clip.loop:
+                clip.hips_pos[-1] = clip.hips_pos[0]
+        if m["maxSkateMm"] >= 2.0:
+            clip = stabilize_run(clip, rig, body)
+        return clip
+
+    # Canonical walk: preserve native grounded keys unless sub-mm adjustment is needed.
+    report = verify_clip_grounding(clip, sk, body["v"], body["w"], substeps=8)
+    m = report["metrics"]
+    if m["minHeightMm"] < 0.0 or m["maxPlantMm"] >= 2.0:
+        gap_m = compute_sole_clearances(clip, sk, body["v"], body["w"]).min(1)
+        shift = max(0.00025 - float(m["minHeightMm"]) * 1e-3, 0.0)
+        if shift == 0.0 and m["maxPlantMm"] >= 2.0:
+            shift = 0.0015 - float(gap_m[clip.foot_contacts.any(axis=1)].max())
+        clip.hips_pos[:, 1] += shift
+        if clip.loop:
+            clip.hips_pos[-1] = clip.hips_pos[0]
     return clip
 
 
-def verify_motion(folder, rig, body, *, substeps=8):
-    stats = {}
+def verify_motion(folder, rig, body, *, substeps: int = 8):
+    """Delegate folder-wide 8x FK sole grounding and biomechanical QA to anim_rig_qa."""
+    return verify_clips_folder(folder, skeleton(rig), body, substeps=substeps)
+
+
+def write_clips(
+    folder,
+    rig,
+    body,
+    output,
+    *,
+    preset: str = "explorer",
+    run_target_hz: float = RUN_TARGET_HZ,
+):
+    """Write grounded clips using parameterized canonical locomotion profiles and verify."""
+    output.mkdir(exist_ok=True, parents=True)
+    profiles = {
+        mode: get_locomotion_profile(preset, mode, default_fps=run_target_hz if mode == "run" else 30.0)
+        for mode in CANONICAL_GAITS
+    }
     for path in sorted(folder.glob("*.npz")):
         clip = load_clip_npz(path)
-        report = qa_clip(clip)
-        if not report["ok"]:
-            raise ValueError(f"{path.name} failed motion QA: {report['checks']}")
-        if clip.loop:
-            for track in (clip.hips_pos, clip.rot_xyzw, clip.foot_contacts):
-                np.testing.assert_array_equal(track[0], track[-1])
-        dense = resample(clip, substeps)
-        tracks = []
-        heights = 1e3 * soles(dense, rig, body["v"], body["w"], tracks=tracks)
-        skate = (
-            max(
-                check_foot_motion(track, dense.foot_contacts[:, j], loop=clip.loop)["max_skate_m"]
-                for j, track in enumerate(tracks)
-            )
-            * 1000
-        )
-        plants = heights[dense.foot_contacts]
-        gap = float(plants.max(initial=0))
-        depth = float(heights.min())
-        stats[clip.clip_name] = {
-            "fps": clip.fps,
-            "frames": len(clip.rot_xyzw),
-            "minHeightMm": depth,
-            "maxPlantMm": gap,
-            "maxSkateMm": skate,
-        }
-        if not (depth >= 0 and gap < 2 and skate < 2):
-            raise ValueError(f"Ground contact {clip.clip_name}: {stats[clip.clip_name]}")
-    return stats
-
-
-def write_clips(folder, rig, body, output):
-    output.mkdir(exist_ok=True, parents=True)
-    for path in sorted(folder.glob("*.npz")):
-        save_clip_npz(
-            output / path.name, ground(load_clip_npz(path), rig, body, legacy=folder.parent.name == "human")
-        )
+        profile = profiles.get(clip.clip_name)
+        grounded = ground(clip, rig, body, profile=profile, run_target_hz=run_target_hz)
+        save_clip_npz(output / path.name, grounded)
     return verify_motion(output, rig, body)
-
-
-def multiply(a, b):
-    """Quaternion product in the GLB and motion clip (x, y, z, w) convention."""
-    x, y = a[:, :3], b[:, :3]
-    w, t = a[:, 3:], b[:, 3:]
-    return np.c_[w * y + x * t + np.cross(x, y), w * t - (x * y).sum(1, keepdims=True)]
 
 
 BONUS = ("turn_left", "turn_right", "wave")
@@ -261,11 +181,11 @@ def preserve_actions(folder, reference, rig, body):
             for side in ("left", "right"):
                 a = rotations[:, neutral.bone_names.index(side + "Shoulder")]
                 u = rotations[:, neutral.bone_names.index(side + "UpperArm")]
-                goal = multiply(a, u)
+                goal = quat_multiply_xyzw(a, u)
                 limit = np.sin(np.deg2rad(8.0) / 2)
                 a[:, :3] *= (limit / np.maximum(limit, np.linalg.norm(a[:, :3], axis=1)))[:, None]
                 a[:, 3] = np.sqrt(1.0 - np.sum(a[:, :3] ** 2, axis=1))
-                u[:] = multiply(a * [-1, -1, -1, 1], goal)
+                u[:] = quat_multiply_xyzw(quat_conjugate_xyzw(a), goal).astype(np.float32)
             pos[:, 1] += 0.0014 - soles(clip, rig, body["v"], body["w"]).min(1)
         save_clip_npz(out / (name + ".npz"), clip)
 

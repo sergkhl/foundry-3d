@@ -521,6 +521,72 @@ function validateSpringBoneLimitObject(limitExt, context) {
   }
 }
 
+const canonicalBones = readJson(resolve(CONTRACTS_DIR, 'humanoid-rig-v1.schema.json'))['x-canonical-bones'];
+const twistByName = new Map(
+  [...canonicalBones.defaultTwist4, ...canonicalBones.optionalTwist4].map(cfg => [cfg.name, cfg]),
+);
+const legTwistNames = new Set(canonicalBones.optionalTwist4.map(cfg => cfg.name));
+
+export function validateGltfTwistConstraintsAndTracks(gltf, label = 'model.glb', options = {}) {
+  assert(isRecord(gltf), `${label}: glTF JSON must be an object`);
+  const nodes = gltf.nodes ?? [];
+  const springs = gltf.extensions?.VRMC_springBone?.springs ?? [];
+  const springJoints = new Set(springs.flatMap(spring => (spring.joints ?? []).map(joint => joint.node)));
+  for (const [ai, anim] of (gltf.animations ?? []).entries()) {
+    for (const [ci, channel] of (anim.channels ?? []).entries()) {
+      const target = channel.target?.node;
+      if (!Number.isInteger(target)) continue;
+      const name = nodes[target]?.name;
+      const context = `${label}: animations[${ai}].channels[${ci}]`;
+      assert(!twistByName.has(name), `${context}: Twists must not be keyframed: ${name}`);
+      assert(!springJoints.has(target), `${context}: Spring joints must not be keyframed: ${name ?? target}`);
+    }
+  }
+
+  const joints = new Set((gltf.skins ?? []).flatMap(skin => skin.joints ?? []));
+  const twists = [...joints].filter(i => twistByName.has(nodes[i]?.name));
+  // A namesake outside the skin must not stand in for a joint in the palette.
+  function boneIndex(name) {
+    const matches = nodes.flatMap((node, i) => node.name === name ? [i] : []);
+    const skinned = matches.filter(i => joints.has(i));
+    const candidates = skinned.length ? skinned : matches;
+    return candidates.length === 1 ? candidates[0] : undefined;
+  }
+
+  // Older bases have no leg drivers. A partially wired set is always invalid.
+  const requireLegTwists = options.requireOptionalLegTwistConstraints !== false || twists.some(i =>
+    legTwistNames.has(nodes[i].name) && Object.hasOwn(nodes[i].extensions ?? {}, 'VRMC_node_constraint'),
+  );
+  for (const i of twists) {
+    const cfg = twistByName.get(nodes[i].name);
+    if (!requireLegTwists && legTwistNames.has(cfg.name)) continue;
+    const context = `${label}: ${cfg.name}`;
+    const parents = nodes.filter(node => node.children?.includes(i));
+    assert(
+      parents.length === 1 && parents[0] === nodes[boneIndex(cfg.parent)],
+      `${context}: expected parent ${cfg.parent}`,
+    );
+    assert(
+      Array.isArray(gltf.extensionsUsed) && gltf.extensionsUsed.includes('VRMC_node_constraint'),
+      `${context}: missing VRMC_node_constraint in extensionsUsed`,
+    );
+    const ext = nodes[i].extensions?.VRMC_node_constraint;
+    assert(ext?.specVersion === '1.0', `${context}: expected VRMC_node_constraint specVersion "1.0"`);
+    const roll = ext.constraint?.roll;
+    assert(
+      isRecord(ext.constraint) && Object.keys(ext.constraint).length === 1 &&
+        isRecord(roll) && Object.keys(roll).length === 3,
+      `${context}: expected a single roll constraint with source, rollAxis and weight`,
+    );
+    assert(
+      Number.isInteger(roll.source) && roll.source === boneIndex(cfg.source),
+      `${context}: expected roll source ${cfg.source}`,
+    );
+    assert(roll.rollAxis === cfg.rollAxis, `${context}: expected rollAxis "${cfg.rollAxis}"`);
+    assert(roll.weight === cfg.weight, `${context}: expected roll weight ${cfg.weight}`);
+  }
+}
+
 export function validateGltfKhrCharacterAndLimits(gltf, label = 'model.glb') {
   assert(isRecord(gltf), `${label}: glTF JSON must be an object`);
   const nodes = Array.isArray(gltf.nodes) ? gltf.nodes : [];
@@ -751,6 +817,7 @@ export function validateModularBaseGlb(gltf, label = 'base.glb', options = {}) {
     uniqueJoints.size <= MODULAR_BASE_MAX_SKIN_JOINTS,
     `${label}: total unique base skin joints ${uniqueJoints.size} exceeds modular base limit ${MODULAR_BASE_MAX_SKIN_JOINTS}`,
   );
+  validateGltfTwistConstraintsAndTracks(gltf, label, options);
 
   const meshes = Array.isArray(gltf.meshes) ? gltf.meshes : [];
   const materials = Array.isArray(gltf.materials) ? gltf.materials : [];
@@ -1937,7 +2004,7 @@ export function validateSubjectToml(rawText, validateAppearance, options = {}, l
   return doc;
 }
 
-export function runContractsCheck() {
+export function runContractsCheck(options = {}) {
   const ajv = new Ajv2020({
     allErrors: true,
     strict: true,
@@ -2019,6 +2086,24 @@ export function runContractsCheck() {
     Array.isArray(core54) && core54.length === 54 && new Set(core54).size === 54,
     'Expected 54 unique canonical bones in contracts/humanoid-rig-v1.schema.json x-canonical-bones.core54',
   );
+  for (const [key, limb, tip, axis] of [
+    ['defaultTwist4', 'Arm', 'Hand', 'X'],
+    ['optionalTwist4', 'Leg', 'Foot', 'Y'],
+  ]) {
+    const twists = rigSchema['x-canonical-bones'][key];
+    const context = `contracts/humanoid-rig-v1.schema.json x-canonical-bones.${key}`;
+    assert(Array.isArray(twists) && twists.length === 4, `${context}: expected four twists`);
+    for (const [i, part] of ['leftUpper', 'rightUpper', 'leftLower', 'rightLower'].entries()) {
+      const parent = part + limb;
+      const source = part.endsWith('Upper') ? parent : part.replace('Lower', tip);
+      const cfg = twists[i];
+      assert(
+        cfg?.name === parent + 'Twist' && cfg.parent === parent && cfg.source === source &&
+          cfg.rollAxis === axis && cfg.weight === 0.5,
+        `${context}[${i}]: expected ${parent}Twist under ${parent}, source ${source}, rollAxis ${axis}, weight 0.5`,
+      );
+    }
+  }
   const standardSockets = rigSchema['x-canonical-bones']?.standardSockets;
   assert(
     Array.isArray(standardSockets) &&
@@ -2132,6 +2217,9 @@ export function runContractsCheck() {
   assert(catalogIds.length > 0, 'assets-library/catalog.json must declare at least one asset');
 
   const baseParityContexts = new Map();
+  const baseTwistOptions = {
+    requireOptionalLegTwistConstraints: options.requireOptionalLegTwistConstraints ?? true,
+  };
   const sharedFacePaths = validateSharedFaceMaps(catalogAssets);
   validateHairCatalog(catalogAssets['protagonist-hair']);
   // A metadata-only checkout has no binary deliveries. Once present,
@@ -2232,6 +2320,7 @@ export function runContractsCheck() {
           console.log('OK', relLabel, `(trait_basis_bin F3DT ${basisKind})`);
         } else if (entry.category === 'base' && file.role === 'scalp_cap_glb') {
           const gltf = readGlbJsonChunk(absPath);
+          validateGltfTwistConstraintsAndTracks(gltf, relLabel, baseTwistOptions);
           if (baseParity) baseParity.scalpCapGlb = gltf;
         } else if (entry.category === 'base' && file.role === 'runtime_glb') {
           const gltf = readGlbJsonChunk(absPath);
@@ -2241,6 +2330,7 @@ export function runContractsCheck() {
           }
           if (isModularBase) {
             const modularStats = validateModularBaseGlb(gltf, relLabel, {
+              ...baseTwistOptions,
               tier: file.tier ?? 'desktop',
               metadata: entry.metadata,
             });
@@ -2250,6 +2340,7 @@ export function runContractsCheck() {
               `(modular base: KHR_character=${modularStats.hasKhrCharacter}, joints=${modularStats.uniqueSkinJoints}, head_nrm=${modularStats.hasHeadNormalMap})`,
             );
           } else {
+            validateGltfTwistConstraintsAndTracks(gltf, relLabel, baseTwistOptions);
             const { hasKhrCharacter, springBoneLimitCount } = validateGltfKhrCharacterAndLimits(gltf, relLabel);
             if (hasKhrCharacter || springBoneLimitCount > 0) {
               console.log(

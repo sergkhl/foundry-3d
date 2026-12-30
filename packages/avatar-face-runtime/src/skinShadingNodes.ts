@@ -1,5 +1,6 @@
 import {
-  ClampToEdgeWrapping, DataTexture, LinearFilter, LinearSRGBColorSpace, RGBAFormat, UnsignedByteType, Vector4,
+  ClampToEdgeWrapping, CompressedTexture, DataTexture, LinearFilter, LinearSRGBColorSpace, RGBAFormat,
+  UnsignedByteType, Vector4,
   type Node, type Texture,
 } from 'three/webgpu';
 import {
@@ -11,6 +12,261 @@ import type { AvatarFacialMark, AvatarSkinUndertone } from './avatarRecipe.ts';
 
 export const PRE_INTEGRATED_SKIN_LUT_SIZE = 64;
 export const PRE_INTEGRATED_SKIN_MIN_RADIUS_MM = 2.5;
+
+/** Hard runtime cap on Explorer cosmetic/scar decal mip-0 resolution (<= 88 KiB 8bpp resident VRAM). */
+export const COSMETIC_DECAL_MAX_SIZE = 256;
+export const COSMETIC_DECAL_MAX_RESIDENT_VRAM_BYTES = 88 * 1024;
+
+const KTX2_MAGIC_BYTES = [0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+
+/** Compute conservative 8bpp block-compressed (UASTC/BC7/ASTC-4x4) GPU resident mip-chain VRAM in bytes. */
+export function computeKtx2ResidentBlock8bppBytes(
+  width: number,
+  height: number,
+  levels = Math.floor(Math.log2(Math.max(1, width, height))) + 1,
+): number {
+  if (!(width > 0) || !(height > 0) || !(levels > 0)) return 0;
+  let total = 0;
+  for (let i = 0; i < levels; i++) {
+    const mipW = Math.max(1, width >> i);
+    const mipH = Math.max(1, height >> i);
+    total += Math.ceil(mipW / 4) * Math.ceil(mipH / 4) * 16;
+  }
+  return total;
+}
+
+/**
+ * Strip oversized top mip level(s) from a raw KTX2 buffer (e.g. 512px -> 256px) without
+ * recompression so GPU uploads stay <= 256px and <= 88 KiB resident VRAM (8bpp full mip chain).
+ * Returns the original Uint8Array unchanged when already within maxSize.
+ */
+export function capCosmeticDecalKtx2Bytes(
+  bytes: Uint8Array,
+  maxSize = COSMETIC_DECAL_MAX_SIZE,
+): Uint8Array {
+  if (!Number.isInteger(maxSize) || maxSize < 4) {
+    throw new RangeError(`Expected integer maxSize >= 4, got ${maxSize}`);
+  }
+  if (bytes.byteLength < 80) {
+    throw new Error(`Invalid KTX2 buffer: too short (${bytes.byteLength} bytes)`);
+  }
+  for (let i = 0; i < KTX2_MAGIC_BYTES.length; i++) {
+    if (bytes[i] !== KTX2_MAGIC_BYTES[i]) {
+      throw new Error('Invalid KTX2 magic in cosmetic decal buffer');
+    }
+  }
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const width = view.getUint32(20, true);
+  const height = view.getUint32(24, true);
+  const depth = view.getUint32(28, true);
+  const layers = view.getUint32(32, true);
+  const faces = view.getUint32(36, true);
+  const levelCount = view.getUint32(40, true);
+  const supercompression = view.getUint32(44, true);
+  const dfdOffset = view.getUint32(48, true);
+  const dfdLength = view.getUint32(52, true);
+  const kvdOffset = view.getUint32(56, true);
+  const kvdLength = view.getUint32(60, true);
+  const sgdLength = Number(view.getBigUint64(72, true));
+
+  if (width <= 0 || height <= 0 || depth !== 0 || faces !== 1 || (layers !== 0 && layers !== 1)) {
+    throw new Error(`Expected 2D KTX2 texture for cosmetic decal, got ${width}x${height}`);
+  }
+  if (width <= maxSize && height <= maxSize) {
+    return bytes;
+  }
+  if (sgdLength !== 0) {
+    throw new Error('Cannot drop top mip levels from KTX2 with non-empty supercompression global data');
+  }
+  if (levelCount < 2 || 80 + levelCount * 24 > bytes.byteLength) {
+    throw new Error(`KTX2 cosmetic decal (${width}x${height}) has no <= ${maxSize}px mip chain to promote`);
+  }
+
+  let dropLevels = 0;
+  while (
+    dropLevels < levelCount
+    && (Math.max(1, width >> dropLevels) > maxSize || Math.max(1, height >> dropLevels) > maxSize)
+  ) {
+    dropLevels++;
+  }
+  if (dropLevels >= levelCount) {
+    throw new Error(`KTX2 cosmetic decal (${width}x${height}) has no mip level <= ${maxSize}px`);
+  }
+
+  const newWidth = Math.max(1, width >> dropLevels);
+  const newHeight = Math.max(1, height >> dropLevels);
+  const newLevelCount = levelCount - dropLevels;
+  if (dfdOffset < 80 + levelCount * 24 || dfdLength < 16 || dfdOffset + dfdLength > bytes.byteLength) {
+    throw new Error('Invalid KTX2 DFD bounds in cosmetic decal');
+  }
+  if (kvdLength > 0 && (kvdOffset < dfdOffset + dfdLength || kvdOffset + kvdLength > bytes.byteLength)) {
+    throw new Error('Invalid KTX2 KVD bounds in cosmetic decal');
+  }
+
+  const kept: Array<{
+    newIndex: number;
+    oldOffset: number;
+    byteLength: number;
+    uncompressedByteLength: number;
+    newOffset: number;
+  }> = [];
+  for (let i = dropLevels; i < levelCount; i++) {
+    const entryOffset = 80 + i * 24;
+    const oldOffset = Number(view.getBigUint64(entryOffset, true));
+    const byteLength = Number(view.getBigUint64(entryOffset + 8, true));
+    const uncompressedByteLength = Number(view.getBigUint64(entryOffset + 16, true));
+    if (byteLength <= 0 || oldOffset < 80 + levelCount * 24 || oldOffset + byteLength > bytes.byteLength) {
+      throw new Error(`Invalid KTX2 mip level ${i} byte range`);
+    }
+    kept.push({
+      newIndex: i - dropLevels,
+      oldOffset,
+      byteLength,
+      uncompressedByteLength,
+      newOffset: 0,
+    });
+  }
+
+  const newDfdOffset = 80 + newLevelCount * 24;
+  const newKvdOffset = kvdLength > 0 ? newDfdOffset + dfdLength : 0;
+  let cursor = newDfdOffset + dfdLength + kvdLength;
+  const levelAlign = supercompression === 0 ? 16 : 1;
+
+  // Preserve original ascending payload order (smallest mip first for Zstd toktx outputs).
+  const byOrder = [...kept].sort((a, b) => a.oldOffset - b.oldOffset);
+  for (const item of byOrder) {
+    if (levelAlign > 1) {
+      const rem = cursor % levelAlign;
+      if (rem !== 0) cursor += levelAlign - rem;
+    }
+    item.newOffset = cursor;
+    cursor += item.byteLength;
+  }
+
+  const out = new Uint8Array(cursor);
+  out.set(bytes.subarray(0, 80), 0);
+  const outView = new DataView(out.buffer, out.byteOffset, out.byteLength);
+  outView.setUint32(20, newWidth, true);
+  outView.setUint32(24, newHeight, true);
+  outView.setUint32(40, newLevelCount, true);
+  outView.setUint32(48, newDfdOffset, true);
+  outView.setUint32(56, newKvdOffset, true);
+  outView.setBigUint64(64, 0n, true);
+  outView.setBigUint64(72, 0n, true);
+
+  for (const item of kept) {
+    const entryOffset = 80 + item.newIndex * 24;
+    outView.setBigUint64(entryOffset, BigInt(item.newOffset), true);
+    outView.setBigUint64(entryOffset + 8, BigInt(item.byteLength), true);
+    outView.setBigUint64(entryOffset + 16, BigInt(item.uncompressedByteLength), true);
+  }
+  out.set(bytes.subarray(dfdOffset, dfdOffset + dfdLength), newDfdOffset);
+  if (kvdLength > 0) {
+    out.set(bytes.subarray(kvdOffset, kvdOffset + kvdLength), newKvdOffset);
+  }
+  for (const item of byOrder) {
+    out.set(bytes.subarray(item.oldOffset, item.oldOffset + item.byteLength), item.newOffset);
+  }
+  return out;
+}
+
+function boxDownsampleRgba8Half(
+  src: Uint8Array,
+  width: number,
+  height: number,
+): { data: Uint8Array; width: number; height: number } {
+  const nextW = Math.max(1, width >> 1);
+  const nextH = Math.max(1, height >> 1);
+  const dst = new Uint8Array(nextW * nextH * 4);
+  for (let y = 0; y < nextH; y++) {
+    const y0 = y * 2;
+    const y1 = Math.min(height - 1, y0 + 1);
+    for (let x = 0; x < nextW; x++) {
+      const x0 = x * 2;
+      const x1 = Math.min(width - 1, x0 + 1);
+      const i00 = (y0 * width + x0) * 4;
+      const i10 = (y0 * width + x1) * 4;
+      const i01 = (y1 * width + x0) * 4;
+      const i11 = (y1 * width + x1) * 4;
+      const outIdx = (y * nextW + x) * 4;
+      for (let c = 0; c < 4; c++) {
+        dst[outIdx + c] = Math.round((src[i00 + c]! + src[i10 + c]! + src[i01 + c]! + src[i11 + c]!) * 0.25);
+      }
+    }
+  }
+  return { data: dst, width: nextW, height: nextH };
+}
+
+/**
+ * Enforce the <= 256px mip-0 cosmetic decal cap in place (zero texture.clone(), zero duplicate GPU textures)
+ * so Explorer stays <= 88 KiB resident VRAM even when callers pass a full 512px KTX2Loader CompressedTexture.
+ */
+export function enforceCosmeticDecalMaxSize<T extends Texture>(
+  map: T,
+  maxSize = COSMETIC_DECAL_MAX_SIZE,
+): T {
+  if (!Number.isInteger(maxSize) || maxSize < 4) {
+    throw new RangeError(`Expected integer maxSize >= 4, got ${maxSize}`);
+  }
+  const mips = Array.isArray(map.mipmaps) ? (map.mipmaps as Array<{ width?: number; height?: number; data?: ArrayBufferView }>) : [];
+  if (map instanceof CompressedTexture || ('isCompressedTexture' in map && (map as { isCompressedTexture?: boolean }).isCompressedTexture)) {
+    if (mips.length > 0) {
+      const top = mips[0]!;
+      const topW = top.width ?? (map.image as { width?: number } | undefined)?.width ?? 0;
+      const topH = top.height ?? (map.image as { height?: number } | undefined)?.height ?? 0;
+      if (topW > maxSize || topH > maxSize) {
+        const keepIdx = mips.findIndex(
+          m => typeof m.width === 'number' && typeof m.height === 'number' && m.width <= maxSize && m.height <= maxSize,
+        );
+        if (keepIdx < 0) {
+          throw new RangeError(
+            `cosmeticDecalMap (${topW}x${topH}) exceeds ${maxSize}px max size and has no <= ${maxSize}px mip level`,
+          );
+        }
+        mips.splice(0, keepIdx);
+        const promoted = mips[0]!;
+        map.image = { width: promoted.width!, height: promoted.height! };
+        map.needsUpdate = true;
+      }
+      const finalW = mips[0]!.width ?? 0;
+      const finalH = mips[0]!.height ?? 0;
+      if (maxSize <= COSMETIC_DECAL_MAX_SIZE && computeKtx2ResidentBlock8bppBytes(finalW, finalH, mips.length) > COSMETIC_DECAL_MAX_RESIDENT_VRAM_BYTES) {
+        throw new RangeError(
+          `cosmeticDecalMap (${finalW}x${finalH}, ${mips.length} mips) exceeds ${COSMETIC_DECAL_MAX_RESIDENT_VRAM_BYTES} B resident VRAM cap`,
+        );
+      }
+    }
+    return map;
+  }
+
+  const img = map.image as { width?: number; height?: number; data?: ArrayBufferView } | null | undefined;
+  const imgW = img?.width ?? 0;
+  const imgH = img?.height ?? 0;
+  if (img && (imgW > maxSize || imgH > maxSize)) {
+    if (img.data instanceof Uint8Array && img.data.byteLength === imgW * imgH * 4) {
+      let curData: Uint8Array = img.data;
+      let curW = imgW;
+      let curH = imgH;
+      while (curW > maxSize || curH > maxSize) {
+        const next = boxDownsampleRgba8Half(curData, curW, curH);
+        curData = next.data;
+        curW = next.width;
+        curH = next.height;
+      }
+      img.data = curData;
+      img.width = curW;
+      img.height = curH;
+      if (mips.length > 0) mips.length = 0;
+      map.needsUpdate = true;
+      return map;
+    }
+    throw new RangeError(
+      `cosmeticDecalMap (${imgW}x${imgH}) exceeds ${maxSize}px max size and cannot drop mip-0 in place`,
+    );
+  }
+  return map;
+}
 
 /** Signed undertone scalar: cool (-1), neutral (0), warm (+1). */
 export const SKIN_UNDERTONE_VALUE: Readonly<Record<AvatarSkinUndertone, number>> = Object.freeze({

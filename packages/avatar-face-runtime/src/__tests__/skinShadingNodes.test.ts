@@ -11,12 +11,14 @@ import {
 } from 'three/webgpu';
 import { lights } from 'three/tsl';
 import {
-  ARKIT_COUNT, ARKIT_INDEX, AvatarMaterial, DEFAULT_FACIAL_MARK_UV_OFFSET,
+  ARKIT_COUNT, ARKIT_INDEX, AvatarMaterial, COSMETIC_DECAL_MAX_RESIDENT_VRAM_BYTES,
+  COSMETIC_DECAL_MAX_SIZE, DEFAULT_FACIAL_MARK_UV_OFFSET,
   EXPLORER_WRINKLE_CHANNELS, FACIAL_MARK_INDEX, FACIAL_MARK_UV_BOXES, PORTRAIT_WRINKLE_CHANNELS,
   PRE_INTEGRATED_SKIN_LUT_SIZE, RealisticSkinMaterial, SKIN_UNDERTONE_VALUE,
+  capCosmeticDecalKtx2Bytes, computeKtx2ResidentBlock8bppBytes,
   computeWrinkleWeightsFromArkitAndAge, createAvatarMaterial, createPreIntegratedSkinLutTexture,
-  createRealisticSkinMaterial, getSharedPreIntegratedSkinLutTexture, resolveFacialMarkIndex,
-  resolveSkinUndertoneValue, resolveWrinkleChannelOrder,
+  createRealisticSkinMaterial, enforceCosmeticDecalMaxSize, getSharedPreIntegratedSkinLutTexture,
+  resolveFacialMarkIndex, resolveSkinUndertoneValue, resolveWrinkleChannelOrder,
 } from '../index.ts';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
@@ -347,7 +349,7 @@ describe('AvatarMaterial lean realistic head WGSL and live skinDetails controls'
 
     // Every new live uniform is compiled and bound directly to the material instance.
     for (const key of [
-      'uSkinSssStrength', 'uSkinUndertone', 'uMicroPoreStrength', 'uMicroPoreTiling',
+      'uSkinSssStrength', 'uSkinUndertone', 'uMicroPoreEnabled', 'uMicroPoreStrength', 'uMicroPoreTiling',
       'uWrinkleWeights', 'uWrinkleStrength', 'uFreckles', 'uLipTintColor', 'uLipTintStrength',
       'uEyeAccentStrength', 'uBlushStrength', 'uFacialMarkIndex', 'uFacialMarkUvOffset',
     ] as const) {
@@ -419,13 +421,21 @@ describe('AvatarMaterial lean realistic head WGSL and live skinDetails controls'
     expect(customHead.uWrinkleWeights.value.z).toBeCloseTo(0.2, 6);
     customHead.dispose();
 
-    // Standard-tier pore toggle strips microPoreMap sampling completely while preserving wrinkles & decals.
+    // Standard <-> Ultra pore toggle gates strictly via uMicroPoreEnabled with 0 needsUpdate / 0 shader recompiles.
+    const versionBeforePoreToggle = head.version;
+    const normalNodeBeforeToggle = head.normalNode;
+    const strengthBeforeToggle = head.uMicroPoreStrength.value;
     head.setMicroPoreEnabled(false);
-    const stdCode = compileWgsl(head);
-    expect(stdCode.textureName(microPoreMap)).toBeUndefined();
-    expect(stdCode.fragment).not.toContain('textureSampleGrad(');
-    expect(stdCode.textureName(wrinkleMap)).toBeDefined();
-    expect(stdCode.textureName(cosmeticDecalMap)).toBeDefined();
+    expect(head.microPoreEnabled).toBe(false);
+    expect(head.uMicroPoreEnabled.value).toBe(0);
+    expect(head.uMicroPoreStrength.value).toBe(strengthBeforeToggle);
+    expect(head.version).toBe(versionBeforePoreToggle);
+    expect(head.normalNode).toBe(normalNodeBeforeToggle);
+    head.setMicroPoreEnabled(true);
+    expect(head.microPoreEnabled).toBe(true);
+    expect(head.uMicroPoreEnabled.value).toBe(1);
+    expect(head.version).toBe(versionBeforePoreToggle);
+    expect(head.normalNode).toBe(normalNodeBeforeToggle);
 
     // Non-head-skin-iris garment/armor materials never sample the SSS LUT (0 armor SSS bleed).
     const armor = createAvatarMaterial({
@@ -448,5 +458,64 @@ describe('AvatarMaterial lean realistic head WGSL and live skinDetails controls'
     for (const spy of cloneSpies) expect(spy).not.toHaveBeenCalled();
     head.dispose();
     armor.dispose();
+  });
+
+  it('enforces <= 256px / <= 88 KiB cosmetic decal VRAM cap in both KTX2 pre-transcode and AvatarMaterial runtime loader', () => {
+    // 1. Pre-transcode KTX2 mip-0 stripper drops the real 512px head_cosmetic_decal.ktx2 to 256px (<= 88 KiB 8bpp).
+    const realPath = resolve(REPO_ROOT, 'assets-library/bases/protagonist-human/head_cosmetic_decal.ktx2');
+    const raw = new Uint8Array(readFileSync(realPath));
+    const capped = capCosmeticDecalKtx2Bytes(raw);
+    const view = new DataView(capped.buffer, capped.byteOffset, capped.byteLength);
+    expect(view.getUint32(20, true)).toBe(COSMETIC_DECAL_MAX_SIZE);
+    expect(view.getUint32(24, true)).toBe(COSMETIC_DECAL_MAX_SIZE);
+    expect(view.getUint32(40, true)).toBe(9);
+    const residentBytes = computeKtx2ResidentBlock8bppBytes(256, 256, 9);
+    expect(residentBytes).toBe(87408);
+    expect(residentBytes).toBeLessThanOrEqual(COSMETIC_DECAL_MAX_RESIDENT_VRAM_BYTES);
+    // Every kept Zstd mip level retains valid Zstd frame magic (0xfd2fb528).
+    for (let lv = 0; lv < 9; lv++) {
+      const offset = Number(view.getBigUint64(80 + lv * 24, true));
+      expect(view.getUint32(offset, true)).toBe(0xfd2fb528);
+    }
+    // Idempotent when already <= 256px.
+    expect(capCosmeticDecalKtx2Bytes(capped)).toBe(capped);
+
+    // 2. Runtime AvatarMaterial automatically drops mip-0 on an unstripped 512px CompressedTexture without caller cooperation.
+    const mipChain = Array.from({ length: 10 }, (_, lv) => {
+      const dim = Math.max(1, 512 >> lv);
+      const blocks = Math.ceil(dim / 4) * Math.ceil(dim / 4);
+      return { width: dim, height: dim, data: new Uint8Array(blocks * 16) };
+    });
+    const full512 = new CompressedTexture(mipChain, 512, 512, RGBA_BPTC_Format);
+    const cloneSpy = vi.spyOn(full512, 'clone');
+    const mat = createAvatarMaterial({
+      tintMode: 'head-skin-iris',
+      cosmeticDecalMap: full512,
+      liveRegions: false,
+    });
+    expect(mat.cosmeticDecalMap).toBe(full512);
+    expect(full512.mipmaps).toHaveLength(9);
+    expect(full512.mipmaps[0]).toMatchObject({ width: 256, height: 256 });
+    expect(full512.image).toMatchObject({ width: 256, height: 256 });
+    expect(computeKtx2ResidentBlock8bppBytes(256, 256, full512.mipmaps.length)).toBeLessThanOrEqual(
+      COSMETIC_DECAL_MAX_RESIDENT_VRAM_BYTES,
+    );
+    expect(cloneSpy).not.toHaveBeenCalled();
+    mat.dispose();
+
+    // 3. Rejects an oversized single-mip CompressedTexture that lacks a <= 256px mip level.
+    const single512 = new CompressedTexture(
+      [{ width: 512, height: 512, data: new Uint8Array(128 * 128 * 16) }],
+      512,
+      512,
+      RGBA_BPTC_Format,
+    );
+    expect(() => enforceCosmeticDecalMaxSize(single512)).toThrow(/256px/);
+
+    // 4. Automatically box-downsamples a raw 512px RGBA8 DataTexture to 256px in place.
+    const raw512 = linearRgbaTile(512);
+    enforceCosmeticDecalMaxSize(raw512);
+    expect(raw512.image).toMatchObject({ width: 256, height: 256 });
+    expect((raw512.image.data as Uint8Array).byteLength).toBe(256 * 256 * 4);
   });
 });

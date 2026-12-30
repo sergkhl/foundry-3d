@@ -14,6 +14,7 @@ import portrait_qa
 from anatomy import load
 from avatar_rig_kit._face3d import ARKIT_NAMES
 from avatar_rig_kit._tooling import image_bytes, read_glb, read_primitive
+from avatar_rig_kit._weights import Skeleton
 from avatar_rig_kit.armpit_qa import (
     _ktx_rgba8,
     _prepare_audit,
@@ -26,7 +27,6 @@ from avatar_rig_kit.armpit_qa import (
 from avatar_rig_kit.bust_baker import _resident
 from avatar_rig_kit.cage_baker import verify_linear_uastc_tint_mask
 from avatar_rig_kit.normalize_humanoid_rig import audit_document
-from avatar_rig_kit.pis_weights import Skeleton
 from avatar_rig_kit.scalp_cap_baker import verify_scalp_cap
 from avatar_rig_kit.trait_basis import (
     ALL_SOCKETS,

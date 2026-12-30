@@ -17,11 +17,13 @@ export interface VerifyBudgetOptions {
   maxTriangles?: number;
   maxSplitHeadVertices?: number;
   maxSplitHeadMorphVramMiB?: number;
+  maxHairMorphVramMiB?: number;
   requireVrmCore?: boolean;
   requireKhrCharacter?: boolean;
   requireMeshopt?: boolean;
   requireRigidSocket?: boolean;
   requireHatTuckMorph?: boolean;
+  requireGoggleTuckMorph?: boolean;
   expectedTextureFormat?: 'ktx2' | 'webp' | 'any';
   expectedPreset?: PackPresetName;
   expectedMaxTextureSize?: number;
@@ -173,65 +175,142 @@ function validateRigidSocketBudget(
   }
 }
 
-function validateHatTuckMorphBudget(
-  json: Record<string, unknown>,
+const DEFAULT_HAIR_MORPH_MAX_VRAM_MIB = 2.0;
+
+function validateNamedTuckTarget(
+  meshLabel: string,
+  prims: unknown[],
+  targetName: 'hatTuck' | 'goggleTuck',
+  targetIdx: number,
+  reason: string,
   errors: string[],
 ): void {
-  const rawMeshes = Array.isArray(json.meshes) ? json.meshes : [];
-  const hairMesh = rawMeshes.find((m): m is Record<string, unknown> => isRecord(m) && m.name === 'Body_Hair');
-  if (!hairMesh) {
-    errors.push('GLB is missing required mesh "Body_Hair" (requireHatTuckMorph=true).');
-    return;
-  }
-
-  const prims = Array.isArray(hairMesh.primitives) ? hairMesh.primitives : [];
-  if (prims.length === 0) {
-    errors.push('Mesh "Body_Hair" has no primitives (requireHatTuckMorph=true).');
-    return;
-  }
-
-  for (let pi = 0; pi < prims.length; pi++) {
-    const prim = prims[pi];
-    const attrs = isRecord(prim) && isRecord(prim.attributes) ? prim.attributes : null;
-    if (!attrs || typeof attrs._PROXY_NORMAL !== 'number') {
-      errors.push(
-        `Mesh "Body_Hair" primitive[${pi}] is missing required "_PROXY_NORMAL" vertex attribute (requireHatTuckMorph=true).`,
-      );
-    }
-  }
-
-  const targetNames =
-    isRecord(hairMesh.extras) && Array.isArray(hairMesh.extras.targetNames)
-      ? hairMesh.extras.targetNames
-      : null;
-  const hatTuckIdx = targetNames ? targetNames.indexOf('hatTuck') : -1;
-  if (hatTuckIdx < 0) {
-    errors.push(
-      'Mesh "Body_Hair" is missing "hatTuck" in mesh.extras.targetNames (requireHatTuckMorph=true).',
-    );
-    return;
-  }
-
   for (let pi = 0; pi < prims.length; pi++) {
     const prim = prims[pi];
     const targets = isRecord(prim) && Array.isArray(prim.targets) ? prim.targets : [];
-    const hatTarget = targets[hatTuckIdx];
-    if (!isRecord(hatTarget)) {
+    const target = targets[targetIdx];
+    if (!isRecord(target)) {
       errors.push(
-        `Mesh "Body_Hair" primitive[${pi}] is missing morph target[${hatTuckIdx}] ("hatTuck") (requireHatTuckMorph=true).`,
+        `Mesh "${meshLabel}" primitive[${pi}] is missing morph target[${targetIdx}] ("${targetName}") (${reason}).`,
       );
       continue;
     }
-    const targetSemantics = Object.keys(hatTarget).sort();
+    const targetSemantics = Object.keys(target).sort();
     if (
       targetSemantics.length !== 1 ||
       targetSemantics[0] !== 'POSITION' ||
-      typeof hatTarget.POSITION !== 'number'
+      typeof target.POSITION !== 'number'
     ) {
       errors.push(
-        `Mesh "Body_Hair" primitive[${pi}] "hatTuck" morph target must be POSITION-only, found [${targetSemantics.join(', ')}] (requireHatTuckMorph=true).`,
+        `Mesh "${meshLabel}" primitive[${pi}] "${targetName}" morph target must be POSITION-only, found [${targetSemantics.join(', ')}] (${reason}).`,
       );
     }
+  }
+}
+
+function validateHatTuckMorphBudget(
+  json: Record<string, unknown>,
+  morphMeshes: readonly SplitHeadMetrics[],
+  options: VerifyBudgetOptions,
+  errors: string[],
+): void {
+  const requireHat = options.requireHatTuckMorph === true;
+  const requireGoggle = options.requireGoggleTuckMorph === true;
+  const maxHairMorphVramMiB = options.maxHairMorphVramMiB ?? DEFAULT_HAIR_MORPH_MAX_VRAM_MIB;
+  const rawMeshes = Array.isArray(json.meshes) ? json.meshes : [];
+  const checkedMorphBudgetMeshes = new Set<string>();
+
+  const enforceHairMorphVramBudget = (meshName: string, reason: string): void => {
+    if (checkedMorphBudgetMeshes.has(meshName)) return;
+    checkedMorphBudgetMeshes.add(meshName);
+    const metrics = morphMeshes.find((m) => m.meshName === meshName);
+    if (metrics && metrics.morphVramMiB > maxHairMorphVramMiB) {
+      errors.push(
+        `Mesh "${meshName}" morph VRAM ${metrics.morphVramMiB.toFixed(3)} MiB exceeds hair morph budget ${maxHairMorphVramMiB} MiB (${reason}).`,
+      );
+    }
+  };
+
+  if (requireHat || requireGoggle) {
+    const reason = requireHat && requireGoggle
+      ? 'requireHatTuckMorph=true, requireGoggleTuckMorph=true'
+      : requireGoggle
+        ? 'requireGoggleTuckMorph=true'
+        : 'requireHatTuckMorph=true';
+    const hairMesh = rawMeshes.find((m): m is Record<string, unknown> => isRecord(m) && m.name === 'Body_Hair');
+    if (!hairMesh) {
+      errors.push(`GLB is missing required mesh "Body_Hair" (${reason}).`);
+    } else {
+      const prims = Array.isArray(hairMesh.primitives) ? hairMesh.primitives : [];
+      if (prims.length === 0) {
+        errors.push(`Mesh "Body_Hair" has no primitives (${reason}).`);
+      } else {
+        for (let pi = 0; pi < prims.length; pi++) {
+          const prim = prims[pi];
+          const attrs = isRecord(prim) && isRecord(prim.attributes) ? prim.attributes : null;
+          if (!attrs || typeof attrs._PROXY_NORMAL !== 'number') {
+            errors.push(
+              `Mesh "Body_Hair" primitive[${pi}] is missing required "_PROXY_NORMAL" vertex attribute (${reason}).`,
+            );
+          }
+        }
+
+        const targetNames =
+          isRecord(hairMesh.extras) && Array.isArray(hairMesh.extras.targetNames)
+            ? hairMesh.extras.targetNames
+            : null;
+        const hatTuckIdx = targetNames ? targetNames.indexOf('hatTuck') : -1;
+        const goggleTuckIdx = targetNames ? targetNames.indexOf('goggleTuck') : -1;
+
+        if (requireHat) {
+          if (hatTuckIdx < 0) {
+            errors.push(
+              'Mesh "Body_Hair" is missing "hatTuck" in mesh.extras.targetNames (requireHatTuckMorph=true).',
+            );
+          } else {
+            validateNamedTuckTarget('Body_Hair', prims, 'hatTuck', hatTuckIdx, 'requireHatTuckMorph=true', errors);
+          }
+        }
+
+        if (requireGoggle) {
+          if (goggleTuckIdx < 0) {
+            errors.push(
+              'Mesh "Body_Hair" is missing "goggleTuck" in mesh.extras.targetNames (requireGoggleTuckMorph=true).',
+            );
+          } else {
+            validateNamedTuckTarget(
+              'Body_Hair',
+              prims,
+              'goggleTuck',
+              goggleTuckIdx,
+              'requireGoggleTuckMorph=true',
+              errors,
+            );
+          }
+        } else if (goggleTuckIdx >= 0) {
+          validateNamedTuckTarget('Body_Hair', prims, 'goggleTuck', goggleTuckIdx, 'goggleTuck present', errors);
+        }
+
+        enforceHairMorphVramBudget('Body_Hair', reason);
+      }
+    }
+  }
+
+  // Always enforce POSITION-only and morph VRAM budget whenever goggleTuck is present on any mesh.
+  for (let mi = 0; mi < rawMeshes.length; mi++) {
+    const mesh = rawMeshes[mi];
+    if (!isRecord(mesh)) continue;
+    const meshName = typeof mesh.name === 'string' && mesh.name.length > 0 ? mesh.name : `mesh_${mi}`;
+    if (meshName === 'Body_Hair' && (requireHat || requireGoggle)) continue;
+    const targetNames =
+      isRecord(mesh.extras) && Array.isArray(mesh.extras.targetNames)
+        ? mesh.extras.targetNames
+        : null;
+    const goggleTuckIdx = targetNames ? targetNames.indexOf('goggleTuck') : -1;
+    if (goggleTuckIdx < 0) continue;
+    const prims = Array.isArray(mesh.primitives) ? mesh.primitives : [];
+    validateNamedTuckTarget(meshName, prims, 'goggleTuck', goggleTuckIdx, 'goggleTuck present', errors);
+    enforceHairMorphVramBudget(meshName, 'goggleTuck present');
   }
 }
 
@@ -616,9 +695,7 @@ export async function verifyGlbBytes(
   if (options.requireRigidSocket) {
     validateRigidSocketBudget(json, skins.length, jointsAttributeSet, errors);
   }
-  if (options.requireHatTuckMorph) {
-    validateHatTuckMorphBudget(json, errors);
-  }
+  validateHatTuckMorphBudget(json, morphMeshes, options, errors);
 
   const customAttributes = [...customAttributeSet].sort();
 

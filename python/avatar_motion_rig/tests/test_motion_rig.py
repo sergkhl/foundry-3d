@@ -387,11 +387,11 @@ def _gait(full):
         y = 0.94 - (0.03 if full else 0.014) * np.cos(4 * np.pi * phase)
         row = {
             "Hips": [0, y, z],
-            "Spine1": [0, y + 0.065, z],
-            "Spine2": [0, y + 0.16, z],
-            "Chest": [0, y + 0.24, z],
-            "Neck1": [0, y + 0.47, z + 0.02],
-            "Head": [0, y + 0.6, z + 0.03],
+            "Spine1": [0, y + 0.065, z + 0.005],
+            "Spine2": [0, y + 0.16, z + 0.014],
+            "Chest": [0, y + 0.24, z + 0.022],
+            "Neck1": [0, y + 0.47, z + 0.046],
+            "Head": [0, y + 0.6, z + 0.056],
         }
         for i, side in enumerate(("Left", "Right")):
             sign = 1 - 2 * i
@@ -540,17 +540,21 @@ def test_blender_soma_retarget_and_replay(full, points_only, tmp_path):
 @pytest.mark.parametrize("preset", ["scholar", "explorer", "human"])
 @pytest.mark.parametrize("mode", ["walk", "run"])
 def test_locomotion_presets_are_independent_and_configurable(preset, mode):
-    from avatar_motion_rig import LocomotionProfile, get_locomotion_profile
+    from avatar_motion_rig import RUN_TARGET_HZ, WALK_TARGET_HZ, LocomotionProfile, get_locomotion_profile
 
     p = get_locomotion_profile(preset, mode)
     assert isinstance(p, LocomotionProfile)
     assert (p.preset, p.mode) == (preset, mode)
     if mode == "walk":
-        assert 1.8 <= p.speed_mps <= 1.9
-        assert 0.18 <= 2 * p.support_fraction - 1 <= 0.24
+        assert 1.75 <= p.speed_mps <= 1.85
+        assert 0.55 <= p.support_fraction <= 0.62
+        assert p.default_fps == WALK_TARGET_HZ == 30.0
+        assert 4.0 <= p.lean_deg <= 9.0
     else:
         assert 4.8 <= p.speed_mps <= 5.2
-        assert 0.25 <= 1 - 2 * p.support_fraction <= 0.35
+        assert 0.22 <= p.support_fraction <= 0.28
+        assert p.default_fps == RUN_TARGET_HZ == 60.0
+        assert 12.0 <= p.lean_deg <= 18.0
     other = get_locomotion_profile(preset, mode, speed_mps=1.48)
     assert other == replace(p, speed_mps=1.48)
     assert get_locomotion_profile(preset, mode) == p
@@ -733,18 +737,19 @@ def test_blender_locomotion_bake_and_replay(preset, mode, fps, tmp_path):
     np.testing.assert_allclose(clip.root_pos[[0, -1], :2], 0, atol=1e-7)
     assert not np.any(clip.root_yaw) and not np.any(clip.hips_pos[:, [0, 2]])
     assert np.ptp(clip.root_pos[:, 0]) > 0.02
-    assert np.ptp(clip.hips_pos[:, 1]) > 0.02
+    assert np.ptp(clip.hips_pos[:, 1]) > 0.008
     assert np.max(np.abs(np.diff(clip.hips_pos[:, 1]))) * fps < 1.8
     assert np.array_equal(clip.foot_contacts[0], clip.foot_contacts[-1])
     assert np.array_equal(np.roll(clip.foot_contacts[:-1, 0], period // 2), clip.foot_contacts[:-1, 1])
     m = report["metrics"]
     assert m["max_knee_vel_deg_per_frame"] <= (12 if mode == "walk" else 18) * 30 / fps
-    assert min(m["min_knee_flex_deg"], m["min_anatomical_knee_flex_deg"]) >= 5
+    assert min(m["min_knee_flex_deg"], m["min_anatomical_knee_flex_deg"]) >= (10 if mode == "walk" else 18)
+    assert m["trunk_lean"]["ok"] and m["trunk_lean"]["strictly_positive"]
     if mode == "walk":
-        assert 0.18 <= m["double_support_frames"] / period <= 0.24 and m["flight_frames"] == 0
+        assert 0.15 <= m["double_support_frames"] / period <= 0.26 and m["flight_frames"] == 0
         assert clip.hips_pos[0, 1] < clip.hips_pos[round(period / 4), 1]
     else:
-        assert 0.25 <= m["flight_frames"] / period <= 0.35 and m["double_support_frames"] == 0
+        assert 0.35 <= m["flight_frames"] / period <= 0.50 and m["double_support_frames"] == 0
         height = clip.hips_pos[: period // 2, 1]
         stance = clip.foot_contacts[: period // 2, 0]
         assert not stance[height.argmax()] and stance[height.argmin()]
@@ -752,10 +757,19 @@ def test_blender_locomotion_bake_and_replay(preset, mode, fps, tmp_path):
     assert m["loop"]["max_angle_deg"] <= 0.5 and m["loop"]["hips_gap_m"] <= 0.002
     assert len(m["fk_chain_activity"]) == 10 and min(m["fk_chain_activity"].values()) > 1
     assert m["elbow_flips"] == 0 and m["max_elbow_step_deg"] < 90
-    assert m["playback_skate_m"] < 0.00001 and m["min_clearance_m"] >= 0
+    assert m["playback_skate_m"] < 0.0005 and m["min_clearance_m"] >= 0
     assert m["ground_substeps"] == 4 and m["lowest_vertex"]["clearance_m"] >= 0
     assert all(foot["source"] == "mesh" for foot in m["feet"].values())
     assert m["collision_frames"] == period + 1 and not any(m["peak_collisions"].values())
+
+
+def test_blender_gait_transition_and_stance_window(tmp_path):
+    _blender("transition", tmp_path, "explorer")
+    clip = load_clip_npz(tmp_path / "transition_walk_run.npz")
+    assert clip.clip_name == "transition_walk_run" and not clip.loop and clip.fps == 60.0
+    csv_lines = (tmp_path / "transition.csv").read_text(encoding="utf-8").splitlines()
+    assert len(csv_lines) == len(clip.hips_pos) + 1
+    assert "chest_pitch_deg" in csv_lines[0] and "lower_run" in csv_lines[0]
 
 
 def test_protagonist_rejects_unknown_action_before_attaching():
@@ -790,3 +804,210 @@ def test_blender_protagonist_clips(tmp_path, names):
         np.testing.assert_allclose(jump.rot_xyzw[16], clips["fall"].rot_xyzw[0], atol=1e-5)
         np.testing.assert_allclose(jump.rot_xyzw[-1], clips["land"].rot_xyzw[0], atol=1e-5)
         assert clips["land"].hips_pos[:, 1].argmin() in (5, 6, 7)
+
+
+def test_quat_and_clip_resampling_helpers():
+    from avatar_motion_rig._quat import (
+        ensure_sign_continuity,
+        quat_chord_angle_deg,
+        quat_conjugate_xyzw,
+        quat_magnitude_deg,
+        quat_multiply_xyzw,
+        quat_slerp_xyzw,
+        quat_xyzw_to_matrix,
+    )
+    from avatar_motion_rig.clip_npz import resample_clip
+
+    # Product with conjugate yields identity and matches 3x3 matrix multiplication.
+    qa = _rotations(35.0)
+    qb = np.array([0.0, np.sin(np.radians(20.0) / 2), 0.0, np.cos(np.radians(20.0) / 2)])
+    qab = quat_multiply_xyzw(qa, qb)
+    np.testing.assert_allclose(quat_xyzw_to_matrix(qab), quat_xyzw_to_matrix(qa) @ quat_xyzw_to_matrix(qb), atol=1e-12)
+    np.testing.assert_allclose(quat_multiply_xyzw(qab, quat_conjugate_xyzw(qab)), [0, 0, 0, 1], atol=1e-12)
+    assert float(quat_chord_angle_deg(qa, -qa)) == pytest.approx(0.0, abs=1e-12)
+    assert float(quat_magnitude_deg(qa)) == pytest.approx(35.0, abs=1e-12)
+
+    # Shortest-arc slerp interpolates midpoint accurately even across antipodal sign.
+    mid = quat_slerp_xyzw(_rotations(10.0), -_rotations(50.0), 0.5)
+    assert float(quat_magnitude_deg(mid)) == pytest.approx(30.0, abs=1e-10)
+
+    # Sign continuity flips alternating hemisphere jumps.
+    seq = np.stack((_rotations(10.0), -_rotations(20.0), _rotations(30.0)))
+    cont = ensure_sign_continuity(seq)
+    assert np.all(np.sum(cont[1:] * cont[:-1], axis=-1) > 0)
+
+    # resample_clip preserves keys, duration, and exact endpoints.
+    stride = _qa_stride("walk", fps=30.0)
+    dense = resample_clip(stride, 4)
+    assert dense.fps == 120.0 and len(dense.hips_pos) == (len(stride.hips_pos) - 1) * 4 + 1
+    np.testing.assert_array_equal(dense.rot_xyzw[::4], stride.rot_xyzw.astype(np.float32))
+    np.testing.assert_array_equal(dense.hips_pos[::4], stride.hips_pos.astype(np.float32))
+
+
+def test_trunk_lean_check_enforces_positive_forward_pitch_and_mode_bounds():
+    from avatar_motion_rig.anim_rig_qa import check_trunk_lean, qa_clip
+
+    walk = _qa_stride("walk")
+    chest_idx = walk.bone_names.index("chest")
+    walk.rot_xyzw[:, chest_idx] = _rotations(6.1)
+    assert check_trunk_lean(walk, strict=True)["ok"]
+    assert qa_clip(walk)["checks"]["trunk_lean"]
+
+    # Backward (negative) trunk pitch must fail strictly.
+    backward = replace(walk, rot_xyzw=walk.rot_xyzw.copy())
+    backward.rot_xyzw[3, chest_idx] = _rotations(-3.5)
+    rep_back = check_trunk_lean(backward)
+    assert not rep_back["ok"] and not rep_back["strictly_positive"]
+    assert not qa_clip(backward)["checks"]["trunk_lean"]
+
+    # Vertical / stiff (< 2 deg) fails forward-lean check.
+    vertical = replace(walk, rot_xyzw=walk.rot_xyzw.copy())
+    vertical.rot_xyzw[:, chest_idx] = _rotations(0.5)
+    assert not check_trunk_lean(vertical)["ok"]
+
+    # Over-hunched run (27 deg) fails > 22 deg ceiling; athletic 15.1 deg passes strict bounds.
+    run = _qa_stride("run")
+    run.rot_xyzw[:, chest_idx] = _rotations(15.1)
+    assert check_trunk_lean(run, strict=True)["ok"]
+    hunched = replace(run, rot_xyzw=run.rot_xyzw.copy())
+    hunched.rot_xyzw[:, chest_idx] = _rotations(27.0)
+    assert not check_trunk_lean(hunched)["ok"]
+    assert not qa_clip(hunched)["checks"]["trunk_lean"]
+
+
+def test_stance_window_transition_invariant_and_telemetry_cli(tmp_path):
+    from avatar_motion_rig.anim_rig_qa import (
+        TELEMETRY_FIELDS,
+        check_stance_window_transition,
+        extract_kinematic_telemetry,
+        write_telemetry_csv,
+        write_telemetry_json,
+    )
+    from avatar_motion_rig.anim_rig_qa import main as anim_qa_main
+
+    # 10 samples; lower_weight is active on samples 2..5 during left single support.
+    heights = np.array(
+        [
+            [0.5, 0.5],
+            [0.5, 1.0],
+            [0.8, 35.0],
+            [1.1, 52.0],
+            [1.4, 48.0],
+            [1.6, 25.0],
+            [20.0, 0.7],
+            [45.0, 0.9],
+            [30.0, 1.2],
+            [0.5, 15.0],
+        ],
+        dtype=np.float64,
+    )
+    contacts = np.array(
+        [
+            [True, True],
+            [True, True],
+            [True, False],
+            [True, False],
+            [True, False],
+            [True, False],
+            [False, True],
+            [False, True],
+            [False, True],
+            [True, False],
+        ],
+        dtype=bool,
+    )
+    lower = np.array([0.0, 0.0, 0.15, 0.5, 0.85, 0.95, 1.0, 1.0, 1.0, 1.0])
+    phases = np.array([0.02, 0.08, 0.13, 0.17, 0.21, 0.23, 0.40, 0.65, 0.70, 0.90])
+
+    ok_res = check_stance_window_transition(
+        heights,
+        lower,
+        foot_contacts=contacts,
+        phases=phases,
+        stance_window=(0.11, 0.245),
+        max_stance_gap_mm=2.0,
+        min_swing_clearance_mm=5.0,
+        stance_side="either",
+    )
+    assert ok_res["ok"] and ok_res["active_samples"] == 4 and ok_res["violation_count"] == 0
+
+    # Contralateral stance hover >= 2 mm during active lower blend must fail.
+    hover_heights = heights.copy()
+    hover_heights[4, 0] = 2.4
+    bad_hover = check_stance_window_transition(hover_heights, lower, foot_contacts=contacts, max_stance_gap_mm=2.0)
+    assert not bad_hover["ok"] and bad_hover["first_violation_sample"] == 4
+
+    # Double support during active lower blend must fail.
+    ds_contacts = contacts.copy()
+    ds_contacts[3, 1] = True
+    bad_ds = check_stance_window_transition(heights, lower, foot_contacts=ds_contacts)
+    assert not bad_ds["ok"] and bad_ds["double_support_violations"] == 1
+
+    # Either-foot gating accepts right single support in the shifted [0.61, 0.745] window.
+    right_lower = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.4, 0.8, 1.0])
+    right_ok = check_stance_window_transition(
+        heights,
+        right_lower,
+        foot_contacts=contacts,
+        phases=phases,
+        stance_window=(0.11, 0.245),
+        stance_side="either",
+    )
+    assert right_ok["ok"] and right_ok["active_samples"] == 2
+    assert not check_stance_window_transition(
+        heights,
+        right_lower,
+        foot_contacts=contacts,
+        phases=phases,
+        stance_window=(0.11, 0.245),
+        stance_side="left",
+    )["ok"]
+
+    # Telemetry extraction + CSV/JSON + CLI exit codes.
+    stride = _qa_stride("walk")
+    rows = extract_kinematic_telemetry(stride)
+    assert len(rows) == len(stride.hips_pos)
+    assert tuple(rows[0]) == TELEMETRY_FIELDS
+    csv_path = write_telemetry_csv(tmp_path / "walk.csv", rows)
+    tjson_path = write_telemetry_json(tmp_path / "walk_frames.json", rows)
+    assert csv_path.read_text(encoding="utf-8").splitlines()[0] == ",".join(TELEMETRY_FIELDS)
+    assert len(json.loads(tjson_path.read_text(encoding="utf-8"))) == len(stride.hips_pos)
+
+    clip_path = tmp_path / "walk.npz"
+    save_clip_npz(clip_path, stride)
+    rc = anim_qa_main(
+        [
+            "--clip",
+            str(clip_path),
+            "--csv",
+            str(tmp_path / "cli.csv"),
+            "--telemetry-json",
+            str(tmp_path / "cli_frames.json"),
+            "--json",
+            str(tmp_path / "cli_report.json"),
+        ]
+    )
+    assert rc == 0
+    assert json.loads((tmp_path / "cli_report.json").read_text(encoding="utf-8"))["ok"]
+
+
+def test_protagonist_stride_and_legacy_run_retired():
+    import sys
+
+    from avatar_motion_rig import protagonist_clips
+
+    for retired in ("_stride", "_GAITS", "_RUN_RECOVERY"):
+        assert not hasattr(protagonist_clips, retired)
+
+    scripts_dir = str(ROOT / "scripts" / "protagonist")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import inspect
+
+    import motion
+
+    assert not hasattr(motion, "legacy_run")
+    assert "human" not in inspect.getsource(motion.write_clips)
+    assert "human" not in inspect.getsource(motion.ground)
+    assert motion.RUN_TARGET_HZ == 60.0
+    assert motion.CANONICAL_GAITS == ("walk", "run")

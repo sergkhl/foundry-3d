@@ -3,7 +3,7 @@ import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { packGlb } from './pack.ts';
-import { getPreset, PRESET_NAMES, type PackPresetName } from './presets.ts';
+import { getPreset, PRESET_NAMES, type PackPresetConfig, type PackPresetName } from './presets.ts';
 import { verifyGlbFile, type VerifyBudgetOptions } from './verify.ts';
 
 export interface CliResult {
@@ -33,7 +33,8 @@ Pack options:
 
 Verify options:
   --verify-only <path>       Verify a GLB without modifying it
-  --preset <name>            Assert textures match preset codecs
+  --preset <name>            Assert textures, default max size, and meshopt match preset
+  --max-size <px>            Assert max texture dimension <= px (overrides preset defaultMaxSize)
   --max-bytes <n>            Assert file payload <= n bytes
   --max-vram-bytes <n>       Assert conservative RGBA8 VRAM <= n bytes
   --max-triangles <n>        Assert total triangles <= n
@@ -43,7 +44,8 @@ Verify options:
   --require-khr-character    Assert KHR_character extension is present
   --require-meshopt          Assert EXT_meshopt_compression is present
   --require-rigid-socket     Assert 0 skins, no JOINTS_0, and rigid Socket_* extras
-  --require-hat-tuck-morph   Assert Body_Hair has _PROXY_NORMAL and POSITION-only hatTuck morph
+  --require-hat-tuck-morph   Assert Body_Hair has _PROXY_NORMAL and POSITION-only hatTuck (and goggleTuck if present) morph
+  --require-goggle-tuck-morph Assert Body_Hair has _PROXY_NORMAL and POSITION-only goggleTuck morph
   --json                     Print machine-readable JSON report
 `;
 
@@ -90,6 +92,8 @@ export async function runCli(argv: string[]): Promise<CliResult> {
     const isVerifySubcommand = argv[0] === 'verify';
     if (verifyOnlyIdx >= 0 || isVerifySubcommand) {
       let targetPath: string | undefined;
+      let verifyPreset: PackPresetConfig | undefined;
+      let explicitMaxSize: number | undefined;
       const budget: VerifyBudgetOptions = {};
 
       for (let i = isVerifySubcommand ? 1 : 0; i < argv.length; i++) {
@@ -110,6 +114,8 @@ export async function runCli(argv: string[]): Promise<CliResult> {
           budget.requireRigidSocket = true;
         } else if (arg === '--require-hat-tuck-morph') {
           budget.requireHatTuckMorph = true;
+        } else if (arg === '--require-goggle-tuck-morph') {
+          budget.requireGoggleTuckMorph = true;
         } else if (arg === '--max-bytes') {
           budget.maxBytes = parsePositiveInt(nextValue(argv, i, arg), arg);
           i++;
@@ -126,18 +132,27 @@ export async function runCli(argv: string[]): Promise<CliResult> {
           budget.maxSplitHeadMorphVramMiB = parsePositiveNumber(nextValue(argv, i, arg), arg);
           i++;
         } else if (arg === '--max-size') {
-          budget.expectedMaxTextureSize = parsePositiveInt(nextValue(argv, i, arg), arg);
+          explicitMaxSize = parsePositiveInt(nextValue(argv, i, arg), arg);
           i++;
         } else if (arg === '--preset') {
-          const preset = getPreset(nextValue(argv, i, arg));
-          budget.expectedPreset = preset.name;
-          budget.expectedTextureFormat = preset.textureFormat;
+          verifyPreset = getPreset(nextValue(argv, i, arg));
           i++;
         } else if (!arg.startsWith('--') && targetPath === undefined) {
           targetPath = arg;
         } else {
           throw new Error(`Unknown verify option: ${arg}`);
         }
+      }
+
+      if (verifyPreset) {
+        budget.expectedPreset = verifyPreset.name;
+        budget.expectedTextureFormat = verifyPreset.textureFormat;
+        budget.expectedMaxTextureSize = explicitMaxSize ?? verifyPreset.defaultMaxSize;
+        if (verifyPreset.requireMeshopt) {
+          budget.requireMeshopt = true;
+        }
+      } else if (explicitMaxSize !== undefined) {
+        budget.expectedMaxTextureSize = explicitMaxSize;
       }
 
       if (!targetPath) {

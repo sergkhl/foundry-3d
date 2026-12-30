@@ -122,7 +122,7 @@ interface SkinDetail {
 }
 
 function detailNodes(skin: RealisticSkinMaterial, packed: Node<'vec4'>, lips: Node<'float'>):
-  SkinDetail & { creaseShade?: Node<'float'>; withoutPores?: SkinDetail } {
+  SkinDetail & { creaseShade?: Node<'float'> } {
   const scale = uniform(skin.normalScale).mul(skin.uPoreNormalStrength.max(0));
   const baseMap = skin.normalMap && texture(skin.normalMap, uv());
   let ao = mix(float(1), packed.r, skin.uCavityStrength.clamp());
@@ -151,9 +151,6 @@ function detailNodes(skin: RealisticSkinMaterial, packed: Node<'vec4'>, lips: No
     ao = ao.mul(wrinkle.aoFactor);
     creaseShade = wrinkle.creaseShade ?? undefined;
   }
-  // Keep a branch of the graph before the pore lookup. A zero strength
-  // uniform alone still samples the tile and evaluates its gradients and RNM.
-  const withoutPores = { ao, surfaceRoughness, normal: normalMap(tangent.mul(0.5).add(0.5)) };
   if (skin.microPoreMap) {
     const eyelids = smoothstep(0.45, 0.72, packed.b).mul(smoothstep(0.24, 0.47, packed.a));
     const zone = skin.microPoreMaskMap ? texture(skin.microPoreMaskMap, uv()).r
@@ -162,7 +159,7 @@ function detailNodes(skin: RealisticSkinMaterial, packed: Node<'vec4'>, lips: No
     const pores = sampleMicroPoreDetail({
       microPoreMap: skin.microPoreMap,
       tiling: skin.uMicroPoreTiling,
-      strength: skin.uMicroPoreStrength,
+      strength: skin.uMicroPoreStrength.mul(skin.uMicroPoreEnabled.clamp()),
       baseTangent: tangent,
       zoneMask: zone,
       cavityStrength: skin.uCavityStrength,
@@ -170,9 +167,8 @@ function detailNodes(skin: RealisticSkinMaterial, packed: Node<'vec4'>, lips: No
     tangent = pores.tangent;
     ao = ao.mul(pores.aoFactor);
     surfaceRoughness = surfaceRoughness.add(pores.roughnessDelta);
-    return { ao, surfaceRoughness, creaseShade, withoutPores, normal: normalMap(tangent.mul(0.5).add(0.5)) };
   }
-  return { ...withoutPores, creaseShade };
+  return { ao, surfaceRoughness, creaseShade, normal: normalMap(tangent.mul(0.5).add(0.5)) };
 }
 
 function rimTransmission(skin: RealisticSkinMaterial, map: TextureNode, thickness: Node<'float'>) {
@@ -347,6 +343,7 @@ export class RealisticSkinMaterial extends StudioStandardNodeMaterial {
   readonly uCavityStrength = uniform(1).setName('uCavityStrength');
   readonly uPoreNormalStrength = uniform(1).setName('uPoreNormalStrength');
   readonly uDiffuseNormalBlend = uniform(0.35).setName('uDiffuseNormalBlend');
+  readonly uMicroPoreEnabled = uniform(1).setName('uMicroPoreEnabled');
   readonly uMicroPoreTiling = uniform(18).setName('uMicroPoreTiling');
   readonly uMicroPoreStrength = uniform(0).setName('uMicroPoreStrength');
   readonly uWrinkleWeights = uniform(new Vector4(0, 0, 0, 0)).setName('uWrinkleWeights');
@@ -444,18 +441,24 @@ export class RealisticSkinMaterial extends StudioStandardNodeMaterial {
   }
 
   private applySkinDetail(): void {
-    const detail = this.poresEnabled ? this.detail : this.detail.withoutPores ?? this.detail;
-    this.normalNode = detail.normal;
-    this.aoNode = detail.ao;
-    this.roughnessNode = detail.surfaceRoughness.clamp();
+    this.normalNode = this.detail.normal;
+    this.aoNode = this.detail.ao;
+    this.roughnessNode = this.detail.surfaceRoughness.clamp();
   }
 
-  /** Switch the three correlated pore channels together, preserving oral and crease shading. */
+  get microPoreEnabled(): boolean {
+    return this.poresEnabled;
+  }
+
+  /**
+   * Gate the three correlated pore channels via `uMicroPoreEnabled` without rebuilding
+   * the shader graph (0 live pipeline recompiles, 0 `needsUpdate` flips).
+   */
   setMicroPoreEnabled(enabled: boolean): void {
-    if (!this.detail.withoutPores || this.poresEnabled === enabled) return;
+    const next = enabled ? 1 : 0;
+    if (this.poresEnabled === enabled && this.uMicroPoreEnabled.value === next) return;
     this.poresEnabled = enabled;
-    this.applySkinDetail();
-    this.needsUpdate = true;
+    this.uMicroPoreEnabled.value = next;
   }
 
   override copy(source: Material): this {
@@ -470,7 +473,8 @@ export class RealisticSkinMaterial extends StudioStandardNodeMaterial {
     });
     for (const name of [
       'uSssStrength', 'uSssWrap', 'uSssBackScatter', 'uSecondarySpecStrength', 'uSecondaryRoughness',
-      'uPeachFuzzStrength', 'uCavityStrength', 'uPoreNormalStrength', 'uDiffuseNormalBlend', 'uMicroPoreTiling',
+      'uPeachFuzzStrength', 'uCavityStrength', 'uPoreNormalStrength', 'uDiffuseNormalBlend',
+      'uMicroPoreEnabled', 'uMicroPoreTiling',
       'uMicroPoreStrength', 'uWrinkleStrength', 'uLipWetStrength', 'uLipWetRoughness', 'uJawOpen',
       'uRimTransmissionStrength', 'uRimIsOrthographic',
     ] as const) this[name].value = source[name].value;

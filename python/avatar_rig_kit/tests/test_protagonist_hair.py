@@ -14,6 +14,7 @@ from avatar_rig_kit import compute_sha256, verify_linear_uastc_tint_mask
 from avatar_rig_kit._gltf import hierarchy, read_glb_chunks, write_glb_chunks
 from avatar_rig_kit._portrait import pixels
 from avatar_rig_kit._wearable_geometry import TriangleIndex
+from avatar_rig_kit._weights import Skeleton
 from avatar_rig_kit.cage_baker import bake_cage
 from avatar_rig_kit.hair_card_gen import Scalp, curves_groom
 from avatar_rig_kit.hair_card_gen._geometry import build_card_strip, tuck_slivers, unit
@@ -33,7 +34,6 @@ from avatar_rig_kit.hair_card_gen.quality import (
     validate_rig,
 )
 from avatar_rig_kit.hair_card_gen.styles import STYLES, guide_locks
-from avatar_rig_kit.pis_weights import Skeleton
 from avatar_rig_kit.sync_shared_assets import _validate_wave2_hair_glb
 from avatar_rig_kit.trait_basis import FACE_TRAITS, read_trait_basis
 

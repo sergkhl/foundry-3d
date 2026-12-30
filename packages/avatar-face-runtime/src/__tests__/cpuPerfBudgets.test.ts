@@ -5,7 +5,8 @@ import {
 } from 'three/webgpu';
 import {
   ARKIT_COUNT, ARKIT_NAMES, CANONICAL_TRAIT_IDS, PoseCorrectNormalsUpdater, bakeAvatar,
-  parseTraitBasis, serializeTraitBasis, type AvatarTraitEntry,
+  beginGaitTransition, createGaitTransitionState, createGaitTransitionStepResult,
+  parseTraitBasis, progressIntegral, serializeTraitBasis, stepGaitTransition, type AvatarTraitEntry,
 } from '../index.ts';
 
 function percentile(values: number[], fraction: number): number {
@@ -163,5 +164,43 @@ describe('Master Plan Section 3 hard CPU performance budgets', () => {
     baked.dispose();
     body.geometry.dispose();
     head.geometry.dispose();
+  });
+
+  it('keeps pure-TS staggered gait transition + progressIntegral strictly under 0.05 ms/frame', () => {
+    const state = createGaitTransitionState();
+    const out = createGaitTransitionStepResult();
+    let phase = 0.08;
+
+    // Warm up JIT.
+    for (let i = 0; i < 2000; i++) {
+      if (i % 40 === 0) beginGaitTransition(state, { target: i % 80 === 0 ? 'run' : 'walk', phase });
+      stepGaitTransition(state, {
+        dt: 1 / 60,
+        speed: i % 80 < 40 ? 3.6 : 2.3,
+        phase,
+        walkStrideM: 1.525,
+        runStrideM: 3.06,
+      }, undefined, out);
+      phase = out.nextPhase;
+    }
+
+    const iterations = 10000;
+    const start = performance.now();
+    let checksum = 0;
+    for (let i = 0; i < iterations; i++) {
+      if (i % 40 === 0) beginGaitTransition(state, { target: i % 80 === 0 ? 'run' : 'walk', phase });
+      stepGaitTransition(state, {
+        dt: 1 / 60,
+        speed: i % 80 < 40 ? 3.6 : 2.3,
+        phase,
+        walkStrideM: 1.525,
+        runStrideM: 3.06,
+      }, undefined, out);
+      phase = out.nextPhase;
+      checksum += out.walkWeight + out.runWeight + progressIntegral((i & 63) / 64, 0.867, 0.6);
+    }
+    const avgMs = (performance.now() - start) / iterations;
+    expect(Number.isFinite(checksum)).toBe(true);
+    expect(avgMs).toBeLessThan(0.05);
   });
 });

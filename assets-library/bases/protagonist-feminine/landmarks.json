@@ -3,7 +3,7 @@
   "assetId": "protagonist-feminine",
   "coordinateSystem": "gltf_yup_plusz_forward",
   "headVertexCount": 5557,
-  "bodyVertexCount": 9488,
+  "bodyVertexCount": 9490,
   "scalpVertexCount": 669,
   "sockets": {
     "Socket_Head": {
@@ -311,11 +311,11 @@
   },
   "vertexCountsByTier": {
     "desktop": {
-      "Body": 9488,
+      "Body": 9490,
       "Head": 5557
     },
     "mobile": {
-      "Body": 5183,
+      "Body": 5182,
       "Head": 4020
     }
   },

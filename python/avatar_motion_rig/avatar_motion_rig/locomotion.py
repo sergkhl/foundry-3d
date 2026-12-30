@@ -1,56 +1,127 @@
-"""Flat-ground VRM-Core strides in Blender meters, -Y forward and +Z up.
+"""Flat-ground VRM-Core locomotion authorer in Blender meters, -Y forward and +Z up.
 
-Profiles and timing are usable without Blender. Both procedural motion and
-SOMA use the same bind-aware arm solver, plant correction and control curves.
+Profiles, monotone key curves, and gait timing are usable without Blender.
+Walk, run, and staggered walk <-> run transitions share one declarative
+LocomotionProfile, one ControlRig authoring path, and shared arm/spine/leg solvers.
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 
+from .gait_timing import GaitTransitionSchedule, progress_integral, smoothstep
+
 if TYPE_CHECKING:
     from .clip_npz import AvatarClip
 
 _SIDES = (("L", "left", 1), ("R", "right", -1))
 
+CANONICAL_GAITS = ("walk", "run")
+WALK_TARGET_HZ = 30.0
+RUN_TARGET_HZ = 60.0
+DEFAULT_STANCE_WINDOW = (0.11, 0.245)
+
+# Normalized-phase walk rocker (heel strike through double-support trailing-ankle
+# release and swing recovery). Calibrated at heel_deg=13.0, toe_deg=48.0.
+_DEFAULT_WALK_ROLL_KEYS: tuple[tuple[float, float], ...] = (
+    (0.0, -13.0),
+    (1.0 / 26.0, -6.0),
+    (2.0 / 26.0, 0.0),
+    (9.0 / 26.0, 0.0),
+    (10.0 / 26.0, 2.0),
+    (11.0 / 26.0, 6.0),
+    (12.0 / 26.0, 13.0),
+    (13.0 / 26.0, 23.0),
+    (14.0 / 26.0, 35.0),
+    (15.0 / 26.0, 48.0),
+    (16.5 / 26.0, 53.0),
+    (18.0 / 26.0, 43.0),
+    (20.0 / 26.0, 21.0),
+    (21.0 / 26.0, 12.0),
+    (22.0 / 26.0, 5.0),
+    (23.0 / 26.0, -2.0),
+    (24.5 / 26.0, -10.0),
+    (1.0, -13.0),
+)
+
+# Normalized-stance run rocker (p / stance -> roll deg). Calibrated at toe_deg=45.0.
+_DEFAULT_RUN_ROLL_KEYS: tuple[tuple[float, float], ...] = (
+    (-0.14, 7.5),
+    (0.0, 3.0),
+    (0.20, 0.0),
+    (0.41, 3.5),
+    (0.62, 12.0),
+    (0.82, 26.5),
+    (1.0, 45.0),
+    (1.15, 60.0),
+)
+
+# Interior run swing recovery knots: (swing_fraction, forward_m, foot_pitch_deg).
+_DEFAULT_RUN_RECOVERY_KEYS: tuple[tuple[float, float, float], ...] = (
+    (0.18, -0.550, 77.0),
+    (0.30, -0.507, 90.0),
+    (0.41, -0.386, 91.0),
+    (0.51, -0.214, 78.0),
+    (0.60, -0.027, 57.0),
+    (0.72, 0.213, 28.0),
+    (0.82, 0.340, 9.0),
+    (0.90, 0.371, -2.0),
+)
+
 
 @dataclass(frozen=True)
 class LocomotionProfile:
-    """One stride (two steps), in meters, seconds and degrees.
+    """Declarative stride profile (two steps) in meters, seconds, and degrees.
 
-    Defaults describe a human walk. Use get_locomotion_profile to select a
-    different gait, then override individual controls as needed. The knee
-    floor is an anatomical IK bound. The wire angle is relative to the bind.
+    Defaults describe a canonical human walk at 30 Hz. Use get_locomotion_profile
+    to select a preset ('human', 'explorer', 'scholar') and mode ('walk', 'run'),
+    then override individual controls as needed. Run profiles default to 60 Hz.
     """
 
     preset: str = "human"
     mode: str = "walk"
-    speed_mps: float = 1.85
-    cycle_seconds: float = 26 / 30
-    support_fraction: float = 0.60
-    step_width_m: float = 0.16
+    speed_mps: float = 1.80
+    cycle_seconds: float = 26.0 / 30.0
+    default_fps: float = WALK_TARGET_HZ
+    support_fraction: float = 15.0 / 26.0
+    step_width_m: float = 0.156
     foot_yaw_deg: float = 4.0
-    heel_deg: float = 11.0
-    toe_deg: float = 44.0
-    sway_m: float = 0.032
-    lean_deg: float = 4.0
-    pelvis_yaw_deg: float = 6.5
-    arm_swing_deg: float = 23.0
-    elbow_bend_deg: float = 29.0
-    elbow_spread_deg: float = 17.0
+    heel_deg: float = 13.0
+    toe_deg: float = 48.0
+    sway_m: float = 0.025
+    lean_deg: float = 6.1
+    pelvis_yaw_deg: float = 6.0
+    pelvis_tilt_deg: float = 2.35
+    arm_swing_deg: float = 20.0
+    elbow_bend_deg: float = 25.0
+    elbow_spread_deg: float = 21.0
     wrist_clearance_m: float = 0.29
-    min_knee_flex_deg: float = 15.0
+    min_knee_flex_deg: float = 13.0
+    max_knee_step_deg: float = 8.7
+    knee_out_m: float = 0.038
+    lead_ratio: float = 0.412
+    lead_m: float | None = None
+    hip_drop_base: float = 0.008
+    hip_drop_amp: float = 0.060
+    recovery_scale: float = 1.0
+    release_knee_deg: float = 36.0
+    swing_knee_peak_deg: float = 62.0
+    coat_clearance: bool = False
+    stance_window: tuple[float, float] = DEFAULT_STANCE_WINDOW
+    walk_roll_keys: tuple[tuple[float, float], ...] = _DEFAULT_WALK_ROLL_KEYS
+    run_roll_keys: tuple[tuple[float, float], ...] = _DEFAULT_RUN_ROLL_KEYS
+    run_recovery_keys: tuple[tuple[float, float, float], ...] = _DEFAULT_RUN_RECOVERY_KEYS
 
 
-def get_locomotion_profile(preset="human", mode="walk", **overrides) -> LocomotionProfile:
-    """Build a preset, optionally overriding individual fields such as speed_mps."""
-    if mode not in ("walk", "run"):
+def get_locomotion_profile(preset: str = "human", mode: str = "walk", **overrides) -> LocomotionProfile:
+    """Build a declarative preset, optionally overriding individual fields."""
+    if mode not in CANONICAL_GAITS:
         raise ValueError("mode must be 'walk' or 'run'")
     if preset not in ("scholar", "explorer", "human"):
         raise ValueError("Unknown locomotion preset: " + str(preset))
@@ -59,31 +130,52 @@ def get_locomotion_profile(preset="human", mode="walk", **overrides) -> Locomoti
     if run:
         profile = replace(
             profile,
-            speed_mps=5.0,
-            cycle_seconds=16 / 30,
-            support_fraction=0.325,
-            step_width_m=0.13,
+            speed_mps=5.05,
+            cycle_seconds=18.0 / 30.0,
+            default_fps=RUN_TARGET_HZ,
+            support_fraction=0.25,
+            step_width_m=0.146,
             foot_yaw_deg=2.0,
-            heel_deg=-1.0,
-            toe_deg=58.0,
-            sway_m=0.016,
-            lean_deg=13.0,
-            pelvis_yaw_deg=8.0,
-            arm_swing_deg=37.0,
+            heel_deg=-3.0,
+            toe_deg=45.0,
+            sway_m=0.0135,
+            lean_deg=15.1,
+            pelvis_yaw_deg=8.8,
+            pelvis_tilt_deg=1.85,
+            arm_swing_deg=40.0,
             elbow_bend_deg=85.0,
+            elbow_spread_deg=18.0,
+            min_knee_flex_deg=21.0,
+            max_knee_step_deg=15.8,
+            lead_m=0.252,
+            hip_drop_base=0.071,
+            hip_drop_amp=0.023,
+            release_knee_deg=36.0,
+            swing_knee_peak_deg=62.0,
         )
-    if preset == "scholar":
+    if preset == "explorer":
+        profile = replace(
+            profile,
+            speed_mps=5.10 if run else 1.76,
+            wrist_clearance_m=0.31,
+        )
+    elif preset == "scholar":
         profile = replace(
             profile,
             speed_mps=4.85 if run else 1.81,
-            step_width_m=0.125,
-            arm_swing_deg=34.0 if run else 19.0,
-            elbow_bend_deg=83.0 if run else 39.0,
-            elbow_spread_deg=38.0,
+            cycle_seconds=(16.0 / 30.0) if run else (26.0 / 30.0),
+            step_width_m=0.130 if run else 0.128,
+            elbow_spread_deg=38.5 if run else 41.5,
             wrist_clearance_m=0.335,
+            lead_ratio=0.419,
+            lead_m=0.223 if run else None,
+            hip_drop_base=0.071 if run else 0.016,
+            hip_drop_amp=0.023 if run else 0.088,
+            recovery_scale=0.87,
+            release_knee_deg=40.0,
+            swing_knee_peak_deg=56.0,
+            coat_clearance=True,
         )
-    elif preset == "explorer":
-        profile = replace(profile, step_width_m=0.16 if run else 0.19, wrist_clearance_m=0.31)
     return replace(profile, **overrides)
 
 
@@ -95,9 +187,57 @@ class _FootTrack(NamedTuple):
     pole: np.ndarray
 
 
+def _mix(a, b, u):
+    return a + (b - a) * u
+
+
 def _ease(t):
-    t = np.clip(t, 0, 1)
-    return t * t * (3 - 2 * t)
+    """Clamped cubic Hermite smoothstep, shared with gait_timing."""
+    return smoothstep(t)
+
+
+def _ease_integral(u):
+    v = np.clip(u, 0.0, 1.0)
+    return v**3 * (1.0 - 0.5 * v) + np.maximum(u - 1.0, 0.0)
+
+
+def _eval_monotone_keys(frame: float, rows) -> np.ndarray:
+    """Evaluate a monotone Fritsch-Carlson cubic Hermite table at one scalar frame."""
+    values = np.asarray(rows, dtype=float)
+    times, points = values[:, 0], values[:, 1:]
+    secant = np.diff(points, axis=0) / np.diff(times)[:, None]
+    slopes = np.zeros_like(points)
+    a, b = secant[:-1], secant[1:]
+    np.divide(2 * a * b, a + b, out=slopes[1:-1], where=a * b > 0)
+    clamped = float(np.clip(frame, times[0], times[-1]))
+    i = min(len(times) - 2, max(0, int(np.searchsorted(times, clamped, side="right")) - 1))
+    span = times[i + 1] - times[i]
+    u = (clamped - times[i]) / span
+    return (
+        points[i]
+        + u * u * (3 - 2 * u) * (points[i + 1] - points[i])
+        + span * u * (1 - u) * ((1 - u) * slopes[i] - u * slopes[i + 1])
+    )
+
+
+def _eval_monotone_array(times: np.ndarray, rows) -> np.ndarray:
+    """Vectorized Fritsch-Carlson cubic Hermite evaluation across an array of query times."""
+    values = np.asarray(rows, dtype=float)
+    knots, points = values[:, 0], values[:, 1:]
+    secant = np.diff(points, axis=0) / np.diff(knots)[:, None]
+    slopes = np.zeros_like(points)
+    a, b = secant[:-1], secant[1:]
+    np.divide(2 * a * b, a + b, out=slopes[1:-1], where=a * b > 0)
+    q = np.clip(np.asarray(times, dtype=float), knots[0], knots[-1])
+    idx = np.clip(np.searchsorted(knots, q, side="right") - 1, 0, len(knots) - 2)
+    span = knots[idx + 1] - knots[idx]
+    u = ((q - knots[idx]) / span)[:, None]
+    out = (
+        points[idx]
+        + u * u * (3.0 - 2.0 * u) * (points[idx + 1] - points[idx])
+        + span[:, None] * u * (1.0 - u) * ((1.0 - u) * slopes[idx] - u * slopes[idx + 1])
+    )
+    return out.T
 
 
 def _clavicle_lift(upper):
@@ -218,6 +358,63 @@ def _pose_arm(
     )
 
 
+def _pose_authored_arm(rig, letter, swing, spread, bend, inward, *, roll=0.0, drag=0.0, shrug=0.0):
+    """Swing forward from vertical, then flex in a plane angled toward the ribs."""
+    from mathutils import Vector
+
+    sign = 1 if letter == "L" else -1
+    a, b, c, d = map(math.radians, (swing, spread, bend, inward))
+    down = Vector((0, -math.sin(a), -math.cos(a)))
+    forward = Vector((0, -math.cos(a), math.sin(a)))
+    out = Vector((sign, 0, 0))
+    upper = math.cos(b) * down + math.sin(b) * out
+    inward_axis = math.sin(b) * down - math.cos(b) * out
+    tangent = math.cos(d) * forward + math.sin(d) * inward_axis
+
+    def direction(angle):
+        return math.cos(angle) * upper + math.sin(angle) * tangent
+
+    # Share internal rotation across the two links, leading with the
+    # shoulder as the arm rises. Let the hanging hand settle toward the thigh.
+    twist = (0.55 + 0.13 * _ease((swing - 32.0) / 52.0)) * inward
+    forearm = direction(c)
+    hand = direction(c - math.radians(drag)) - out * (0.14 * _ease((-forearm.z - 0.68) / 0.29))
+    _pose_arm(
+        rig,
+        letter,
+        upper,
+        forearm,
+        hand=hand,
+        shrug_deg=_clavicle_lift(upper) + shrug * (1.0 - 0.84 * _ease((swing - 56.0) / 46.0)),
+        humerus_roll_deg=twist,
+        palm_roll_deg=roll - 0.65 * twist,
+    )
+
+
+def _clear_coat_forearms(rig, phase: float, upper_weight: float) -> None:
+    """Turn forearm controllers slightly outward on backstroke to clear layered coat sleeves."""
+    import bpy
+    from mathutils import Matrix, Vector
+
+    bones = rig.arm.pose.bones
+    bpy.context.view_layer.update()
+    for letter, side, sign in _SIDES:
+        backstroke = float(smoothstep((sign * math.cos(phase) + 0.48) / 0.98))
+        extra = 4.0 * upper_weight * (1.0 - upper_weight)
+        angle = backstroke * (_mix(4.3, 7.8, upper_weight) + 4.2 * extra)
+        if angle <= 0.0:
+            continue
+        forearm = bones[rig.names[side + "LowerArm"]]
+        wrist = bones[rig.names[side + "Hand"]]
+        axis = (wrist.head - forearm.head).cross(Vector((sign, 0, 0))).normalized()
+        local = forearm.matrix.to_3x3().transposed() @ axis
+        turn = Matrix.Rotation(math.radians(angle), 3, local)
+        control = bones["CTRL_FK_ForeArm_" + letter]
+        previous = control.rotation_euler.copy()
+        control.rotation_euler = (previous.to_matrix() @ turn).to_euler("XYZ", previous)
+    rig.arm.update_tag()
+
+
 def _plant_spans(grounded, loop):
     """Contiguous support intervals. Negative indices refer to the previous stride."""
     edge = np.flatnonzero(np.diff(np.r_[False, grounded, False]))
@@ -309,6 +506,49 @@ def _fit_legs(rig, pose, targets, contacts, root_xy, loop, limit, drops, swing):
             break
 
 
+def _reconcile_cyclic_euler(rig, controls):
+    """Keep cyclic Euler FK tracks on one sheet so endpoints match even near gimbal lock."""
+    from mathutils import Euler
+
+    for name in controls:
+        if not name.startswith("CTRL_FK_"):
+            continue
+        pb = rig.arm.pose.bones.get(name)
+        if pb is None or pb.rotation_mode != "XYZ":
+            continue
+        path = pb.path_from_id("rotation_euler")
+        curves = sorted(
+            (c for c in rig._curves((name,)) if c.data_path == path),
+            key=lambda c: c.array_index,
+        )
+        if len(curves) != 3 or len(curves[0].keyframe_points) < 2:
+            continue
+        starts = [c.keyframe_points[0].co.y for c in curves]
+        ends = [c.keyframe_points[-1].co.y for c in curves]
+        if max(abs(e - s) for s, e in zip(starts, ends, strict=True)) < 1e-4:
+            continue
+        # Rebuild keys on the canonical |y| <= pi/2 sheet, continuous in 2*pi wraps.
+        n_keys = len(curves[0].keyframe_points)
+        prev = None
+        for idx in range(n_keys):
+            raw = Euler(tuple(c.keyframe_points[idx].co.y for c in curves), "XYZ")
+            canon = raw.to_matrix().to_euler("XYZ")
+            vals = list(canon)
+            if prev is not None:
+                for axis in (0, 2):
+                    while vals[axis] - prev[axis] > math.pi:
+                        vals[axis] -= math.tau
+                    while vals[axis] - prev[axis] < -math.pi:
+                        vals[axis] += math.tau
+            prev = vals
+            for axis, curve in enumerate(curves):
+                curve.keyframe_points[idx].co.y = vals[axis]
+        # Snap closing endpoint to opening endpoint modulo 2*pi (exact closure for cyclic swings).
+        for curve in curves:
+            curve.keyframe_points[-1].co.y = curve.keyframe_points[0].co.y
+            curve.update()
+
+
 def _key_motion(rig, pose, pose_arms, first, period, fps, loop, arm_mode, preserve_gaze, sampled_fk):
     """Keep calibrated feet exact. Stagger the lighter upper-body control keys."""
     from .control_rig import _SPINE
@@ -332,6 +572,11 @@ def _key_motion(rig, pose, pose_arms, first, period, fps, loop, arm_mode, preser
         # Explicitly timed poses already contain the shoulder, elbow and wrist delays.
         core.extend(name for group in groups.values() for name in group)
         groups.clear()
+    if loop and period > 0:
+        # Prime Euler continuity from the closing predecessor so i == 0 and
+        # i == period select the identical Euler branch even on rolled binds.
+        pose(period - 1)
+        pose_arms(period - 1)
     interval = max(1, round(fps / 15))
     for i in range(period + 1):
         pose(i)
@@ -354,6 +599,8 @@ def _key_motion(rig, pose, pose_arms, first, period, fps, loop, arm_mode, preser
             rig.keyframe_group(first + i, group, offset=dest - i, interpolation=None)
             if loop and dest == 0:
                 rig.keyframe_group(first + period, group, interpolation=None)
+    if loop:
+        _reconcile_cyclic_euler(rig, core)
     rig.smooth_curves(cyclic=loop)
 
 
@@ -455,176 +702,789 @@ def _bake_motion(
     )
 
 
-def _step(phase, stance, stride, lead, profile):
-    """Return fore-aft position in root space, lift, rocker roll and free pitch."""
-    run = profile.mode == "run"
-    swing = np.clip((phase - stance) / (1 - stance), 0, 1)
-    step = _ease(swing)
-    if run:
-        step += 5.5 * swing**2 * (1 - swing) ** 2 * (0.6 - swing)
-    forward = lead + stride * (step - phase)
-    lift = np.zeros_like(swing) if run else 0.086 * np.sin(np.pi * swing)
-    heel = 1 - _ease(phase / (0.09 if run else 0.078)) + _ease((swing - 0.6) / 0.28)
-    if run:
-        # Reserve at least two intervals for transfer through ball and toe.
-        push_span = min(stance, max(0.40 * stance, 2 / (len(phase) - 1)))
-        push = _ease(1 + (phase - stance) / push_span)
-    else:
-        push = _ease((phase / stance - 0.72) / 0.33)
-    push -= _ease((swing - 0.12) / 0.52)
-    roll = profile.toe_deg * push - profile.heel_deg * heel
-    pitch = (16 if run else 6) * np.sin(np.pi * swing) ** 2
-    return forward, lift, roll, pitch, swing
-
-
-def _stride_path(profile, fps):
-    """Quantize both halves together. Phase zero is the left heel strike."""
+def _validate_profile(profile: LocomotionProfile, fps: float) -> None:
     if not all(math.isfinite(v) and v > 0 for v in (fps, profile.speed_mps, profile.cycle_seconds)):
         raise ValueError("fps, speed_mps and cycle_seconds must be positive and finite")
-    if not all(math.isfinite(v) for k, v in vars(profile).items() if k not in ("preset", "mode")):
+    scalar_fields = (
+        "default_fps",
+        "support_fraction",
+        "step_width_m",
+        "foot_yaw_deg",
+        "heel_deg",
+        "toe_deg",
+        "sway_m",
+        "lean_deg",
+        "pelvis_yaw_deg",
+        "pelvis_tilt_deg",
+        "arm_swing_deg",
+        "elbow_bend_deg",
+        "elbow_spread_deg",
+        "wrist_clearance_m",
+        "min_knee_flex_deg",
+        "max_knee_step_deg",
+        "knee_out_m",
+        "lead_ratio",
+        "hip_drop_base",
+        "hip_drop_amp",
+        "recovery_scale",
+        "release_knee_deg",
+        "swing_knee_peak_deg",
+    )
+    if not all(math.isfinite(getattr(profile, k)) for k in scalar_fields):
         raise ValueError("Locomotion profile controls must be finite")
-    if not 0 < profile.min_knee_flex_deg < 180:
+    if profile.lead_m is not None and not math.isfinite(profile.lead_m):
+        raise ValueError("Locomotion profile lead_m must be finite")
+    if not 0.0 < profile.min_knee_flex_deg < 180.0:
         raise ValueError("min_knee_flex_deg must be between 0 and 180")
+
+
+def _stride_path(profile: LocomotionProfile, fps: float):
+    """Quantize both stride halves together. Phase zero is the left heel strike."""
+    _validate_profile(profile, fps)
     run = profile.mode == "run"
-    # Keep the two halves symmetric. Round up short run contacts so the
-    # landing and push-off still have separate keys at lower sample rates.
     quantize = math.ceil if run else round
     period = 2 * quantize(fps * profile.cycle_seconds / 2)
-    planted = quantize(period * profile.support_fraction)
-    valid_stance = 2 <= planted < period / 2 if run else period / 2 < planted < period - 1
+    if period < 4:
+        raise ValueError("Invalid cadence or support_fraction for this gait")
+    stance = float(profile.support_fraction)
+    planted = math.floor(period * stance + 1e-9) + 1
+    valid_stance = (
+        (0.0 < stance < 0.5 and 2 <= planted < period / 2)
+        if run
+        else (0.5 < stance < 1.0 and period / 2 < planted < period - 1)
+    )
     if not valid_stance:
         raise ValueError("Invalid cadence or support_fraction for this gait")
-    t = np.arange(period + 1) / period
+    t = np.arange(period + 1, dtype=np.float64) / period
     stride = period * profile.speed_mps / fps
     ground = np.column_stack((profile.sway_m * np.sin(math.tau * t), -stride * t, np.zeros_like(t)))
-    ground[-1, 0] = 0
-    return t, ground, (planted - 1) / period, stride
+    ground[-1, 0] = 0.0
+    return t, ground, stance, stride
 
 
-def _stride_targets(rig, profile, ground, stance, arc, flex=None, *, knee_out_m=0.055):
-    """Mirror one boot arc by half a cycle and cancel lateral root motion."""
-    forward, lift, roll, pitch = arc
-    rest = rig.arm.data.bones
-    hips = rest[rig.names["hips"]].head_local
-    period = len(ground) - 1
-    frames = np.arange(period + 1)
-    targets, swing_flex = {}, {}
-    contacts = np.empty((len(ground), 2), dtype=bool)
-    for col, (letter, side, sign) in enumerate(_SIDES):
-        key = (frames + col * (period // 2)) % period
-        contacts[:, col] = key / period <= stance
-        foot = rest[rig.names[side + "Foot"]].head_local
-        track = sign * profile.step_width_m / 2 - ground[:, 0]
-        offset = np.column_stack((track - foot.x, -forward[key] - foot.y, lift[key]))
-        yaw = np.full_like(track, sign * profile.foot_yaw_deg)
-        pole = np.column_stack(
-            (track + knee_out_m * sign, -np.ones_like(track), np.full_like(track, hips.z * 0.5))
+def _walk_lead(profile: LocomotionProfile, stance: float, stride: float) -> float:
+    if profile.lead_m is not None:
+        return float(profile.lead_m)
+    return float(profile.speed_mps * (profile.cycle_seconds * stance) * profile.lead_ratio)
+
+
+def _run_lead(profile: LocomotionProfile, stance: float, stride: float) -> float:
+    if profile.lead_m is not None:
+        return float(profile.lead_m)
+    return float(0.5 * (stride * stance - 0.275))
+
+
+def _scaled_walk_roll_keys(profile: LocomotionProfile) -> np.ndarray:
+    keys = np.asarray(profile.walk_roll_keys, dtype=np.float64).copy()
+    heel_scale = profile.heel_deg / 13.0
+    toe_scale = profile.toe_deg / 48.0
+    keys[:, 1] = np.where(keys[:, 1] < 0.0, keys[:, 1] * heel_scale, keys[:, 1] * toe_scale)
+    return keys
+
+
+def _scaled_run_roll_keys(profile: LocomotionProfile) -> np.ndarray:
+    keys = np.asarray(profile.run_roll_keys, dtype=np.float64).copy()
+    keys[:, 1] *= profile.toe_deg / 45.0
+    return keys
+
+
+@dataclass(frozen=True)
+class _GaitPlan:
+    name: str
+    walk: LocomotionProfile
+    run: LocomotionProfile
+    fps: float
+    loop: bool
+    cycles: np.ndarray
+    upper: np.ndarray
+    lower: np.ndarray
+    distance: np.ndarray
+    walk_stride: float
+    run_stride: float
+    walk_stance: float
+    run_stance: float
+    schedule: GaitTransitionSchedule | None = None
+
+    def _transition_distance(self, cycles: np.ndarray) -> np.ndarray:
+        a, b = 1.965, 2.46
+        pressure = (b - a) * _ease_integral((cycles - a) / (b - a))
+        return self.walk_stride * cycles + (self.run_stride - self.walk_stride) * pressure
+
+    def leg(self, column: int):
+        shifted = self.cycles - 0.5 * column
+        index = np.floor(shifted + 1.0e-10)
+        p = np.clip(shifted - index, 0.0, 1.0)
+        start = index + 0.5 * column
+
+        w_lead = _walk_lead(self.walk, self.walk_stance, self.walk_stride)
+        r_lead = _run_lead(self.run, self.run_stance, self.run_stride)
+        if self.loop:
+            is_run = self.name == "run"
+            lead = r_lead if is_run else w_lead
+            mark = start * self.distance[-1] + lead
+            next_mark = mark + self.distance[-1]
+            stance = np.full_like(p, self.run_stance if is_run else self.walk_stance)
+        else:
+
+            def _step(c):
+                return self._transition_distance(c) + np.where(c >= 2.5, r_lead, w_lead)
+
+            mark, next_mark = _step(start), _step(start + 1.0)
+            trans_stance = 0.35 if self.walk.coat_clearance else 0.37
+            stance = np.where(start < 2.0, self.walk_stance, np.where(start == 2.0, trans_stance, self.run_stance))
+
+        plant = p <= stance + 1.0e-9
+        swing = np.clip((p - stance) / (1.0 - stance), 0.0, 1.0)
+
+        # Walk curves with double-support trailing-ankle rocker release.
+        (walk_roll,) = _eval_monotone_array(p, _scaled_walk_roll_keys(self.walk))
+        walk_lift = 0.062 * np.sin(np.pi * swing) * (1.0 + 0.26 * np.cos(np.pi * swing))
+        walk_pitch = 3.5 * np.sin(np.pi * swing) ** 2
+        walk_forward = mark + (next_mark - mark) * smoothstep(swing) - self.distance
+
+        # Run curves with continuous plantar-flexion rocker and smooth recovery arc.
+        (run_roll,) = _eval_monotone_array(p / stance, _scaled_run_roll_keys(self.run))
+        release_roll = float(self.run.toe_deg)
+        if self.loop:
+            release = lead - float(np.interp(stance[0], self.cycles, self.distance))
+            arrival = lead
+        else:
+            release = r_lead - self.run_stride * self.run_stance
+            arrival = r_lead
+        travel = self.run_stride * (1.0 - self.run_stance)
+        nominal_run_stride = (4.85 * 16.0 / 30.0) if self.run.coat_clearance else (5.10 * 18.0 / 30.0)
+        stride_scale = self.run_stride / max(nominal_run_stride, 1e-6)
+        scale = self.run.recovery_scale * stride_scale
+        recovery_rows = [
+            (-0.05, release + 0.05 * travel, release_roll - 8.0),
+            (0.0, release, release_roll),
+            (0.09, release - 0.127 * stride_scale, 60.0),
+            *((s_k, fwd_k * scale, pitch_k) for s_k, fwd_k, pitch_k in self.run.run_recovery_keys),
+            (0.978, arrival + 0.021 * travel, 4.5),
+            (1.0, arrival, 3.0),
+            (1.05, arrival - 0.05 * travel, 0.0),
+        ]
+        air, foot = _eval_monotone_array(swing, recovery_rows)
+        run_roll = np.where(plant, run_roll, release_roll * (1.0 - smoothstep(swing / 0.25)))
+        run_pitch = np.where(plant, 0.0, foot - run_roll)
+        run_forward = np.where(plant, mark - self.distance, air)
+        landing_bend = 34.0
+        knee = (
+            _mix(self.run.release_knee_deg, landing_bend, smoothstep(swing))
+            + self.run.swing_knee_peak_deg * np.sin(np.pi * swing) ** 2
         )
-        pole -= rest["CTRL_Pole_Knee_" + letter].head_local
-        targets[letter] = _FootTrack(offset, yaw, roll[key], pitch[key], pole)
-        if flex is not None:
-            swing_flex[letter] = flex[key]
-    return targets, contacts, swing_flex
+
+        blend = self.lower
+        forward = _mix(walk_forward, run_forward, blend)
+        flex = np.where(plant, 0.0, knee * blend)
+        roll = _mix(walk_roll, run_roll, blend)
+        pitch = _mix(walk_pitch, run_pitch, blend)
+        lift = walk_lift * (1.0 - blend)
+
+        if not self.loop:
+            # Transition step adapts takeoff and acceleration toward the first run strike.
+            right_free = (start == 1.5) & ~plant
+            left_free = (start == 2.0) & ~plant
+            first_lift, first_pitch = _eval_monotone_array(
+                swing,
+                [
+                    (-0.1, -0.41, 37.0),
+                    (0.0, -0.535, 48.0),
+                    (0.15, -0.534, 54.0),
+                    (0.34, -0.34, 47.0),
+                    (0.54, -0.014, 19.0),
+                    (0.75, 0.288, 3.0),
+                    (0.87, 0.34, -3.0),
+                    (1.0, r_lead, 3.0),
+                    (1.1, r_lead - 0.11, 0.0),
+                ],
+            )
+            first_knee = _mix(34.0 if self.walk.coat_clearance else 38.0, 34.0, smoothstep(swing))
+            first_knee += (36.0 if self.walk.coat_clearance else 35.0) * np.sin(np.pi * swing) ** 2
+            first_roll = 48.0 * (1.0 - smoothstep(swing / 0.3))
+            roll = np.where(right_free, first_roll, roll)
+            pitch = np.where(right_free, first_pitch - first_roll, pitch)
+            forward = np.where(right_free, first_lift, forward)
+            flex = np.where(right_free, first_knee, flex)
+            delta = mark - self._transition_distance(start + stance) - release
+            forward = np.where(left_free, forward + delta * (1.0 - smoothstep(swing / 0.33)), forward)
+            flex = np.where(
+                left_free,
+                _mix(41.0, 34.0, smoothstep(swing))
+                + (47.0 if self.walk.coat_clearance else 51.0) * np.sin(np.pi * swing) ** 2,
+                flex,
+            )
+        return plant, forward, lift, roll, pitch, flex
 
 
-def bake_locomotion_cycle(
-    arm,
-    mode="walk",
-    profile: LocomotionProfile | str | None = None,
-    destination: str | Path | None = None,
+def _rig_tuple_from_arm(rig):
+    """Build a lightweight glTF-space (names, parents, rest) rig tuple from Blender bones."""
+    from .control_rig import GLTF_TO_BLENDER
+
+    bones = rig.arm.data.bones
+    names = tuple(rig.names)
+    idx = {name: i for i, name in enumerate(names)}
+    parents = []
+    rest = np.broadcast_to(np.eye(4, dtype=np.float64), (len(names), 4, 4)).copy()
+    for i, name in enumerate(names):
+        b = bones[rig.names[name]]
+        rest[i, :3, 3] = np.asarray(b.head_local, dtype=np.float64) @ GLTF_TO_BLENDER
+        p = b.parent
+        while p is not None and p.name not in idx:
+            p = p.parent
+        parents.append(idx[p.name] if p is not None else -1)
+    return names, np.asarray(parents, dtype=np.intp), rest
+
+
+def _measure_rig_sole_gaps_mm(rig, frame_start: int, count: int) -> np.ndarray:
+    """Read evaluated skinned sole clearances in mm for every keyframe in root space."""
+    import bpy
+
+    scene = bpy.context.scene
+    original = scene.frame_current, scene.frame_subframe
+    gaps = np.zeros((count, 2), dtype=np.float64)
+    try:
+        for i in range(count):
+            scene.frame_set(frame_start + i)
+            bpy.context.view_layer.update()
+            graph = bpy.context.evaluated_depsgraph_get()
+            arm = rig.arm.evaluated_get(graph)
+            to_root = (arm.matrix_world @ arm.pose.bones["CTRL_Root"].matrix).inverted()
+            for col, (letter, _, _) in enumerate(_SIDES):
+                sole = rig._soles.get(letter)
+                if sole is not None:
+                    pts = sole.evaluated_points(graph, to_root)
+                    gaps[i, col] = float(pts[:, 2].min()) * 1000.0
+    finally:
+        scene.frame_set(original[0], subframe=original[1])
+    return gaps
+
+
+def _fair_leg_controls(
+    rig,
+    clip: AvatarClip,
+    plan: _GaitPlan,
+    frame_start: int,
     *,
-    fps=30.0,
-    frame_start=1,
+    destination: str | Path | None = None,
 ) -> AvatarClip:
-    """Attach to a clean armature and bake one closed, +Z-traveling walk or run.
+    """Jointly regularize native COG height and free-foot IK keys without moving planted feet."""
+    from .anim_rig_qa import compute_joint_fk, compute_knee_flex_deg
 
-    The last sample repeats the first pose one stride farther forward. The
-    lateral weight shift travels on root so hips stay in place per NPZ v1.
-    """
-    if not isinstance(profile, LocomotionProfile):
-        profile = get_locomotion_profile("human" if profile is None else profile, mode)
-    if profile.mode != mode or mode not in ("walk", "run"):
-        raise ValueError("profile must match walk or run mode")
-    t, ground, stance, stride = _stride_path(profile, fps)
-    from .control_rig import ControlRig
+    n = len(clip.hips_pos) - int(clip.loop)
+    if n < 4 or clip.foot_contacts is None:
+        return clip
 
-    rig = ControlRig.attach(arm, auto_shoulder=False)
-    rest = arm.data.bones
-    hips = rest[rig.names["hips"]].head_local
-    beat = np.cos(math.tau * t)
-    shift = np.sin(math.tau * t)
-    run = mode == "run"
-    # Push-off extends behind the hip farther than the landing reaches ahead.
-    lead = 0.5 * (stride * stance - 0.275) if run else 0.43 * stride * stance
-    length = np.mean([sum(pair) for pair in rig.leg_lengths.values()])
-    # Quaternion interpolation bows the leg below the line between planted
-    # keys. Near toe-off a run also rotates about the ball of the foot,
-    # shortening the effective curvature radius below the walk radius.
-    radius = (2.7 if run else 3.0) * length
-    margin = min(0.00945, (profile.speed_mps / fps) ** 2 / radius)
-    forward, lift, roll, pitch, swing = _step(t, stance, stride, lead, profile)
-    # In runs the reach solver derives the free ankle height from knee flexion.
-    flex = None
-    if run:
-        flex = np.where(swing > 0, 36 + 67 * np.sin(np.pi * swing) + 2.5 * np.cos(np.pi * swing), 0)
-    targets, contacts, swing_flex = _stride_targets(
-        rig, profile, ground, stance, (forward, lift + margin, roll, pitch), flex
-    )
-    for letter, _, _ in _SIDES:
-        rig.set_hand_shape(letter, "soft_clasp" if run else "relaxed")
-
-    if run:
-        height = length * (0.822 + 0.045 * np.sin(math.tau * (t - stance / 2)) ** 2)
+    rig_tuple = _rig_tuple_from_arm(rig)
+    positions, _ = compute_joint_fk(clip, rig_tuple)
+    flex_map = compute_knee_flex_deg(clip, rig_tuple)
+    load = clip.foot_contacts[:n]
+    h0 = clip.hips_pos[:n, 1].astype(np.float64) * 1000.0
+    if set(rig._soles) == {"L", "R"}:
+        gap = _measure_rig_sole_gaps_mm(rig, frame_start, n)
     else:
-        height = length * (0.98 - 0.085 * np.cos(math.tau * (t - 0.02)) ** 2)
+        names, _, rest = rig_tuple
+        gap = np.column_stack(
+            [
+                (positions[side + "Foot"][:n, 1] - rest[names.index(side + "Foot"), 1, 3]) * 1000.0
+                for _, side, _ in _SIDES
+            ]
+        )
+
+    rate = float(clip.fps) / 30.0
+    if clip.loop:
+        d1 = (np.roll(np.eye(n), -1, axis=0) - np.eye(n)) * rate
+        d2 = (np.roll(np.eye(n), -1, axis=0) + np.roll(np.eye(n), 1, axis=0) - 2.0 * np.eye(n)) * rate**2
+    else:
+        d1 = np.diff(np.eye(n), axis=0) * rate
+        d2 = np.diff(np.eye(n), axis=0, n=2) * rate**2
+
+    size = n + 2 * int(np.count_nonzero(~load))
+    if size == n:
+        return clip
+    m = np.eye(size)[:n]
+    next_free = n
+    parts = []
+    for col, (letter, side, _) in enumerate(_SIDES):
+        diff = (positions[side + "UpperLeg"] - positions[side + "Foot"])[:n] * 1000.0
+        v = diff[:, 1]
+        a_len, b_len = (float(seg) * 1000.0 for seg in rig.leg_lengths[letter])
+        k0 = flex_map[side][:n]
+        u = np.zeros_like(m)
+        free = np.where(~load[:, col])[0]
+        u[free, next_free + np.arange(len(free))] = 1.0
+        next_free += len(free)
+        f_mat = np.zeros_like(m)
+        f_mat[free, next_free + np.arange(len(free))] = 1.0
+        next_free += len(free)
+        foot = positions[side + "Foot"][:n] * 1000.0
+        parts.append((v, a_len * b_len, k0, u, free, f_mat, diff[:, 2], foot))
+
+    degree = 180.0 / math.pi
+    x = np.zeros(size, dtype=np.float64)
+    walk_floor = min(14.0, plan.walk.min_knee_flex_deg + 1.0)
+    run_floor = plan.run.min_knee_flex_deg
+    for _ in range(6):
+        A: list[np.ndarray] = []
+        y: list[np.ndarray] = []
+        barriers: list[tuple[np.ndarray, np.ndarray, float]] = []
+
+        def prefer(mat, target, sigma, rows=A, rhs_list=y):
+            rows.append(mat / sigma)
+            rhs_list.append(np.broadcast_to(target, (len(mat),)) / sigma)
+
+        prefer(m, 0.0, 5.0)
+        prefer(d2 @ m, -d2 @ h0, 4.0)
+        for col, (v, ab, k0, u, free, f_mat, d_z, foot) in enumerate(parts):
+            h = x[:n]
+            c_val = np.cos(k0 / degree) + (v * h + 0.5 * h * h) / ab
+            k = degree * np.arccos(np.clip(c_val, -0.9999, 0.9999))
+            g = -degree * (v + h) / (ab * np.sin(k / degree))
+            K = g[:, None] * m
+            offset = k - g * h
+            K[free] = u[free]
+            offset[free] = k0[free]
+            prefer(K, k0 - offset, 3.1)
+            prefer(d2 @ K, -d2 @ offset, 2.6)
+            limit = np.where(plan.lower[: len(d1)] > 0.0, 15.4, 9.4)
+            floor = np.minimum(k0, np.where(plan.lower[:n] > 0.0, run_floor, walk_floor))
+            barriers.extend(
+                (
+                    (d1 @ K, limit - d1 @ offset, 0.16),
+                    (-d1 @ K, limit + d1 @ offset, 0.16),
+                    (-K, offset - floor, 0.18),
+                )
+            )
+            newk = k0[free] + u[free] @ x
+            offset_z = f_mat[free] @ x
+            reach = np.sqrt(
+                np.maximum(
+                    1.0,
+                    v[free] ** 2
+                    + 2.0 * ab * (np.cos(newk / degree) - np.cos(k0[free] / degree))
+                    + 2.0 * d_z[free] * offset_z
+                    - offset_z**2,
+                )
+            )
+            dz = v[free] - reach
+            slope = ab * np.sin(newk / degree) / (degree * reach)
+            slope_z = (offset_z - d_z[free]) / reach
+            q_mat = m[free] + slope[:, None] * u[free] + slope_z[:, None] * f_mat[free]
+            off = dz - slope * (newk - k0[free]) - slope_z * offset_z
+            prefer(q_mat, -off, 15.0)
+            prefer(f_mat[free], 0.0, 10.0)
+            prefer(d2 @ f_mat, -d2 @ foot[:, 2], 52.0)
+            qfull = np.zeros_like(m)
+            qfull[free] = q_mat
+            height = foot[:, 1].copy()
+            height[free] += off
+            prefer(d2 @ qfull, -d2 @ height, 46.0)
+            clearance_floor = np.minimum(7.0, np.maximum(2.8, gap[free, col] * 0.36))
+            barriers.append((-q_mat, off + gap[free, col] - clearance_floor, 0.25))
+
+        A_mat = np.vstack(A)
+        y_vec = np.concatenate(y)
+        lhs = A_mat.T @ A_mat
+        rhs = A_mat.T @ y_vec
+        x = np.linalg.solve(lhs, rhs)
+        active = [np.zeros(len(b), bool) for b, _, _ in barriers]
+        for _ in range(12):
+            setup = [b_mat @ x > t_vec for b_mat, t_vec, _ in barriers]
+            if all(np.array_equal(prev, cur) for prev, cur in zip(setup, active, strict=True)):
+                break
+            active = setup
+            b_sel = [b_mat[idx] / s for idx, (b_mat, _, s) in zip(setup, barriers, strict=True) if idx.any()]
+            t_sel = [t_vec[idx] / s for idx, (_, t_vec, s) in zip(setup, barriers, strict=True) if idx.any()]
+            if b_sel:
+                b_stack = np.vstack(b_sel)
+                t_stack = np.concatenate(t_sel)
+                x = np.linalg.solve(lhs + b_stack.T @ b_stack, rhs + b_stack.T @ t_stack)
+            else:
+                x = np.linalg.solve(lhs, rhs)
+
+    delta = np.zeros((n, 5), dtype=np.float64)
+    delta[:, 0] = x[:n]
+    for col, (v, ab, k0, u, free, f_mat, d_z, _) in enumerate(parts):
+        bend = k0[free] + u[free] @ x
+        offset_z = f_mat[free] @ x
+        reach_sq = (
+            v[free] ** 2
+            + 2.0 * ab * (np.cos(bend / degree) - np.cos(k0[free] / degree))
+            + 2.0 * d_z[free] * offset_z
+            - offset_z**2
+        )
+        if np.any(reach_sq <= 0.0):
+            return clip
+        reach = np.sqrt(reach_sq)
+        delta[free, 3 + col] = -offset_z
+        delta[free, 1 + col] = x[free] + v[free] - reach
+    if clip.loop:
+        delta = np.vstack((delta, delta[0]))
+    if not np.isfinite(delta).all() or np.max(np.abs(delta[:, 0])) > 30.0:
+        return clip
+    delta_m = delta / 1000.0
+
+    controls = ("CTRL_COG", "CTRL_IK_Foot_L", "CTRL_IK_Foot_R")
+    updated = 0
+    for curve in rig._curves(controls):
+        if not curve.data_path.endswith(".location"):
+            continue
+        col_idx = controls.index(curve.group.name)
+        if curve.array_index == 0:
+            continue
+        if curve.array_index == 1:
+            if col_idx == 0:
+                continue
+            col_idx += 2
+        if len(curve.keyframe_points) != len(delta_m):
+            continue
+        for i, kp in enumerate(curve.keyframe_points):
+            kp.co.y += float(delta_m[i, col_idx])
+        curve.update()
+        updated += 1
+    if updated != delta_m.shape[1]:
+        return clip
+    rig.smooth_curves(controls, cyclic=clip.loop)
+    rig.arm.update_tag()
+    return rig.bake_to_clip_npz(
+        clip.clip_name,
+        frame_start,
+        frame_start + len(clip.hips_pos) - 1,
+        destination,
+        fps=clip.fps,
+        loop=clip.loop,
+        in_place=True,
+        include_root_motion=True,
+        foot_contacts=clip.foot_contacts,
+        meta=clip.meta,
+    )
+
+
+def _close_loop_exact(clip: AvatarClip) -> None:
+    """Enforce exact bitwise loop closure while preserving quaternion sign continuity."""
+    if not clip.loop or len(clip.hips_pos) < 2:
+        return
+    q0 = clip.rot_xyzw[0].copy()
+    dots = np.sum(clip.rot_xyzw[-2].astype(np.float64) * q0.astype(np.float64), axis=-1)
+    q0[dots < 0.0] *= -1.0
+    clip.rot_xyzw[-1] = q0
+    clip.hips_pos[-1] = clip.hips_pos[0]
+
+
+def _bake_gait_plan(
+    rig,
+    plan: _GaitPlan,
+    destination: str | Path | None,
+    *,
+    frame_start: int = 1,
+    fair_controls: bool = True,
+) -> AvatarClip:
+    """Author a steady walk, steady run, or staggered walk -> run transition on ControlRig."""
+    from .control_rig import blend_hand_shapes
+
+    c = plan.cycles
+    lo, up = plan.lower, plan.upper
+    bones = rig.arm.data.bones
+    hips = bones[rig.names["hips"]].head_local
+    length = float(np.mean([sum(pair) for pair in rig.leg_lengths.values()]))
+    a = math.tau * c
+    sway = _mix(plan.walk.sway_m, plan.run.sway_m, lo) * np.sin(a)
+    ground = np.column_stack((sway, -plan.distance, np.zeros_like(c)))
+    if plan.loop:
+        ground[-1, 0] = 0.0
+
+    # Reserve floor clearance for slerp chord sag between playback keys.
+    # At the locked rates (30 Hz walk, 60 Hz run/transition), margin is 1.83 mm;
+    # at > 60 Hz it narrows to 0.84 mm; at low run rates (< 60 Hz) it scales up safely.
+    if plan.fps > 60.0:
+        margin = 0.00084
+    elif plan.name == "run" and plan.fps < 60.0:
+        margin = max(0.00183, min(0.00945, (plan.run.speed_mps / plan.fps) ** 2 / (2.7 * length)))
+    elif plan.name == "walk" and plan.fps < 30.0:
+        margin = max(0.00183, min(0.005, (plan.walk.speed_mps / plan.fps) ** 2 / (3.0 * length)))
+    else:
+        margin = 0.00183
+
+    contacts = np.zeros((len(c), 2), dtype=bool)
+    targets = {}
+    swing_flex = {}
+    half_walk = 0.5 * plan.walk.step_width_m
+    half_run = 0.5 * plan.run.step_width_m
+    for col, (letter, side, sign) in enumerate(_SIDES):
+        plant, forward, lift, roll, pitch, flex = plan.leg(col)
+        contacts[:, col] = plant
+        swing_flex[letter] = flex
+        foot = bones[rig.names[side + "Foot"]].head_local
+        track = sign * _mix(half_walk, half_run, lo) - sway
+        offset = np.column_stack((track - foot.x, -forward - foot.y, lift + margin))
+        yaw = sign * _mix(plan.walk.foot_yaw_deg, plan.run.foot_yaw_deg, lo)
+        knee_out = _mix(plan.walk.knee_out_m, plan.run.knee_out_m, lo)
+        pole = np.column_stack((track + sign * knee_out, -np.ones_like(c), np.full_like(c, hips.z * 0.5)))
+        pole -= bones["CTRL_Pole_Knee_" + letter].head_local
+        targets[letter] = _FootTrack(offset, yaw, roll, pitch, pole)
+
+    walk_phase_lag = 0.12 if plan.walk.coat_clearance else 0.10
+    walk_drop = plan.walk.hip_drop_base + plan.walk.hip_drop_amp * np.cos(a - walk_phase_lag) ** 2
+    run_drop = plan.run.hip_drop_base + plan.run.hip_drop_amp * np.sin(2.0 * a)
+    dz = -length * _mix(walk_drop, run_drop, lo)
+    lean = _mix(
+        plan.walk.lean_deg + 0.52 * np.sin(2.0 * a),
+        plan.run.lean_deg + 1.05 * np.sin(2.0 * a - 0.2),
+        up,
+    )
+    tilt = _mix(plan.walk.pelvis_tilt_deg, plan.run.pelvis_tilt_deg, lo) * np.sin(a)
+    yaw_curve = _mix(plan.walk.pelvis_yaw_deg * np.cos(a), plan.run.pelvis_yaw_deg * np.cos(a + 0.60), lo)
 
     def pose_body(i):
-        sway = shift[i]
-        turn = profile.pelvis_yaw_deg * beat[i]
-        tilt = (2.8 if run else 3.5) * sway
-        lean = profile.lean_deg + (1.5 if run else 0.8) * math.sin(2 * math.tau * t[i])
-        rig.set_cog((-hips.x, -hips.y, height[i] - length + margin), (0.35 * lean, -tilt, -turn))
+        t_val = float(tilt[i])
+        y_val = float(yaw_curve[i])
+        l_val = float(lean[i])
+        hip_l = float(_mix(2.0, 5.0, lo[i]))
+        rib = l_val - hip_l
+        rig.set_cog((-hips.x, -hips.y, float(dz[i]) + margin), (hip_l, -t_val, -y_val))
         rig.set_spine(
-            (0.22 * lean, 0.42 * tilt, 0.58 * turn),
-            (0.2 * lean, 0.28 * tilt, 0.58 * turn),
-            (-0.40 * lean, -0.12 * tilt, -0.42 * turn),
-            spine1_euler_deg=(0.23 * lean, 0.45 * tilt, 0.60 * turn),
-            neck_euler_deg=(-0.40 * lean, -0.08 * tilt, -0.32 * turn),
+            (0.62 * rib, 0.44 * t_val, 0.62 * y_val),
+            (-1.35, 0.35 * t_val, 0.53 * y_val),
+            (-0.48 * (l_val - 2.7), -0.10 * t_val, 0.70 * math.cos(float(a[i])) - 0.40 * y_val),
+            spine1_euler_deg=(0.38 * rib, 0.42 * t_val, 0.58 * y_val),
+            neck_euler_deg=(-0.52 * (l_val - 2.7) + 0.35 * math.sin(2.0 * float(a[i])), -0.11 * t_val, -0.33 * y_val),
         )
 
-    def segment(sign, angle, spread):
-        a, b = math.radians(angle), math.radians(spread)
-        return (sign * math.sin(b), math.sin(a) * math.cos(b), -math.cos(a) * math.cos(b))
-
-    drive = np.cos(math.tau * (t + 1 / 6)) if run else beat
+    coat = plan.walk.coat_clearance or plan.run.coat_clearance
+    walk_spread_base = plan.walk.elbow_spread_deg
+    run_spread_base = plan.run.elbow_spread_deg
 
     def pose_arms(i):
+        u_val = float(up[i])
+        phase = float(a[i]) + _mix(-0.08, 0.62, u_val)
         for letter, _, sign in _SIDES:
-            pulse = sign * drive[i]
-            back = (17 if run else 11) + profile.arm_swing_deg * pulse
-            bend = profile.elbow_bend_deg - 12 * pulse
+            pulse = sign * math.cos(phase)
+            rig.set_hand_shape(
+                letter,
+                blend_hand_shapes("relaxed", "soft_clasp", u_val),
+                scale=1.02 - 0.065 * pulse,
+            )
+            swing = _mix(
+                -5.5 - plan.walk.arm_swing_deg * pulse,
+                -14.0 - plan.run.arm_swing_deg * pulse,
+                u_val,
+            )
+            bend = _mix(
+                plan.walk.elbow_bend_deg - 4.0 * pulse,
+                plan.run.elbow_bend_deg - 8.0 * pulse,
+                u_val,
+            ) - 1.20 * sign * math.sin(float(a[i]))
+            spread = _mix(
+                walk_spread_base - 2.0 * pulse,
+                run_spread_base + 3.8 * (1.0 - pulse**2),
+                u_val,
+            )
+            inward = _mix(29.0 - 13.0 * pulse, -10.0 + 32.0 * ((1.0 - pulse) / 2.0) ** 2, u_val)
+            shrug = 0.0
+            if coat:
+                swing *= 0.77
+                inward *= _mix(0.43, 1.0, u_val)
+                shrug = _mix(-4.0, 3.5, u_val)
+            _pose_authored_arm(
+                rig,
+                letter,
+                swing,
+                spread,
+                bend,
+                inward,
+                roll=_mix(7.0, 10.0, u_val),
+                shrug=shrug,
+                drag=1.8 + 2.5 * pulse + 1.4 * sign * math.sin(float(a[i])),
+            )
+        if coat:
+            _clear_coat_forearms(rig, phase, u_val)
 
-            upper = segment(sign, back, profile.elbow_spread_deg + 1.5 * (1 - pulse))
-            lower = segment(sign, back - bend, 8 * pulse - 2 if run else 4 + 4 * pulse)
-            _pose_arm(rig, letter, upper, lower, profile)
+    active_profile = plan.run if plan.name == "run" else plan.walk
+    meta: dict[str, object] = {
+        "author_tool": "avatar_motion_rig.locomotion",
+        "preset": active_profile.preset,
+        "native_fps": float(plan.fps),
+    }
+    if plan.loop:
+        meta["stride_speed_mps"] = float(active_profile.speed_mps)
+    else:
+        meta["stride_speed_mps"] = float(plan.distance[-1]) * float(plan.fps) / (len(c) - 1)
+    if plan.schedule is not None:
+        meta["transition_schedule"] = asdict(plan.schedule)
 
-    return _bake_motion(
+    bake_mode = plan.name if plan.loop else "run"
+    max_step = (
+        plan.walk.max_knee_step_deg
+        if bake_mode == "walk"
+        else plan.run.max_knee_step_deg * 30.0 / float(plan.fps)
+    )
+    min_flex = plan.walk.min_knee_flex_deg if (plan.name == "walk" or not plan.loop) else plan.run.min_knee_flex_deg
+    clip = _bake_motion(
         rig,
-        mode,
-        destination,
-        fps,
+        bake_mode,
+        None,
+        plan.fps,
         frame_start,
         ground,
         contacts,
         targets,
         pose_body,
         pose_arms,
+        loop=plan.loop,
         swing_flex=swing_flex,
-        clearance=0.0002 + margin,
-        min_flex_deg=profile.min_knee_flex_deg,
-        meta={
-            "author_tool": "avatar_motion_rig.locomotion",
-            "preset": profile.preset,
-            "stride_speed_mps": float(profile.speed_mps),
-        },
+        clearance=margin,
+        sampled_fk=True,
+        min_flex_deg=min_flex,
+        max_knee_step_deg=max_step,
+        meta=meta,
     )
+    if fair_controls:
+        clip = _fair_leg_controls(rig, clip, plan, frame_start, destination=None)
+    clip.clip_name = plan.name
+    _close_loop_exact(clip)
+    if destination is not None:
+        from .clip_npz import save_clip_npz
+
+        save_clip_npz(destination, clip)
+    return clip
+
+
+def build_transition_schedule(
+    walk_profile: LocomotionProfile,
+    run_profile: LocomotionProfile,
+    *,
+    fps: float = RUN_TARGET_HZ,
+    total_cycles: float = 4.0,
+    lower_cycle: int = 2,
+    upper_span_cycles: float = 0.82,
+    upper_lead_cycles: float = 0.7,
+    stance_window: tuple[float, float] | None = None,
+) -> tuple[GaitTransitionSchedule, int]:
+    """Build a C1 continuous cadence schedule spanning an exact integer number of frames."""
+    w = float(walk_profile.cycle_seconds)
+    r = float(run_profile.cycle_seconds)
+    window = walk_profile.stance_window if stance_window is None else stance_window
+    t_start = w
+    span = 1.5 / float(progress_integral(1.0, w, r))
+    finish = t_start + span + r * (total_cycles - t_start / w - 1.5)
+    frames = round(finish * fps)
+    if abs(1.0 - r / w) > 1e-9:
+        t_start += (frames / fps - finish) / (1.0 - r / w)
+    schedule = GaitTransitionSchedule(
+        w,
+        r,
+        t_start,
+        t_start + span,
+        upper_lead_cycles=upper_lead_cycles,
+        stance_window=window,
+        lower_cycle=lower_cycle,
+        upper_span_cycles=upper_span_cycles,
+    )
+    return schedule, frames
+
+
+def bake_locomotion_cycle(
+    arm,
+    mode: str = "walk",
+    profile: LocomotionProfile | str | None = None,
+    destination: str | Path | None = None,
+    *,
+    fps: float | None = None,
+    frame_start: int = 1,
+    require_soles: bool = False,
+) -> AvatarClip:
+    """Attach to a clean armature and bake one closed, +Z-traveling walk or run.
+
+    Defaults to 30 Hz for walk and 60 Hz for run (matching the locked Wave 1
+    gait curves with double-support trailing-ankle release). The last sample
+    repeats the first pose one stride farther forward. Lateral weight shift
+    travels on root so hips stay in place per AvatarClipNPZ v1.
+    """
+    if not isinstance(profile, LocomotionProfile):
+        profile = get_locomotion_profile("human" if profile is None else profile, mode)
+    if profile.mode != mode or mode not in CANONICAL_GAITS:
+        raise ValueError("profile must match walk or run mode")
+    target_fps = float(profile.default_fps if fps is None else fps)
+    t, _, stance, stride = _stride_path(profile, target_fps)
+
+    from .control_rig import ControlRig
+
+    rig = ControlRig.attach(arm, auto_shoulder=False)
+    if require_soles and set(rig._soles) != {"L", "R"}:
+        raise ValueError("Locomotion clip requires skinned feet on both sides")
+
+    other = get_locomotion_profile(profile.preset, "walk" if mode == "run" else "run")
+    walk_profile = other if mode == "run" else profile
+    run_profile = profile if mode == "run" else other
+    weight = np.full_like(t, 1.0 if mode == "run" else 0.0)
+    plan = _GaitPlan(
+        name=mode,
+        walk=walk_profile,
+        run=run_profile,
+        fps=target_fps,
+        loop=True,
+        cycles=t,
+        upper=weight,
+        lower=weight,
+        distance=t * stride,
+        walk_stride=walk_profile.speed_mps * walk_profile.cycle_seconds if mode == "run" else stride,
+        run_stride=stride if mode == "run" else run_profile.speed_mps * run_profile.cycle_seconds,
+        walk_stance=walk_profile.support_fraction if mode == "run" else stance,
+        run_stance=stance if mode == "run" else run_profile.support_fraction,
+    )
+    return _bake_gait_plan(rig, plan, destination, frame_start=frame_start)
+
+
+def bake_gait_transition(
+    arm,
+    preset: str = "explorer",
+    destination: str | Path | None = None,
+    *,
+    walk_profile: LocomotionProfile | None = None,
+    run_profile: LocomotionProfile | None = None,
+    fps: float = RUN_TARGET_HZ,
+    schedule: GaitTransitionSchedule | None = None,
+    frame_start: int = 1,
+    clip_name: str = "transition_walk_run",
+) -> AvatarClip:
+    """Author a non-looping staggered walk -> run transition using gait_timing."""
+    walk = get_locomotion_profile(preset, "walk") if walk_profile is None else walk_profile
+    run = get_locomotion_profile(preset, "run") if run_profile is None else run_profile
+    if walk.mode != "walk" or run.mode != "run":
+        raise ValueError("walk_profile must be 'walk' and run_profile must be 'run'")
+    _validate_profile(walk, fps)
+    _validate_profile(run, fps)
+    if schedule is None:
+        sched, count = build_transition_schedule(walk, run, fps=fps)
+    else:
+        sched = schedule
+        count = max(2, round((sched.t_end + sched.end_duration) * fps))
+    times = np.arange(count + 1, dtype=np.float64) / float(fps)
+    info = sched.evaluate(times)
+
+    from .control_rig import ControlRig
+
+    rig = ControlRig.attach(arm, auto_shoulder=False)
+    walk_stride = walk.speed_mps * walk.cycle_seconds
+    run_stride = run.speed_mps * run.cycle_seconds
+    a, b = 1.965, 2.46
+    cycles = np.asarray(info.cycles, dtype=np.float64)
+    pressure = (b - a) * _ease_integral((cycles - a) / (b - a))
+    distance = walk_stride * cycles + (run_stride - walk_stride) * pressure
+    plan = _GaitPlan(
+        name=clip_name,
+        walk=walk,
+        run=run,
+        fps=float(fps),
+        loop=False,
+        cycles=cycles,
+        upper=np.asarray(info.upper_weight, dtype=np.float64),
+        lower=np.asarray(info.lower_weight, dtype=np.float64),
+        distance=distance,
+        walk_stride=walk_stride,
+        run_stride=run_stride,
+        walk_stance=walk.support_fraction,
+        run_stance=run.support_fraction,
+        schedule=sched,
+    )
+    return _bake_gait_plan(rig, plan, destination, frame_start=frame_start)

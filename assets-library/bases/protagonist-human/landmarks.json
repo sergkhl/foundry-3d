@@ -3,7 +3,7 @@
   "assetId": "protagonist-human",
   "coordinateSystem": "gltf_yup_plusz_forward",
   "headVertexCount": 5557,
-  "bodyVertexCount": 9526,
+  "bodyVertexCount": 9527,
   "scalpVertexCount": 3249,
   "sockets": {
     "Socket_Head": {
@@ -367,11 +367,11 @@
   },
   "vertexCountsByTier": {
     "desktop": {
-      "Body": 9526,
+      "Body": 9527,
       "Head": 5557
     },
     "mobile": {
-      "Body": 5232,
+      "Body": 5235,
       "Head": 4004
     }
   },

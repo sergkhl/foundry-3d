@@ -1,7 +1,8 @@
 """Reference-timed, in-place performances for the Explorer humanoid.
 
-Bake on a fresh ControlRig source with the skinned feet present. All phase
-marks below are zero-based 30 Hz samples. The first key in Blender is 1.
+Locomotion cycles ('walk' at 30 Hz, 'run' at 60 Hz) delegate directly to the
+unified ControlRig locomotion authorer in locomotion.py. Non-locomotion actions
+('jump', 'fall', 'land', 'idle', 'idle_happy') stay in-place at 30 Hz.
 """
 
 from __future__ import annotations
@@ -15,114 +16,26 @@ import numpy as np
 from .clip_npz import CORE_BONES, HUMANOID_BONES, AvatarClip, save_clip_npz
 from .locomotion import (
     _SIDES,
+    CANONICAL_GAITS,
     _bake_motion,
-    _clavicle_lift,
     _ease,
+    _eval_monotone_keys,
     _FootTrack,
-    _pose_arm,
-    _step,
-    _stride_path,
-    _stride_targets,
+    _pose_authored_arm,
+    bake_locomotion_cycle,
     get_locomotion_profile,
 )
 
 _FPS = 30
 _PERIODS = {"jump": 20, "fall": 36, "land": 21, "idle": 150, "idle_happy": 132}
-_GAITS = {
-    "walk": get_locomotion_profile(
-        "explorer",
-        "walk",
-        cycle_seconds=26 / _FPS,
-        speed_mps=1.76,
-        support_fraction=0.60,
-        step_width_m=0.145,
-        sway_m=0.023,
-        heel_deg=16,
-        toe_deg=49,
-        min_knee_flex_deg=9,
-        lean_deg=4.5,
-        pelvis_yaw_deg=6,
-        elbow_spread_deg=20,
-        elbow_bend_deg=22,
-        arm_swing_deg=21,
-    ),
-    "run": get_locomotion_profile(
-        "explorer",
-        "run",
-        cycle_seconds=18 / _FPS,
-        speed_mps=5.1,
-        support_fraction=0.325,
-        step_width_m=0.15,
-        sway_m=0.014,
-        heel_deg=0,
-        toe_deg=58,
-        min_knee_flex_deg=14,
-        lean_deg=19.4,
-        pelvis_yaw_deg=9,
-        elbow_spread_deg=17,
-        elbow_bend_deg=91,
-        arm_swing_deg=47,
-    ),
-}
 
-# Run frames 6..17. Each row gives forward reach (m), knee flexion and
-# absolute boot pitch (degrees). Fold the heel up behind the hip before
-# bringing the knee through. The last two keys prepare the next contact.
-_RUN_RECOVERY = (
-    (-0.672, 32, 62),
-    (-0.658, 48.5, 79),
-    (-0.647, 65, 96),
-    (-0.609, 81.5, 105.5),
-    (-0.520, 98, 115),
-    (-0.371, 114, 108),
-    (-0.199, 118, 83),
-    (0.032, 104, 54),
-    (0.248, 88, 25),
-    (0.326, 72, 11),
-    (0.358, 56, -3),
-    (0.368, 40, -6),
-)
-
-
-def _arm(rig, letter, swing, spread, bend, inward, *, roll=0, drag=0, shrug=0):
-    """Swing forward from vertical, then flex in a plane angled towards the ribs."""
-    from mathutils import Vector
-
-    sign = 1 if letter == "L" else -1
-    a, b, c, d = map(math.radians, (swing, spread, bend, inward))
-    down = Vector((0, -math.sin(a), -math.cos(a)))
-    forward = Vector((0, -math.cos(a), math.sin(a)))
-    out = Vector((sign, 0, 0))
-    upper = math.cos(b) * down + math.sin(b) * out
-    inward_axis = math.sin(b) * down - math.cos(b) * out
-    tangent = math.cos(d) * forward + math.sin(d) * inward_axis
-
-    def direction(angle):
-        return math.cos(angle) * upper + math.sin(angle) * tangent
-
-    # Share internal rotation across the two links, leading with the
-    # shoulder as the arm rises. Let the hanging hand settle toward the thigh.
-    twist = (0.55 + 0.13 * _ease((swing - 32) / 52)) * inward
-    forearm = direction(c)
-    hand = direction(c - math.radians(drag)) - out * (0.14 * _ease((-forearm.z - 0.68) / 0.29))
-    _pose_arm(
-        rig,
-        letter,
-        upper,
-        forearm,
-        hand=hand,
-        # Authored breath, recoil and asymmetry ride on top of the
-        # scapulohumeral rhythm. Both gaits use the same resting slope.
-        shrug_deg=_clavicle_lift(upper) + shrug * (1 - .84 * _ease((swing - 56) / 46)),
-        humerus_roll_deg=twist,
-        palm_roll_deg=roll - 0.65 * twist,
-    )
+# Re-export shared helpers for non-locomotion authoring and tests.
+_arm = _pose_authored_arm
+_keys = _eval_monotone_keys
 
 
 def _spine(rig, offset, lean, tilt, turn, *, gaze=0, nod=0, look=0, breath=0, flex=(0, 0)):
     """Counter-rotate pelvis and rib cage. Stabilize the gaze independently."""
-    # Roll the pelvis back beneath the jacket hem as the knees rise.
-    # Distribute the compensating flexion across the lumbar and thoracic spine.
     lumbar, thoracic = flex
     rig.set_cog(offset, (0.60 * lean + 2 - lumbar - thoracic, -tilt, -turn))
     rig.set_spine(
@@ -131,125 +44,6 @@ def _spine(rig, offset, lean, tilt, turn, *, gaze=0, nod=0, look=0, breath=0, fl
         (0.5 * (gaze - lean - 4) + 0.6 * breath, nod - 0.08 * tilt, look - 0.42 * turn),
         spine1_euler_deg=(0.5 + thoracic, 0.40 * tilt, 0.60 * turn),
         neck_euler_deg=(0.5 * (gaze - lean - 4) + 0.4 * breath, -0.08 * tilt, -0.34 * turn),
-    )
-
-
-def _stride(rig, name):
-    profile = _GAITS[name]
-    run = name == "run"
-    t, ground, stance, stride = _stride_path(profile, _FPS)
-    length = np.mean([sum(pair) for pair in rig.leg_lengths.values()])
-    hips = rig.arm.data.bones[rig.names["hips"]].head_local
-    beat, sway = np.cos(math.tau * t), np.sin(math.tau * t)
-    lead = 0.5 * (stride * stance - 0.384) if run else 0.425 * stride * stance
-    # Reserve the measured inter-key arc of a planted boot at 30 Hz.
-    allowance = 0.0061 if run else 0.002
-    forward, lift, roll, pitch, swing = _step(t, stance, stride, lead, profile)
-    flex = None
-    if run:
-        # The roll control still pivots about the toe just after release.
-        # Subtract its contribution to keep the authored free-foot pitch.
-        air = slice(6, -1)
-        frames = np.arange(len(t))
-        flex = np.zeros_like(t)
-        forward[air], flex[air], pitch[air] = np.asarray(_RUN_RECOVERY).T
-        roll[air] = profile.toe_deg * (1 - _ease((frames[air] - 5) / 3))
-        pitch[air] -= roll[air]
-        # Hip excursion as a fraction of the leg length for one nine-frame step.
-        drop = (0.068, 0.072, 0.082, 0.093, 0.074, 0.044, 0.021, 0.012, 0.032)
-        height = -length * np.take(drop, frames % len(drop))
-    else:
-        lift *= 0.73 + 0.22 * np.cos(np.pi * swing)
-        height = length * (0.005 - 0.069 * np.cos(math.tau * (t - 0.022)) ** 2)
-    targets, contacts, swing_flex = _stride_targets(
-        rig, profile, ground, stance, (forward, lift + allowance, roll, pitch), flex, knee_out_m=0.042
-    )
-
-    def body(i):
-        tilt = (1.9 if run else 2.2) * sway[i]
-        turn = profile.pelvis_yaw_deg * (math.cos(math.tau * (t[i] + 0.11)) if run else beat[i])
-        lean = profile.lean_deg + (1.3 if run else 0.6) * math.sin(2 * math.tau * t[i])
-        _spine(
-            rig,
-            (-hips.x, -hips.y, height[i] + allowance),
-            lean,
-            tilt,
-            turn,
-            gaze=(1.9 if run else 0.8) + 0.56 * math.sin(2 * math.tau * t[i] - 1.3),
-            nod=0.65 * sway[i],
-            look=0.9 * beat[i],
-            flex=(5.67, 1.33) if run else (0, 0),
-        )
-
-    def arms(i):
-        for letter, _, sign in _SIDES:
-            pulse = sign * math.cos(math.tau * (t[i] + (0.125 if run else -0.015)))
-            # Keep a loose runner's grip with space for the thumb when
-            # the index finger reaches maximum flexion on the upswing.
-            rig.set_hand_shape(
-                letter,
-                "soft_clasp" if run else "relaxed",
-                scale=1.05 - 0.06 * pulse if run else 1.05 - 0.085 * pulse,
-            )
-            bend = profile.elbow_bend_deg - (6 if run else 4) * pulse - 1.35 * sign * sway[i]
-            swing = (-16 if run else -5) - profile.arm_swing_deg * pulse
-            # Open just enough at the ribs to clear the sleeve. The lead
-            # forearm can cross toward the center once in front of the chest.
-            spread = profile.elbow_spread_deg + (
-                4.8 * (1 - pulse**2) if run else -3.5 * pulse + 2.25 - 3.75 * pulse**2
-            )
-            inward = -14 + 40 * ((1 - pulse) / 2) ** 2 if run else 37 - 16 * pulse
-            _arm(
-                rig,
-                letter,
-                swing,
-                spread,
-                bend,
-                inward,
-                roll=10 if run else 7,
-                drag=(2 if run else 1.5) + (3 if run else 2) * pulse + 2 * sign * sway[i],
-            )
-
-    return _bake_motion(
-        rig,
-        name,
-        None,
-        _FPS,
-        1,
-        ground,
-        contacts,
-        targets,
-        body,
-        arms,
-        swing_flex=swing_flex,
-        clearance=allowance,
-        sampled_fk=True,
-        min_flex_deg=profile.min_knee_flex_deg,
-        max_knee_step_deg=16.5,
-        meta={
-            "author_tool": "avatar_motion_rig.locomotion",
-            "preset": profile.preset,
-            "stride_speed_mps": profile.speed_mps,
-        },
-    )
-
-
-# Each row is an authored pose at a reference beat. Interpolate monotonically
-# so that, e.g., the tuck and the second smaller bounce never overshoot.
-def _keys(frame, rows):
-    values = np.asarray(rows, dtype=float)
-    times, points = values[:, 0], values[:, 1:]
-    secant = np.diff(points, axis=0) / np.diff(times)[:, None]
-    slopes = np.zeros_like(points)
-    a, b = secant[:-1], secant[1:]
-    np.divide(2 * a * b, a + b, out=slopes[1:-1], where=a * b > 0)
-    i = min(len(times) - 2, np.searchsorted(times, frame, side="right") - 1)
-    span = times[i + 1] - times[i]
-    u = (frame - times[i]) / span
-    return (
-        points[i]
-        + u * u * (3 - 2 * u) * (points[i + 1] - points[i])
-        + span * u * (1 - u) * ((1 - u) * slopes[i] - u * slopes[i + 1])
     )
 
 
@@ -312,7 +106,7 @@ def _idle(f, period, happy):
         bend + breath + 16 * lift,
         inward - 9 * lift - 3 * smile,
         roll + 4 * lift,
-        shrug + 1.35 * breath + .65 * lift,
+        shrug + 1.35 * breath + 0.65 * lift,
     )
     return _Pose(
         -0.002 + 0.0014 * breath - 0.032 * dip,
@@ -551,28 +345,39 @@ def _action(rig, name):
     )
 
 
-def bake_protagonist_clip(arm, name: str, destination: str | Path | None = None) -> AvatarClip:
-    """Author a 30 Hz clip on a clean, skinned protagonist-human bind.
+def bake_protagonist_clip(
+    arm,
+    name: str,
+    destination: str | Path | None = None,
+    *,
+    fps: float | None = None,
+    preset: str = "explorer",
+) -> AvatarClip:
+    """Author a clip on a clean, skinned humanoid bind.
 
-    Supported names are walk, run, jump, fall, land, idle and idle_happy.
-    The control action stays attached for editing. Only the two gaits carry
-    an independent root trajectory. A looping clip includes its closing key.
+    Supported names are walk (default 30 Hz), run (default 60 Hz), jump, fall,
+    land, idle, and idle_happy (30 Hz). Locomotion cycles delegate directly to
+    locomotion.bake_locomotion_cycle so there is one single stride authorer.
     """
-    if name not in _PERIODS and name not in _GAITS:
+    if name not in _PERIODS and name not in CANONICAL_GAITS:
         raise ValueError(f"Unknown protagonist clip: {name}")
-    from .control_rig import ControlRig
+    if name in CANONICAL_GAITS:
+        profile = get_locomotion_profile(preset, name)
+        clip = bake_locomotion_cycle(arm, name, profile, None, fps=fps, require_soles=True)
+    else:
+        from .control_rig import ControlRig
 
-    rig = ControlRig.attach(arm, auto_shoulder=False)
-    if set(rig._soles) != {"L", "R"}:
-        raise ValueError("Protagonist clips require skinned feet on both sides")
-    clip = _stride(rig, name) if name in _GAITS else _action(rig, name)
+        rig = ControlRig.attach(arm, auto_shoulder=False)
+        if set(rig._soles) != {"L", "R"}:
+            raise ValueError("Protagonist clips require skinned feet on both sides")
+        clip = _action(rig, name)
+
     if clip.bone_names == CORE_BONES:
         # Match the canonical 56-channel library even on a bind without the optional jaw.
         clip.bone_names = HUMANOID_BONES
         jaw = np.tile(np.array([0, 0, 0, 1], dtype=np.float32), (len(clip.hips_pos), 1, 1))
         clip.rot_xyzw = np.concatenate((clip.rot_xyzw, jaw), axis=1)
     if clip.loop:
-        # The baker has already validated angular and positional closure.
         clip.rot_xyzw[-1] = clip.rot_xyzw[0]
         clip.hips_pos[-1] = clip.hips_pos[0]
     if destination is not None:

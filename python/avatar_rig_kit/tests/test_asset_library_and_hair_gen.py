@@ -496,6 +496,24 @@ def test_sync_rejects_unreviewed_delivery_manifest(tmp_path):
         sync_shared_assets._release_files(tmp_path)
 
 
+def test_shared_groom_distinguishes_pinned_embedded_cards_from_a_partial_atlas(tmp_path, monkeypatch):
+    card = tmp_path / "hair_swept_part_desktop.glb"
+    card.write_bytes(b"card")
+    pins = {f"wearables/{card.name}": compute_sha256(card)}
+    data = {"images": [{"bufferView": 0}]}
+    monkeypatch.setattr(sync_shared_assets, "read_glb_chunks", lambda path: (data, b""))
+    has_atlas = sync_shared_assets._has_shared_groom
+    assert not has_atlas(tmp_path, [card], pins)
+    assert has_atlas(tmp_path, [card], {})
+    data["images"] = [{"uri": "hair_albedo.ktx2"}]
+    assert has_atlas(tmp_path, [card], pins)
+    card.write_bytes(b"drift")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        has_atlas(tmp_path, [card], pins)
+    (tmp_path / "hair_flow.ktx2").write_bytes(b"flow")
+    assert has_atlas(tmp_path, [card], pins)
+
+
 def test_catalog_and_sync_enforce_wave2_entries_and_reject_legacy_ids_and_goggles_fits(cache):
     # Catalog validator rejects legacy -v1 asset IDs.
     catalog = load_catalog(cache)
@@ -567,22 +585,30 @@ def synced():
 
 @pytest.mark.usefixtures("synced")
 @pytest.mark.parametrize("tier", ["desktop", "mobile"])
-@pytest.mark.parametrize("base", ["protagonist-human", "neko-scholar"])
+@pytest.mark.parametrize(
+    "base", ["protagonist-masculine", "protagonist-feminine", "protagonist-human", "neko-scholar"]
+)
 def test_released_motion_matches_npz(tier, base):
     glb = resolve_asset_file(base, "runtime_glb", tier=tier)
     doc, _ = read_glb_chunks(glb)
     animations = {a["name"]: a for a in doc["animations"]}
     springs = doc["extensions"]["VRMC_springBone"]["springs"]
     spring_nodes = {j["node"] for chain in springs for j in chain["joints"]}
+    twists = {i for i, node in enumerate(doc["nodes"]) if node.get("name", "").endswith("Twist")}
+    assert len(twists) == (4 if base == "neko-scholar" else 8)
+    assert "jog" not in animations and "mix" not in animations
+    for anim in animations.values():
+        assert not (spring_nodes | twists).intersection(c["target"]["node"] for c in anim["channels"])
+        assert anim["extras"]["fps"] == (60 if anim["name"] == "run" else 30)
     for motion in ("walk", "run"):
         anim = animations[motion]
-        assert not spring_nodes.intersection(c["target"]["node"] for c in anim["channels"])
         with np.load(resolve_asset_file(base, motion + "_npz", tier="shared")) as clip:
             assert str(clip["clip_name"]) == motion
             assert json.loads(str(clip["meta_json"]))["author_tool"] == "avatar_motion_rig.locomotion"
             assert anim["extras"]["strideMeters"] == pytest.approx(float(clip["root_pos"][-1, 2]))
-            assert anim["extras"]["fps"] == clip["fps"] == 30
-            assert doc["accessors"][anim["samplers"][0]["input"]]["count"] == len(clip["root_pos"])
+            assert anim["extras"]["fps"] == clip["fps"]
+            for sampler in anim["samplers"]:
+                assert doc["accessors"][sampler["input"]]["count"] == len(clip["root_pos"])
 
 
 @pytest.mark.usefixtures("synced")

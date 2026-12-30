@@ -24,15 +24,15 @@
     {
       "role": "runtime_glb",
       "path": "bases/protagonist-feminine/protagonist_feminine_desktop.glb",
-      "sha256": "bfa9abbc789775c7f6d2d73259ddd528c486885e241485372d0c082a177b9c8b",
-      "sizeBytes": 6827212,
+      "sha256": "1b3fc6c67dd032b8a5f2f7f481e6c5fff9b020b737158efc6fc08970d1951edc",
+      "sizeBytes": 6809780,
       "tier": "desktop"
     },
     {
       "role": "runtime_glb",
       "path": "bases/protagonist-feminine/protagonist_feminine_mobile.glb",
-      "sha256": "160b98e16590ddc184489ebf9073df810aac61d100386d115493d910a06e5943",
-      "sizeBytes": 4262348,
+      "sha256": "7050b83727135147cf3900792054db163bc4bff7049f3d1bf53b0d65824b4d63",
+      "sizeBytes": 4245028,
       "tier": "mobile"
     },
     {
@@ -45,22 +45,22 @@
     {
       "role": "landmarks_json",
       "path": "bases/protagonist-feminine/landmarks.json",
-      "sha256": "3b00aaa9bb164c9ac8315998d24de87c34705d36c70d1d44d5a9437e6d93e601",
+      "sha256": "80aa29e0e9032338d0584afa241df9e8ccfeb2e30ccba1281b7f2dfafe9f5664",
       "sizeBytes": 6910,
       "tier": "shared"
     },
     {
       "role": "trait_basis_bin",
       "path": "bases/protagonist-feminine/protagonist_feminine_traits_desktop.bin",
-      "sha256": "3fc884aad6bd13b693db0132c4a3c224b200d4e04470512eadfae3d588e1c4f5",
-      "sizeBytes": 480396,
+      "sha256": "df1e55e558aabd1f5da6f892194c1a64f90b68dc63713f573f5e709a2035ed5f",
+      "sizeBytes": 480768,
       "tier": "desktop"
     },
     {
       "role": "trait_basis_bin",
       "path": "bases/protagonist-feminine/protagonist_feminine_traits_mobile.bin",
-      "sha256": "4bcd6f9db3543e5bf5a0060ad1c9549c2ed3caeae16128089975533626ff3f60",
-      "sizeBytes": 316132,
+      "sha256": "6372c9d883f7768a4f76793626564b4988948c1a765e9ee2761d576b743333bb",
+      "sizeBytes": 316068,
       "tier": "mobile"
     },
     {
@@ -80,15 +80,15 @@
     {
       "role": "body_tint_ktx2",
       "path": "bases/protagonist-feminine/protagonist_feminine_body_tint.ktx2",
-      "sha256": "b47e2d496e684dea658eb94e1ea95849750b6a63d6e12ab4abe57311ab64d808",
-      "sizeBytes": 38833,
+      "sha256": "769185f4b50ceb36d778e1c485cd8d0e92082ee545913e24eb9f2624e6b133fb",
+      "sizeBytes": 38913,
       "tier": "desktop"
     },
     {
       "role": "body_tint_ktx2",
       "path": "bases/protagonist-feminine/protagonist_feminine_body_tint_mobile.ktx2",
-      "sha256": "b47e2d496e684dea658eb94e1ea95849750b6a63d6e12ab4abe57311ab64d808",
-      "sizeBytes": 38833,
+      "sha256": "769185f4b50ceb36d778e1c485cd8d0e92082ee545913e24eb9f2624e6b133fb",
+      "sizeBytes": 38913,
       "tier": "mobile"
     },
     {
@@ -101,15 +101,15 @@
     {
       "role": "walk_npz",
       "path": "bases/protagonist-feminine/clips/walk.npz",
-      "sha256": "6478f9a37d7bd9008ca689f1dfd3e2ddb9c55412dc40eedb5bedc5536662bb4d",
-      "sizeBytes": 22406,
+      "sha256": "91ccc9ec38ef34cfb74b162c3aa8fb3cd8786c03dc020c0614844ef141ec7e4f",
+      "sizeBytes": 22494,
       "tier": "shared"
     },
     {
       "role": "run_npz",
       "path": "bases/protagonist-feminine/clips/run.npz",
-      "sha256": "8ff4091303ade0cde94d6c714cd06853f1af7ffbc5181384229426a9edeb9c6a",
-      "sizeBytes": 58772,
+      "sha256": "e7b5ea6fe7eeb53254e3c8097194715baa6d848ea91ba40654c656ce893d0a5e",
+      "sizeBytes": 30206,
       "tier": "shared"
     },
     {

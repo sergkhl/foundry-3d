@@ -1,23 +1,38 @@
-"""Motion QA for AvatarClipNPZ v1 and its evaluated Blender 5.3 playback.
+"""Motion QA for AvatarClipNPZ v1, pure-NumPy glTF FK grounding, and Blender 5.3 playback.
 
-The numeric checks import only NumPy. For mesh and ground checks call run_qa
-inside Blender with the control action or the reconstructed action playing.
+The numeric, glTF FK sole-grounding, trunk-lean, stance-window transition, and
+telemetry export checks import only NumPy and Python stdlib. For evaluated mesh
+collisions and Blender playback checks call run_qa inside Blender.
 """
 
 from __future__ import annotations
 
+import argparse
+import csv
 import json
+import sys
+from collections.abc import Mapping, Sequence
 from itertools import batched
 from pathlib import Path
 
 import numpy as np
 
+from ._quat import (
+    normalize_quat,
+    quat_chord_angle_deg,
+    quat_dot_angle_deg,
+    quat_magnitude_deg,
+    quat_xyzw_to_matrix,
+)
 from .clip_npz import (
     DIGITS,
     AvatarClip,
     check_loop_closure,
+    load_clip_npz,
+    resample_clip,
     validate_channels,
 )
+from .gait_timing import GaitTransitionSchedule, is_in_stance_window
 from .locomotion import _contact_step
 
 # Local rotation magnitudes in degrees from the normalized T-pose. Joint
@@ -55,29 +70,554 @@ _FK_JOINTS = (
     *(s + p for s in ("left", "right") for p in ("Shoulder", "UpperArm", "LowerArm", "Hand")),
 )
 
+# Strictly positive forward chest pitch bounds (+Y tilted toward +Z in glTF).
+# General bounds validate both procedural and captured locomotion without
+# accepting vertical/backward lean (< 2 deg) or over-hunched posture (> 22 deg).
+TRUNK_LEAN_BOUNDS_DEG: dict[str, tuple[float, float]] = {
+    "walk": (2.0, 14.0),
+    "run": (2.0, 22.0),
+    "transition": (2.0, 22.0),
+}
+STRICT_TRUNK_LEAN_BOUNDS_DEG: dict[str, tuple[float, float]] = {
+    "walk": (4.0, 9.0),
+    "run": (12.0, 18.0),
+    "transition": (2.0, 22.0),
+}
+_TRUNK_CHAIN = ("hips", "spine", "chest", "upperChest")
 
-def _angle(dot):
-    """Shortest arc in SO(3) for a dot product of normalized quaternions."""
-    return np.degrees(2 * np.arccos(np.minimum(1.0, np.abs(dot))))
+TELEMETRY_FIELDS = (
+    "frame",
+    "time_s",
+    "cycles",
+    "phase",
+    "cycle_duration_s",
+    "upper_run",
+    "lower_run",
+    "left_knee_deg",
+    "right_knee_deg",
+    "left_sole_mm",
+    "right_sole_mm",
+    "chest_pitch_deg",
+    "left_contact",
+    "right_contact",
+)
 
 
-def _locomotion_qa(clip, checks, metrics):
+def _is_transition_clip(clip_name: str) -> bool:
+    return clip_name.startswith("transition")
+
+
+def _locomotion_mode(clip_name: str) -> str | None:
+    if clip_name in _KNEE_SPEED_30FPS:
+        return clip_name
+    if _is_transition_clip(clip_name):
+        return "transition"
+    return None
+
+
+def _normalize_rig(rig) -> tuple[tuple[str, ...], np.ndarray, np.ndarray]:
+    """Normalize a Skeleton-like object, rig.npz mapping, or (names, parents, rest) tuple."""
+    if hasattr(rig, "names") and hasattr(rig, "parents") and hasattr(rig, "rest"):
+        names = tuple(str(n) for n in rig.names)
+        parents = np.asarray(rig.parents, dtype=np.intp)
+        rest = np.asarray(rig.rest, dtype=np.float64)
+        return names, parents, rest
+    if isinstance(rig, Mapping):
+        names = tuple(str(n) for n in rig["names"])
+        name_to_idx = {n: i for i, n in enumerate(names)}
+        raw_parents = rig["parents"]
+        parents = np.array(
+            [
+                int(p)
+                if isinstance(p, (int, np.integer))
+                else (name_to_idx[str(p)] if str(p) else -1)
+                for p in raw_parents
+            ],
+            dtype=np.intp,
+        )
+        if "rest" in rig:
+            rest = np.asarray(rig["rest"], dtype=np.float64)
+        else:
+            positions = np.asarray(rig["positions"], dtype=np.float64)
+            rest = np.broadcast_to(np.eye(4, dtype=np.float64), (len(names), 4, 4)).copy()
+            rest[:, :3, 3] = positions
+        return names, parents, rest
+    if isinstance(rig, tuple) and len(rig) == 3:
+        names, parents, rest = rig
+        return tuple(str(n) for n in names), np.asarray(parents, dtype=np.intp), np.asarray(rest, np.float64)
+    raise TypeError("Expected a Skeleton-like object, rig mapping, or (names, parents, rest) tuple")
+
+
+def compute_joint_fk(
+    clip: AvatarClip, rig
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """Compute ground-frame glTF joint world positions (F, 3) and rotations (F, 3, 3)."""
+    names, parents, rest = _normalize_rig(rig)
+    n_frames = len(clip.hips_pos)
+    bone_idx = {name: i for i, name in enumerate(clip.bone_names)}
+    rotations = quat_xyzw_to_matrix(clip.rot_xyzw)
+    eye3 = np.broadcast_to(np.eye(3, dtype=np.float64), (n_frames, 3, 3))
+    hips_idx = names.index("hips") if "hips" in names else -1
+    hips_delta = clip.hips_pos.astype(np.float64) - rest[hips_idx, :3, 3] if hips_idx >= 0 else None
+
+    cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+
+    def _eval(index: int) -> tuple[np.ndarray, np.ndarray]:
+        if index not in cache:
+            name = names[index]
+            local_r = rotations[:, bone_idx[name]] if name in bone_idx else eye3
+            pos_rest = rest[index, :3, 3]
+            parent = int(parents[index])
+            if parent >= 0:
+                p_xyz, p_rot = _eval(parent)
+                rel = pos_rest - rest[parent, :3, 3]
+                xyz = p_xyz + np.einsum("fij,j->fi", p_rot, rel)
+                rot = p_rot @ local_r
+            else:
+                xyz = np.broadcast_to(pos_rest, (n_frames, 3)).copy()
+                rot = local_r.copy()
+            if index == hips_idx and hips_delta is not None:
+                xyz = xyz + hips_delta
+            cache[index] = (xyz, rot)
+        return cache[index]
+
+    positions: dict[str, np.ndarray] = {}
+    orientations: dict[str, np.ndarray] = {}
+    for idx, name in enumerate(names):
+        xyz, rot = _eval(idx)
+        positions[name] = xyz
+        orientations[name] = rot
+    return positions, orientations
+
+
+def compute_knee_flex_deg(clip: AvatarClip, rig=None) -> dict[str, np.ndarray]:
+    """Compute anatomical 3D knee flexion (with rig) or wire local flexion (clip-only)."""
+    sides = ("left", "right")
+    if rig is not None:
+        positions, _ = compute_joint_fk(clip, rig)
+        if all(side + part in positions for side in sides for part in ("UpperLeg", "LowerLeg", "Foot")):
+            result = {}
+            for side in sides:
+                hip = positions[side + "UpperLeg"]
+                knee = positions[side + "LowerLeg"]
+                ankle = positions[side + "Foot"]
+                thigh = knee - hip
+                shin = ankle - knee
+                result[side] = np.degrees(
+                    np.arctan2(
+                        np.linalg.norm(np.cross(thigh, shin), axis=1),
+                        np.sum(thigh * shin, axis=1),
+                    )
+                )
+            return result
+    bone_idx = {name: i for i, name in enumerate(clip.bone_names)}
+    out = {}
+    for side in sides:
+        name = side + "LowerLeg"
+        if name in bone_idx:
+            out[side] = quat_magnitude_deg(clip.rot_xyzw[:, bone_idx[name]])
+        else:
+            out[side] = np.zeros(len(clip.hips_pos), dtype=np.float64)
+    return out
+
+
+def compute_trunk_pitch_deg(
+    clip: AvatarClip,
+    rig=None,
+    *,
+    bones: Sequence[str] = ("spine", "chest", "upperChest"),
+) -> dict[str, np.ndarray]:
+    """Compute forward trunk pitch (+Y tilted toward +Z in glTF) in degrees per frame."""
+    if rig is not None:
+        _, orientations = compute_joint_fk(clip, rig)
+        out: dict[str, np.ndarray] = {}
+        for name in bones:
+            if name in orientations:
+                up = orientations[name][:, :, 1]
+                out[name] = np.degrees(np.arctan2(up[:, 2], up[:, 1]))
+        return out
+
+    # Clip-only fallback along the canonical VRM-Core spine chain (root-local).
+    n_frames = len(clip.hips_pos)
+    bone_idx = {name: i for i, name in enumerate(clip.bone_names)}
+    rotations = quat_xyzw_to_matrix(clip.rot_xyzw)
+    accum = np.broadcast_to(np.eye(3, dtype=np.float64), (n_frames, 3, 3)).copy()
+    world_rots: dict[str, np.ndarray] = {}
+    for name in _TRUNK_CHAIN:
+        if name in bone_idx:
+            accum = accum @ rotations[:, bone_idx[name]]
+            world_rots[name] = accum.copy()
+    out = {}
+    for name in bones:
+        if name in world_rots:
+            up = world_rots[name][:, :, 1]
+            out[name] = np.degrees(np.arctan2(up[:, 2], up[:, 1]))
+    return out
+
+
+def check_trunk_lean(
+    clip: AvatarClip,
+    *,
+    rig=None,
+    bone: str = "chest",
+    bounds_deg: tuple[float, float] | None = None,
+    strict: bool = False,
+) -> dict:
+    """Verify strictly positive forward trunk pitch within mode-appropriate bounds."""
+    mode = _locomotion_mode(clip.clip_name) or "transition"
+    table = STRICT_TRUNK_LEAN_BOUNDS_DEG if strict else TRUNK_LEAN_BOUNDS_DEG
+    lo, hi = table[mode] if bounds_deg is None else (float(bounds_deg[0]), float(bounds_deg[1]))
+    if not (np.isfinite(lo) and np.isfinite(hi) and lo <= hi):
+        raise ValueError("Invalid trunk lean bounds")
+    pitches = compute_trunk_pitch_deg(clip, rig)
+    selected = bone if bone in pitches else next((b for b in ("chest", "upperChest", "spine") if b in pitches), None)
+    if selected is None:
+        return {
+            "ok": False,
+            "bone": None,
+            "bounds_deg": [lo, hi],
+            "min_deg": 0.0,
+            "mean_deg": 0.0,
+            "max_deg": 0.0,
+            "strictly_positive": False,
+            "by_bone": {},
+        }
+    series = pitches[selected]
+    lo_val, mean_val, hi_val = float(series.min()), float(series.mean()), float(series.max())
+    strictly_positive = lo_val > 0.0
+    in_bounds = lo_val >= lo - 1e-5 and hi_val <= hi + 1e-5
+    return {
+        "ok": bool(strictly_positive and in_bounds),
+        "bone": selected,
+        "bounds_deg": [lo, hi],
+        "min_deg": lo_val,
+        "mean_deg": mean_val,
+        "max_deg": hi_val,
+        "strictly_positive": strictly_positive,
+        "by_bone": {
+            name: {"min": float(vals.min()), "mean": float(vals.mean()), "max": float(vals.max())}
+            for name, vals in pitches.items()
+        },
+    }
+
+
+def compute_sole_clearances(
+    clip: AvatarClip,
+    rig,
+    vertices: np.ndarray,
+    weights: np.ndarray,
+    *,
+    support: np.ndarray | None = None,
+    tracks: list[np.ndarray] | None = None,
+) -> np.ndarray:
+    """Batched glTF FK sole clearance in meters (F, 2) for (left, right) skinned feet.
+
+    Optionally marks lowest sole vertices in `support` and appends Blender-space
+    sole tracks `(F, V_side, 3)` to `tracks` for `check_foot_motion`.
+    """
+    names, parents, rest = _normalize_rig(rig)
+    v = np.asarray(vertices, dtype=np.float64)
+    w_all = np.asarray(weights, dtype=np.float64)
+    hip = names.index("hips")
+    rotations = quat_xyzw_to_matrix(clip.rot_xyzw)
+    bone_idx = {name: i for i, name in enumerate(clip.bone_names)}
+    inv_rest = np.linalg.inv(rest)
+    cache: dict[int, np.ndarray] = {}
+
+    def _fk(index: int) -> np.ndarray:
+        if index not in cache:
+            name = names[index]
+            t = np.broadcast_to(np.eye(4, dtype=np.float64), (len(rotations), 4, 4)).copy()
+            if name in bone_idx:
+                t[:, :3, :3] = rotations[:, bone_idx[name]]
+            t = rest[index] @ t @ inv_rest[index]
+            parent = int(parents[index])
+            if parent >= 0:
+                t = _fk(parent) @ t
+            cache[index] = t
+        return cache[index]
+
+    result = []
+    for side, sign in (("left", 1), ("right", -1)):
+        foot = names.index(side + "Foot")
+        ix = (sign * v[:, 0] > 0) & (v[:, 1] <= 1.35 * rest[foot, 1, 3])
+        if not ix.any():
+            raise ValueError(f"No skinned sole vertices found for {side} foot")
+        points = np.column_stack((v[ix], np.ones(int(ix.sum()), dtype=np.float64)))
+        w = w_all[ix]
+        channels = np.flatnonzero(w.max(0) > 0)
+        matrices = np.stack([_fk(int(c))[:, 1, :] for c in channels], axis=1)
+        homogeneous = (points[:, None, :] * w[:, channels, None]).reshape(len(points), -1)
+        clearance = matrices.reshape(len(matrices), -1) @ homogeneous.T
+        if tracks is not None:
+            fk3 = np.stack([_fk(int(c))[:, :3, :] for c in channels], axis=2)
+            world = fk3.reshape(-1, homogeneous.shape[1]) @ homogeneous.T
+            world = world.reshape(len(matrices), 3, -1).transpose(0, 2, 1)
+            world += (clip.hips_pos - rest[hip, :3, 3])[:, None]
+            if clip.root_pos is not None:
+                world += clip.root_pos[:, None]
+            tracks.append(world[:, :, (0, 2, 1)] * [1, -1, 1])
+        if support is not None:
+            support[np.flatnonzero(ix)[clearance.argmin(1)]] = True
+        gaps = clearance.min(1)
+        result.append(gaps + clip.hips_pos[:, 1] - rest[hip, 1, 3])
+    return np.column_stack(result)
+
+
+def check_stance_window_transition(
+    sole_heights_mm: np.ndarray,
+    lower_weights: np.ndarray,
+    *,
+    foot_contacts: np.ndarray | None = None,
+    phases: np.ndarray | None = None,
+    stance_window: tuple[float, float] | None = None,
+    max_stance_gap_mm: float = 2.0,
+    min_swing_clearance_mm: float | None = None,
+    stance_side: str = "either",
+    require_active: bool = True,
+) -> dict:
+    """Verify lower-body blend (0 < lower_weight < 1) occurs only during contralateral stance.
+
+    In single support, the loaded stance foot must remain below max_stance_gap_mm (< 2 mm)
+    while the opposite foot swings cleanly off the ground. Supports 'left', 'right', or
+    'either' foot gating (for asymmetric walk <-> run transitions).
+    """
+    if stance_side not in ("left", "right", "either"):
+        raise ValueError("stance_side must be 'left', 'right', or 'either'")
+    heights = np.asarray(sole_heights_mm, dtype=np.float64)
+    lower = np.asarray(lower_weights, dtype=np.float64)
+    if heights.ndim != 2 or heights.shape[1] != 2 or not np.isfinite(heights).all():
+        raise ValueError("Expected finite sole_heights_mm of shape (F, 2)")
+    if lower.shape != (len(heights),) or not np.isfinite(lower).all():
+        raise ValueError("Expected finite lower_weights matching frame count")
+    if foot_contacts is not None:
+        contacts = np.asarray(foot_contacts, dtype=bool)
+        if contacts.shape != heights.shape:
+            raise ValueError("foot_contacts shape must match sole_heights_mm")
+    else:
+        contacts = None
+
+    active = (lower > 0.0) & (lower < 1.0)
+    active_ids = np.flatnonzero(active)
+    if len(active_ids) == 0:
+        return {
+            "ok": not require_active,
+            "active_samples": 0,
+            "violation_count": 0,
+            "first_violation_sample": None,
+            "max_stance_sole_gap_mm": 0.0,
+            "min_swing_sole_gap_mm": 0.0,
+            "double_support_violations": 0,
+            "flight_violations": 0,
+            "window_violations": 0,
+        }
+
+    h_act = heights[active_ids]
+    if stance_side == "left":
+        stance_gap = h_act[:, 0]
+        swing_gap = h_act[:, 1]
+    elif stance_side == "right":
+        stance_gap = h_act[:, 1]
+        swing_gap = h_act[:, 0]
+    else:
+        left_lower = h_act[:, 0] <= h_act[:, 1]
+        stance_gap = np.where(left_lower, h_act[:, 0], h_act[:, 1])
+        swing_gap = np.where(left_lower, h_act[:, 1], h_act[:, 0])
+
+    stance_ok = (stance_gap >= -1e-6) & (stance_gap < max_stance_gap_mm)
+    swing_ok = (
+        np.ones(len(active_ids), dtype=bool)
+        if min_swing_clearance_mm is None
+        else (swing_gap > min_swing_clearance_mm)
+    )
+
+    double_support = 0
+    flight = 0
+    contact_ok = np.ones(len(active_ids), dtype=bool)
+    if contacts is not None:
+        c_act = contacts[active_ids]
+        counts = c_act.sum(axis=1)
+        double_support = int(np.count_nonzero(counts == 2))
+        flight = int(np.count_nonzero(counts == 0))
+        if stance_side == "left":
+            contact_ok = (counts == 1) & c_act[:, 0]
+        elif stance_side == "right":
+            contact_ok = (counts == 1) & c_act[:, 1]
+        else:
+            contact_ok = counts == 1
+            # When contacts specify the planted side, measure that exact side's gap.
+            single = counts == 1
+            if np.any(single):
+                planted_col = np.where(c_act[single, 0], 0, 1)
+                swing_col = 1 - planted_col
+                rows = np.flatnonzero(single)
+                stance_gap = stance_gap.copy()
+                swing_gap = swing_gap.copy()
+                stance_gap[rows] = h_act[rows, planted_col]
+                swing_gap[rows] = h_act[rows, swing_col]
+                stance_ok = (stance_gap >= -1e-6) & (stance_gap < max_stance_gap_mm)
+                if min_swing_clearance_mm is not None:
+                    swing_ok = swing_gap > min_swing_clearance_mm
+
+    window_ok = np.ones(len(active_ids), dtype=bool)
+    if phases is not None and stance_window is not None:
+        ph = np.asarray(phases, dtype=np.float64)[active_ids]
+        if stance_side == "left":
+            window_ok = np.asarray(is_in_stance_window(ph, stance_window), dtype=bool)
+        elif stance_side == "right":
+            window_ok = np.asarray(is_in_stance_window((ph + 0.5) % 1.0, stance_window), dtype=bool)
+        else:
+            in_left = np.asarray(is_in_stance_window(ph, stance_window), dtype=bool)
+            in_right = np.asarray(is_in_stance_window((ph + 0.5) % 1.0, stance_window), dtype=bool)
+            window_ok = in_left | in_right
+
+    valid = stance_ok & swing_ok & contact_ok & window_ok
+    bad = active_ids[~valid]
+    return {
+        "ok": len(bad) == 0,
+        "active_samples": len(active_ids),
+        "violation_count": len(bad),
+        "first_violation_sample": int(bad[0]) if len(bad) else None,
+        "max_stance_sole_gap_mm": float(stance_gap.max()),
+        "min_swing_sole_gap_mm": float(swing_gap.min()),
+        "double_support_violations": double_support,
+        "flight_violations": flight,
+        "window_violations": int(np.count_nonzero(~window_ok)),
+    }
+
+
+def _schedule_from_meta(clip: AvatarClip) -> GaitTransitionSchedule | None:
+    raw = (clip.meta or {}).get("transition_schedule")
+    if not isinstance(raw, Mapping):
+        return None
+    return GaitTransitionSchedule(
+        start_duration=float(raw["start_duration"]),
+        end_duration=float(raw["end_duration"]),
+        t_start=float(raw["t_start"]),
+        t_end=float(raw["t_end"]),
+        upper_lead_cycles=float(raw.get("upper_lead_cycles", 0.7)),
+        stance_window=tuple(raw.get("stance_window", (0.11, 0.245))),
+        lower_cycle=raw.get("lower_cycle"),
+        upper_span_cycles=raw.get("upper_span_cycles"),
+    )
+
+
+def extract_kinematic_telemetry(
+    clip: AvatarClip,
+    *,
+    rig=None,
+    vertices: np.ndarray | None = None,
+    weights: np.ndarray | None = None,
+    schedule: GaitTransitionSchedule | None = None,
+) -> list[dict[str, float | int | None]]:
+    """Extract per-frame kinematic telemetry rows suitable for CSV or JSON export."""
+    n = len(clip.hips_pos)
+    times = np.arange(n, dtype=np.float64) / float(clip.fps)
+    sched = schedule if schedule is not None else _schedule_from_meta(clip)
+    if sched is not None:
+        sample = sched.evaluate(times)
+        cycles = np.asarray(sample.cycles, dtype=np.float64)
+        phase = np.asarray(sample.phase, dtype=np.float64)
+        duration = np.asarray(sample.cycle_duration_s, dtype=np.float64)
+        upper_run = np.asarray(sample.upper_weight, dtype=np.float64)
+        lower_run = np.asarray(sample.lower_weight, dtype=np.float64)
+    else:
+        total_s = float(times[-1]) if n > 1 and times[-1] > 0 else 1.0 / float(clip.fps)
+        duration = np.full(n, total_s, dtype=np.float64)
+        cycles = times / total_s
+        phase = np.mod(cycles, 1.0)
+        flag = 1.0 if clip.clip_name == "run" else 0.0
+        upper_run = np.full(n, flag, dtype=np.float64)
+        lower_run = np.full(n, flag, dtype=np.float64)
+
+    knees = compute_knee_flex_deg(clip, rig)
+    trunk = compute_trunk_pitch_deg(clip, rig)
+    chest_key = next((b for b in ("chest", "upperChest", "spine") if b in trunk), None)
+    chest_pitch = trunk[chest_key] if chest_key is not None else np.zeros(n, dtype=np.float64)
+
+    sole_mm: np.ndarray | None = None
+    if rig is not None and vertices is not None and weights is not None:
+        sole_mm = 1e3 * compute_sole_clearances(clip, rig, vertices, weights)
+    elif rig is not None:
+        positions, _ = compute_joint_fk(clip, rig)
+        names, _, rest = _normalize_rig(rig)
+        if "leftFoot" in positions and "rightFoot" in positions:
+            left_rest_y = rest[names.index("leftFoot"), 1, 3]
+            right_rest_y = rest[names.index("rightFoot"), 1, 3]
+            sole_mm = 1e3 * np.column_stack(
+                (positions["leftFoot"][:, 1] - left_rest_y, positions["rightFoot"][:, 1] - right_rest_y)
+            )
+
+    rows: list[dict[str, float | int | None]] = []
+    for i in range(n):
+        left_c = int(clip.foot_contacts[i, 0]) if clip.foot_contacts is not None else 0
+        right_c = int(clip.foot_contacts[i, 1]) if clip.foot_contacts is not None else 0
+        rows.append(
+            {
+                "frame": i,
+                "time_s": float(times[i]),
+                "cycles": float(cycles[i]),
+                "phase": float(phase[i]),
+                "cycle_duration_s": float(duration[i]),
+                "upper_run": float(upper_run[i]),
+                "lower_run": float(lower_run[i]),
+                "left_knee_deg": float(knees["left"][i]),
+                "right_knee_deg": float(knees["right"][i]),
+                "left_sole_mm": float(sole_mm[i, 0]) if sole_mm is not None else None,
+                "right_sole_mm": float(sole_mm[i, 1]) if sole_mm is not None else None,
+                "chest_pitch_deg": float(chest_pitch[i]),
+                "left_contact": left_c,
+                "right_contact": right_c,
+            }
+        )
+    return rows
+
+
+def write_telemetry_csv(path: str | Path, rows: Sequence[Mapping[str, object]]) -> Path:
+    """Write per-frame kinematic telemetry rows to CSV."""
+    dest = Path(path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with dest.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(TELEMETRY_FIELDS)
+        for row in rows:
+            formatted = []
+            for key in TELEMETRY_FIELDS:
+                val = row.get(key)
+                if val is None:
+                    formatted.append("")
+                elif isinstance(val, (int, np.integer)) and not isinstance(val, bool):
+                    formatted.append(str(int(val)))
+                else:
+                    formatted.append(f"{float(val):.15g}")
+            writer.writerow(formatted)
+    return dest
+
+
+def write_telemetry_json(path: str | Path, rows: Sequence[Mapping[str, object]]) -> Path:
+    """Write per-frame kinematic telemetry rows to deterministic finite JSON."""
+    dest = Path(path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(list(rows), indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
+    return dest
+
+
+def _locomotion_qa(clip: AvatarClip, checks: dict, metrics: dict) -> None:
     """Measure local rotations on the wire, including the final step into the loop seam."""
-    q = clip.rot_xyzw.astype(np.float64)
-    q /= np.linalg.norm(q, axis=-1, keepdims=True)
+    q = normalize_quat(clip.rot_xyzw)
     tracks = dict(zip(clip.bone_names, q.swapaxes(0, 1), strict=True))
-    steps = _angle(np.sum(q[1:] * q[:-1], axis=-1))
-    peak = dict(zip(clip.bone_names, steps.max(axis=0, initial=0), strict=True))
+    steps = quat_chord_angle_deg(q[1:], q[:-1])
+    peak = dict(zip(clip.bone_names, steps.max(axis=0, initial=0.0), strict=True))
     knees = ("leftLowerLeg", "rightLowerLeg")
-    limit = _KNEE_SPEED_30FPS[clip.clip_name] * 30 / float(clip.fps)
-    speed = max(float(peak.get(name, 0)) for name in knees)
+    limit = _KNEE_SPEED_30FPS[clip.clip_name] * 30.0 / float(clip.fps)
+    speed = max(float(peak.get(name, 0.0)) for name in knees)
     metrics["max_knee_vel_deg_per_frame"] = speed
     metrics["knee_vel_limit_deg_per_frame"] = limit
     checks["max_knee_vel_deg_per_frame"] = all(k in tracks for k in knees) and speed <= limit + 1e-5
 
     # A normalized T-pose has straight legs. Blender additionally measures the
     # actual joint angles on targets with an already bent bind pose.
-    flex = [float(_angle(tracks[k][:, 3]).min()) if k in tracks else 0.0 for k in knees]
+    flex = [float(quat_magnitude_deg(tracks[k]).min()) if k in tracks else 0.0 for k in knees]
     metrics["min_knee_flex_deg"] = min(flex)
     if clip.clip_name == "walk":
         checks["min_knee_flex_deg"] = min(flex) >= 4.0 - 1e-5
@@ -107,10 +647,10 @@ def _locomotion_qa(clip, checks, metrics):
         ranges[name] = 0.0
         if track is not None:
             dot = min(np.abs(track[i : i + 256] @ track.T).min() for i in range(0, len(q), 256))
-            ranges[name] = float(_angle(dot))
+            ranges[name] = float(quat_dot_angle_deg(dot))
     elbows = [clip.bone_names.index(s + "LowerArm") for s in ("left", "right") if s + "LowerArm" in tracks]
     jumps = steps[:, elbows]
-    metrics["max_elbow_step_deg"] = float(jumps.max(initial=0))
+    metrics["max_elbow_step_deg"] = float(jumps.max(initial=0.0))
     metrics["elbow_flips"] = int(np.count_nonzero(jumps >= 90.0 - 1e-5))
     metrics["fk_chain_activity"] = ranges
     checks["fk_chain_activity"] = min(ranges.values()) > 0.01 and metrics["elbow_flips"] == 0
@@ -119,8 +659,7 @@ def _locomotion_qa(clip, checks, metrics):
 def check_joint_limits(clip: AvatarClip, limits_deg: dict[str, float] | None = None) -> dict:
     """Report the peak local swing and first offending sample of each joint."""
     limits = JOINT_LIMITS_DEG | (limits_deg or {})
-    q = clip.rot_xyzw.astype(np.float64)
-    degrees = np.degrees(2 * np.arctan2(np.linalg.norm(q[..., :3], axis=2), np.abs(q[..., 3])))
+    degrees = quat_magnitude_deg(clip.rot_xyzw)
     peaks, violations = {}, {}
     for j, name in enumerate(clip.bone_names):
         if name not in limits:
@@ -132,7 +671,13 @@ def check_joint_limits(clip: AvatarClip, limits_deg: dict[str, float] | None = N
     return {"peak_deg": peaks, "violations": violations}
 
 
-def qa_clip(clip: AvatarClip, *, limits_deg: dict[str, float] | None = None) -> dict:
+def qa_clip(
+    clip: AvatarClip,
+    *,
+    limits_deg: dict[str, float] | None = None,
+    lean_bounds_deg: tuple[float, float] | None = None,
+    strict_lean: bool = False,
+) -> dict:
     """Check a clip without a scene. Report an open loop independently of structural errors."""
     validate_channels(clip)
     closed, angle, distance = check_loop_closure(clip)
@@ -144,6 +689,10 @@ def qa_clip(clip: AvatarClip, *, limits_deg: dict[str, float] | None = None) -> 
     }
     if clip.clip_name in _KNEE_SPEED_30FPS:
         _locomotion_qa(clip, checks, metrics)
+    if _locomotion_mode(clip.clip_name) is not None:
+        lean = check_trunk_lean(clip, bounds_deg=lean_bounds_deg, strict=strict_lean)
+        metrics["trunk_lean"] = lean
+        checks["trunk_lean"] = lean["ok"]
     return {
         "ok": all(checks.values()),
         "clip_name": clip.clip_name,
@@ -209,6 +758,133 @@ def check_foot_motion(
         "max_penetration_m": max(0.0, float(-height.min())),
         "max_contact_gap_m": float(height[contacts].max(initial=0.0)),
     }
+
+
+def verify_clip_grounding(
+    clip: AvatarClip,
+    rig,
+    vertices: np.ndarray,
+    weights: np.ndarray,
+    *,
+    substeps: int = 8,
+    max_plant_mm: float = 2.0,
+    max_skate_mm: float = 2.0,
+    min_height_mm: float = 0.0,
+    schedule: GaitTransitionSchedule | None = None,
+    stance_side: str = "either",
+    lean_bounds_deg: tuple[float, float] | None = None,
+    strict_lean: bool = False,
+) -> dict:
+    """Single-source-of-truth glTF FK sole clearance, 8x anti-skate, and biomechanical QA."""
+    report = qa_clip(clip, lean_bounds_deg=lean_bounds_deg, strict_lean=strict_lean)
+    checks, metrics = report["checks"], report["metrics"]
+
+    if clip.loop:
+        exact_loop = bool(
+            np.array_equal(clip.hips_pos[0], clip.hips_pos[-1])
+            and np.array_equal(clip.rot_xyzw[0], clip.rot_xyzw[-1])
+            and (clip.foot_contacts is None or np.array_equal(clip.foot_contacts[0], clip.foot_contacts[-1]))
+        )
+        checks["exact_loop_endpoints"] = exact_loop
+
+    dense = resample_clip(clip, substeps)
+    tracks: list[np.ndarray] = []
+    heights_mm = 1e3 * compute_sole_clearances(dense, rig, vertices, weights, tracks=tracks)
+    feet = {}
+    for j, side in enumerate(("left", "right")):
+        contacts = dense.foot_contacts[:, j] if dense.foot_contacts is not None else None
+        feet[side] = check_foot_motion(tracks[j], contacts, loop=clip.loop)
+    skate_mm = max(f["max_skate_m"] for f in feet.values()) * 1000.0
+    if dense.foot_contacts is not None:
+        plants = heights_mm[dense.foot_contacts]
+        gap_mm = float(plants.max(initial=0.0))
+    else:
+        gap_mm = 0.0
+    depth_mm = float(heights_mm.min())
+
+    checks["min_height_mm"] = depth_mm >= min_height_mm
+    checks["max_plant_mm"] = gap_mm < max_plant_mm
+    checks["max_skate_mm"] = skate_mm < max_skate_mm
+
+    if _locomotion_mode(clip.clip_name) is not None:
+        dense_lean = check_trunk_lean(dense, rig=rig, bounds_deg=lean_bounds_deg, strict=strict_lean)
+        metrics["trunk_lean_substeps"] = dense_lean
+        checks["trunk_lean"] = checks.get("trunk_lean", True) and dense_lean["ok"]
+
+    sched = schedule if schedule is not None else _schedule_from_meta(clip)
+    if sched is not None:
+        dense_times = np.arange(len(heights_mm), dtype=np.float64) / float(dense.fps)
+        timing = sched.evaluate(dense_times)
+        transition = check_stance_window_transition(
+            heights_mm,
+            np.asarray(timing.lower_weight, dtype=np.float64),
+            foot_contacts=dense.foot_contacts,
+            phases=np.asarray(timing.phase, dtype=np.float64),
+            stance_window=sched.stance_window,
+            max_stance_gap_mm=max_plant_mm,
+            stance_side=stance_side,
+        )
+        metrics["stance_window_transition"] = transition
+        checks["stance_window_transition"] = transition["ok"]
+
+    metrics.update(
+        {
+            "substeps": substeps,
+            "minHeightMm": depth_mm,
+            "maxPlantMm": gap_mm,
+            "maxSkateMm": skate_mm,
+            "feet": feet,
+        }
+    )
+    report["ok"] = all(checks.values())
+    return report
+
+
+def verify_clips_folder(
+    folder: str | Path,
+    rig,
+    body: Mapping[str, np.ndarray],
+    *,
+    substeps: int = 8,
+    max_plant_mm: float = 2.0,
+    max_skate_mm: float = 2.0,
+    min_height_mm: float = 0.0,
+    strict_lean: bool = False,
+) -> dict[str, dict]:
+    """Verify every NPZ clip in a folder via glTF FK grounding and fail closed on any error."""
+    stats: dict[str, dict] = {}
+    for path in sorted(Path(folder).glob("*.npz")):
+        clip = load_clip_npz(path)
+        report = verify_clip_grounding(
+            clip,
+            rig,
+            body["v"],
+            body["w"],
+            substeps=substeps,
+            max_plant_mm=max_plant_mm,
+            max_skate_mm=max_skate_mm,
+            min_height_mm=min_height_mm,
+            strict_lean=strict_lean,
+        )
+        m = report["metrics"]
+        entry = {
+            "fps": float(clip.fps),
+            "frames": len(clip.rot_xyzw),
+            "minHeightMm": m["minHeightMm"],
+            "maxPlantMm": m["maxPlantMm"],
+            "maxSkateMm": m["maxSkateMm"],
+        }
+        if "trunk_lean" in m:
+            entry["trunkLeanDegRange"] = {
+                "min": m["trunk_lean"]["min_deg"],
+                "mean": m["trunk_lean"]["mean_deg"],
+                "max": m["trunk_lean"]["max_deg"],
+            }
+        stats[clip.clip_name] = entry
+        if not report["ok"]:
+            failed = {k: v for k, v in report["checks"].items() if not v}
+            raise ValueError(f"{path.name} failed motion QA ({failed}): {entry}")
+    return stats
 
 
 def write_qa_report(path: str | Path, report: dict) -> Path:
@@ -537,3 +1213,64 @@ def run_qa(
     if report_path is not None:
         write_qa_report(report_path, report)
     return report
+
+
+def _load_glb_rig(glb_path: str | Path, mesh_name: str):
+    """Lazily load skeleton, body vertices, and dense weights from a GLB for CLI QA."""
+    from avatar_rig_kit._tooling import read_glb, read_primitive
+    from avatar_rig_kit._weights import Skeleton, unpack_weights
+
+    doc = read_glb(glb_path)
+    skel = Skeleton.from_gltf(doc, skin=0)
+    attrs, _, _ = read_primitive(doc, mesh_name)
+    verts = attrs["POSITION"].astype(np.float64)
+    weights = unpack_weights(attrs["JOINTS_0"], attrs["WEIGHTS_0"], len(skel.names))
+    return skel, verts, weights
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI for fail-closed AvatarClipNPZ QA, glTF FK grounding, and kinematic telemetry export."""
+    parser = argparse.ArgumentParser(
+        description="Run biomechanical QA, glTF FK sole grounding, and telemetry export on an AvatarClipNPZ."
+    )
+    parser.add_argument("--clip", type=Path, required=True, help="Path to AvatarClipNPZ v1 file")
+    parser.add_argument("--glb", type=Path, default=None, help="Optional skinned avatar GLB for FK grounding")
+    parser.add_argument("--mesh", default="Body", help="Skinned mesh name inside --glb (default: Body)")
+    parser.add_argument("--substeps", type=int, default=8, help="Substeps per interval for FK grounding")
+    parser.add_argument("--strict-lean", action="store_true", help="Enforce strict mode trunk-lean bounds")
+    parser.add_argument("--csv", dest="csv_out", type=Path, default=None, help="Optional telemetry CSV path")
+    parser.add_argument(
+        "--telemetry-json",
+        dest="telemetry_json",
+        type=Path,
+        default=None,
+        help="Optional per-frame telemetry JSON path",
+    )
+    parser.add_argument("--json", dest="json_out", type=Path, default=None, help="Optional QA report JSON")
+    args = parser.parse_args(argv)
+
+    clip = load_clip_npz(args.clip)
+    rig = verts = weights = None
+    if args.glb is not None:
+        rig, verts, weights = _load_glb_rig(args.glb, args.mesh)
+        report = verify_clip_grounding(
+            clip, rig, verts, weights, substeps=args.substeps, strict_lean=args.strict_lean
+        )
+    else:
+        report = qa_clip(clip, strict_lean=args.strict_lean)
+
+    if args.csv_out is not None or args.telemetry_json is not None:
+        rows = extract_kinematic_telemetry(clip, rig=rig, vertices=verts, weights=weights)
+        if args.csv_out is not None:
+            write_telemetry_csv(args.csv_out, rows)
+        if args.telemetry_json is not None:
+            write_telemetry_json(args.telemetry_json, rows)
+
+    if args.json_out is not None:
+        write_qa_report(args.json_out, report)
+    print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -17,13 +17,14 @@ from avatar_rig_kit._gltf import (
 from avatar_rig_kit._tooling import read_glb, unit
 from avatar_rig_kit.cage_baker import encode_linear_uastc_tint_mask
 from avatar_rig_kit.normalize_humanoid_rig import (
-    TWIST_BONES,
+    ALL_TWIST_NAMES,
     _extensions,
     audit_document,
     inject_khr_character,
+    install_twist_constraints,
+    spring_joint_indices,
     top_four,
 )
-from geometry import REGIONS, split_corners
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,7 +46,7 @@ def json_file(path, value):
     path.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
-def bind(doc, rig, sockets, name):
+def bind(doc, rig, sockets, name, *, weighted_bones=None):
     ids = {str(k): i for i, k in enumerate(rig["names"])}
     if len(ids) != 64 or not np.array_equal(rig["positions"][ids["root"]], np.zeros(3)):
         raise ValueError("Invalid ground root or skin palette")
@@ -66,19 +67,7 @@ def bind(doc, rig, sockets, name):
     for key, socket in sockets.items():
         nodes[ids[socket["parent"]]].setdefault("children", []).append(len(nodes))
         nodes.append({"name": key, "translation": socket["localPos"], "rotation": [0, 0, 0, 1]})
-    for twist in TWIST_BONES:
-        nodes[ids[twist["name"]]]["extensions"] = {
-            "VRMC_node_constraint": {
-                "specVersion": "1.0",
-                "constraint": {
-                    "roll": {
-                        "source": ids[twist["source"]],
-                        "rollAxis": "X",
-                        "weight": 0.5,
-                    }
-                },
-            }
-        }
+    install_twist_constraints(nodes, ids, weighted_bones=weighted_bones)
     inverse = np.broadcast_to(np.eye(4), (len(ids), 4, 4)).copy()
     inverse[:, :3, 3] = -positions
     skin = {
@@ -176,6 +165,8 @@ def materials(doc, folder, mesh, tier):
 
 
 def add_mesh(doc, name, mesh, maps, tier):
+    from geometry import split_corners
+
     vi, uv, reg, f = split_corners(mesh)
     v, n = mesh["v"][vi], mesh["n"][vi]
     j, w = top_four(mesh["w"][vi])
@@ -219,35 +210,51 @@ def add_mesh(doc, name, mesh, maps, tier):
     doc.data["meshes"].append(node)
 
 
+def embed_clip_tracks(doc, clip_name, fps, frame_count, tracks, extras):
+    """Reject procedural targets before writing any accessors or channels for this clip."""
+    ids = {node["name"]: i for i, node in enumerate(doc.data["nodes"]) if "name" in node}
+    spring_joints = spring_joint_indices(doc.data)
+    for bone, _ in tracks:
+        if bone in ALL_TWIST_NAMES:
+            raise ValueError(f"{clip_name}: Twists must not be keyframed: {bone}")
+        if ids[bone] in spring_joints:
+            raise ValueError(f"{clip_name}: Spring joints must not be keyframed: {bone}")
+
+    times = doc.add(np.arange(frame_count) / fps, "SCALAR", bounds=True)
+    channels = []
+    samplers = []
+    for (bone, property_name), track in tracks.items():
+        vector = "VEC4" if property_name == "rotation" else "VEC3"
+        channels.append({"sampler": len(samplers), "target": {"node": ids[bone], "path": property_name}})
+        samplers.append({"input": times, "output": doc.add(track, vector), "interpolation": "LINEAR"})
+    doc.data.setdefault("animations", []).append(
+        {"name": clip_name, "channels": channels, "samplers": samplers, "extras": extras}
+    )
+
+
 def embed(doc, folder, kind):
     from avatar_motion_rig.clip_npz import load_clip_npz
     from motion import BONUS, animation_tracks
 
-    ids = {node["name"]: i for i, node in enumerate(doc.data["nodes"])}
     actions = sorted((folder / "corrected").glob("*.npz"))
     if kind == "human":
         actions.extend(folder / "gestures" / (k + ".npz") for k in BONUS)
     for path in actions:
         clip = load_clip_npz(path)
         tracks, extras = animation_tracks(clip)
-        times = doc.add(np.arange(len(clip.rot_xyzw)) / clip.fps, "SCALAR", bounds=True)
-        channels = []
-        samplers = []
-        for (bone, property_name), track in tracks.items():
-            vector = "VEC4" if property_name == "rotation" else "VEC3"
-            channels.append({"sampler": len(samplers), "target": {"node": ids[bone], "path": property_name}})
-            samplers.append({"input": times, "output": doc.add(track, vector), "interpolation": "LINEAR"})
-        doc.data.setdefault("animations", []).append(
-            {"name": clip.clip_name, "channels": channels, "samplers": samplers, "extras": extras}
-        )
+        embed_clip_tracks(doc, clip.clip_name, clip.fps, len(clip.rot_xyzw), tracks, extras)
 
 
 def source_glb(path, kind, rig, body, head, sockets, maps, tier):
+    from geometry import REGIONS
+
     doc = Document()
     doc.data["samplers"] = [{"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071}]
     asset_id = "protagonist-" + kind
     doc.data["asset"]["extras"] = {"assetId": asset_id, "regionNames": REGIONS}
-    bind(doc, rig, sockets, asset_id)
+    weighted = np.any(body["w"], axis=0) | np.any(head["w"], axis=0)
+    weighted_bones = {str(bone) for bone, used in zip(rig["names"], weighted, strict=True) if used}
+    bind(doc, rig, sockets, asset_id, weighted_bones=weighted_bones)
     add_mesh(doc, "Head", head, maps, tier)
     add_mesh(doc, "Body", body, maps, tier)
     if tier == "desktop":

@@ -14,7 +14,7 @@ import {
 } from './avatarMaterialNodes.ts';
 import {
   DEFAULT_FACIAL_MARK_UV_OFFSET, applyCosmeticAndScarDecal, applySkinUndertoneShift,
-  computeWrinkleWeightsFromArkitAndAge, evaluateUndertoneAndMelaninSkin,
+  computeWrinkleWeightsFromArkitAndAge, enforceCosmeticDecalMaxSize, evaluateUndertoneAndMelaninSkin,
   getSharedPreIntegratedSkinLutTexture, reorientTangentNormal, resolveFacialMarkIndex,
   resolveSkinUndertoneValue, sampleMicroPoreDetail, sampleWrinkleDetail,
   type ArkitWeightsInput, type WrinkleChannelOrder,
@@ -90,7 +90,7 @@ export interface AvatarMaterialOptions {
   wrinkleStrength?: number;
   /** Wrinkle RGBA channel packing order (default 'explorer': forehead, glabella, crowsFeet, nasolabial). */
   wrinkleChannelOrder?: WrinkleChannelOrder;
-  /** Optional single-draw 512px linear-UASTC RGBA cosmetic & scar decal mask (0 extra draw calls). */
+  /** Optional single-draw linear-UASTC RGBA cosmetic & scar decal mask (capped <= 256px / <= 88 KiB resident VRAM, 0 extra draw calls). */
   cosmeticDecalMap?: Texture | null;
   /** Optional UV offset applied when sampling & box-gating cosmeticDecalMap Channel A (default (0, 44 / 512)). */
   cosmeticMarkUvOffset?: Vector2 | readonly [number, number];
@@ -130,12 +130,6 @@ function sampleMap(map: Texture) {
   return texel;
 }
 
-interface AvatarSkinDetailBranch {
-  readonly normal: Node<'vec3'>;
-  readonly ao: Node<'float'> | null;
-  readonly roughness: Node<'float'> | null;
-}
-
 const DEFAULT_LIP_TINT_HEX = '#b85c5e';
 
 export class AvatarMaterial extends StudioStandardNodeMaterial {
@@ -155,6 +149,7 @@ export class AvatarMaterial extends StudioStandardNodeMaterial {
   readonly uHideRegionMask = uniform(0, 'uint').setName('uHideRegionMask');
   readonly uSkinSssStrength = uniform(0).setName('uSkinSssStrength');
   readonly uSkinUndertone = uniform(0).setName('uSkinUndertone');
+  readonly uMicroPoreEnabled = uniform(1).setName('uMicroPoreEnabled');
   readonly uMicroPoreStrength = uniform(0).setName('uMicroPoreStrength');
   readonly uMicroPoreTiling = uniform(18).setName('uMicroPoreTiling');
   readonly uWrinkleWeights = uniform(new Vector4(0, 0, 0, 0)).setName('uWrinkleWeights');
@@ -186,8 +181,6 @@ export class AvatarMaterial extends StudioStandardNodeMaterial {
     a: Node<'vec3'>;
   } | null = null;
   private readonly skinSssMask: Node<'float'> | null = null;
-  private readonly skinDetailWithPores: AvatarSkinDetailBranch | null = null;
-  private readonly skinDetailWithoutPores: AvatarSkinDetailBranch | null = null;
   private poresEnabled = true;
   private age01Value = 0;
 
@@ -225,6 +218,9 @@ export class AvatarMaterial extends StudioStandardNodeMaterial {
     assertTextureFormat(microPoreMaskMap, 'microPoreMaskMap', { ldr: true, linear: true, unpremultiplied: true });
     assertTextureFormat(wrinkleMap, 'wrinkleMap', { ldr: true, linear: true, unpremultiplied: true, rgba: true });
     assertTextureFormat(cosmeticDecalMap, 'cosmeticDecalMap', { ldr: true, linear: true, unpremultiplied: true, rgba: true });
+    if (cosmeticDecalMap) {
+      enforceCosmeticDecalMaxSize(cosmeticDecalMap);
+    }
 
     this.microPoreMap = microPoreMap;
     this.microPoreMaskMap = microPoreMaskMap;
@@ -380,12 +376,6 @@ export class AvatarMaterial extends StudioStandardNodeMaterial {
       }
 
       this.colorNode = colorOut;
-      const withoutPores: AvatarSkinDetailBranch = {
-        normal: normalMap(tangent.mul(0.5).add(0.5)),
-        ao: ao.clamp(),
-        roughness: surfaceRoughness.clamp(),
-      };
-      this.skinDetailWithoutPores = withoutPores;
 
       if (this.microPoreMap) {
         let poreZone: Node<'float'>;
@@ -403,23 +393,18 @@ export class AvatarMaterial extends StudioStandardNodeMaterial {
         const pores = sampleMicroPoreDetail({
           microPoreMap: this.microPoreMap,
           tiling: this.uMicroPoreTiling,
-          strength: this.uMicroPoreStrength,
+          strength: this.uMicroPoreStrength.mul(this.uMicroPoreEnabled.clamp()),
           baseTangent: tangent,
           zoneMask: poreZone,
         });
         tangent = pores.tangent;
         ao = ao.mul(pores.aoFactor);
         surfaceRoughness = surfaceRoughness.add(pores.roughnessDelta);
-        this.skinDetailWithPores = {
-          normal: normalMap(tangent.mul(0.5).add(0.5)),
-          ao: ao.clamp(),
-          roughness: surfaceRoughness.clamp(),
-        };
-      } else {
-        this.skinDetailWithPores = withoutPores;
       }
 
-      this.applySkinDetailBranch();
+      this.normalNode = normalMap(tangent.mul(0.5).add(0.5));
+      this.aoNode = ao.clamp();
+      this.roughnessNode = surfaceRoughness.clamp();
       this.skinSssMask = this.skinLutMap && this.tintMode === 'head-skin-iris'
         ? (decal ? headSkinMask.mul(decal.sssMultiplier) : headSkinMask)
         : null;
@@ -451,20 +436,19 @@ export class AvatarMaterial extends StudioStandardNodeMaterial {
     }
   }
 
-  private applySkinDetailBranch(): void {
-    const branch = this.poresEnabled ? this.skinDetailWithPores : this.skinDetailWithoutPores;
-    if (!branch) return;
-    this.normalNode = branch.normal;
-    if (branch.ao) this.aoNode = branch.ao;
-    if (branch.roughness) this.roughnessNode = branch.roughness;
+  get microPoreEnabled(): boolean {
+    return this.poresEnabled;
   }
 
-  /** Toggle tiled micro-pore sampling between Desktop-Ultra (true) and Standard (false). */
+  /**
+   * Toggle tiled micro-pore perturbation between Desktop-Ultra (true) and Standard (false)
+   * strictly via the `uMicroPoreEnabled` uniform gate (0 live pipeline recompiles, 0 `needsUpdate`).
+   */
   setMicroPoreEnabled(enabled: boolean): void {
-    if (!this.microPoreMap || this.poresEnabled === enabled) return;
+    const next = enabled ? 1 : 0;
+    if (this.poresEnabled === enabled && this.uMicroPoreEnabled.value === next) return;
     this.poresEnabled = enabled;
-    this.applySkinDetailBranch();
-    this.needsUpdate = true;
+    this.uMicroPoreEnabled.value = next;
   }
 
   /** Update live skin detail, cosmetic, facial mark, and optional age01 uniforms in place. */
