@@ -130,17 +130,21 @@ def brow_hairs(tile, feminine):
     return result
 
 
-def eyelids(tile, feminine):
-    u, y = tile.x, tile.y
-    x = abs(u - 512) - 138.75
+def lid_aperture(a):
     # Spline through the upper and lower lid contact vertices in UV.
-    a = abs(x)
-    cut = ramp(78, 59, a)
-    inner = np.interp(
+    return np.interp(
         a,
         [0, 11.35, 22.4, 32.55, 41.6, 49.4, 55.7, 60.1, 62.46, 67],
         [19.46, 19, 17.63, 15.42, 12.6, 9.4, 6.06, 2.9, 0.0, -6],
     ).astype(np.float32)
+
+
+def eyelids(tile, feminine):
+    u, y = tile.x, tile.y
+    x = abs(u - 512) - 138.75
+    a = abs(x)
+    cut = ramp(78, 59, a)
+    inner = lid_aperture(a)
     top, bottom = 267.78 - inner, 267.78 + inner
     arch = 231.7 + 0.00128 * x**2 + 0.00000028 * x**4
     c = 1.7 * feminine
@@ -264,19 +268,24 @@ def nose_and_cheeks(tile, feminine):
         mix(tile.albedo, (119, 104, 97), 0.185 * beard)
 
 
-def mouth(tile, figure):
-    x, y = abs(tile.x - 512), tile.y
-    feminine = figure.female
+def lip_bounds(x, feminine, legacy=False):
     # Vermilion bows interpolate between the five concentric lip loops,
     # curving gently to a point just beyond the shared contact vertices.
-    size = 99 if figure.legacy else (94 if feminine else 93)
+    size = 99 if legacy else (94 if feminine else 93)
     t = saturate(x / size)
     center = 500.77 - 1.5 * t * t
     width = np.sqrt(saturate(1 - t * t))
     cupids = (5.25 if feminine else 4.32) * bell(x, 25, 19)
-    top = 31.7 if figure.legacy else (34 if feminine else 33.5)
+    top = 31.7 if legacy else (34 if feminine else 33.5)
     du = center - (top + cupids) * width * (1 - 0.23 * t)
     dl = center + (40.2 if feminine else 37.1) * width * (1 - 0.22 * t)
+    return size, center, width, du, dl
+
+
+def mouth(tile, figure):
+    x, y = abs(tile.x - 512), tile.y
+    feminine = figure.female
+    size, center, width, du, dl = lip_bounds(x, feminine, figure.legacy)
     mask = ramp(size + 1, size - 10, x) * ink(y - du, 6.47) * ink(dl - y, 7.52)
     coat = bell(y, center - 13, 15) * mask
     moist = bell(y, center + 17, 6) * mask

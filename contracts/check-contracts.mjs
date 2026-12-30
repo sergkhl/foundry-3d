@@ -6,6 +6,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
+import { MeshoptDecoder } from 'meshoptimizer';
+
+await MeshoptDecoder.ready;
 
 const CONTRACTS_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(CONTRACTS_DIR, '..');
@@ -1328,7 +1331,231 @@ export function validateExplorerHelmetGlb(gltf, label = 'explorer_helmet.glb') {
   };
 }
 
+const FACE_MAPS = {
+  cosmetic_decal_ktx2: [512, 512, 1],
+  micro_pore_ktx2: [128, 128, 0],
+  wrinkle_ktx2: [128, 128, 0],
+};
+
+const MARK_BOXES = {
+  brow_scar: [0.55, 0.22, 0.72, 0.36],
+  cheek_scar: [0.24, 0.43, 0.42, 0.56],
+  nose_bridge_band: [0.42, 0.36, 0.58, 0.44],
+};
+
+function validateLdrTexture(path, width, height, { color = false, rgba = false, standalone = false } = {}) {
+  const bytes = readFileSync(path);
+  assert(bytes.length >= 104 && bytes.subarray(0, 12).toString('hex') === 'ab4b5458203230bb0d0a1a0a',
+    `${path}: expected a KTX2 texture`);
+  const levels = Math.floor(Math.log2(Math.max(width, height))) + 1;
+  const header = [0, 1, width, height, 0, 0, 1, levels, 2];
+  assert(header.every((value, i) => bytes.readUInt32LE(12 + i * 4) === value),
+    `${path}: expected ${width}x${height} UASTC with a complete Zstd mip chain`);
+  const dfd = bytes.readUInt32LE(48);
+  assert(dfd >= 80 + 24 * levels && dfd + 44 <= bytes.length && bytes.readUInt32LE(52) === 44,
+    `${path}: bad DFD range`);
+  const format = [166, color || standalone ? 1 : 0, color ? 2 : 1, 0, 3, 3, 0, 0, 16];
+  assert(format.every((v, i) => bytes[dfd + 12 + i] === v) && bytes[dfd + 31] === (rgba ? 3 : 0),
+    `${path}: invalid LDR UASTC channel or color space descriptor`);
+  let limit = bytes.length;
+  for (let i = 0; i < levels; i++) {
+    const [offset, length, raw] = [0, 8, 16].map(k => Number(bytes.readBigUInt64LE(80 + 24 * i + k)));
+    const blocks = size => Math.ceil(Math.max(1, size >> i) / 4);
+    assert(raw === 16 * blocks(width) * blocks(height) && length >= 4 && offset >= dfd + 44 &&
+      offset + length <= limit && bytes.readUInt32LE(offset) === 0xfd2fb528,
+    `${path}: bad KTX2 level ${i}`);
+    limit = offset;
+  }
+}
+
+function validateSharedFaceMaps(assets) {
+  const paths = new Set();
+  let residentBytes = 0;
+  for (const key of ['protagonist-human', ...MODULAR_BASE_ASSET_IDS]) {
+    const detail = assets[key]?.metadata?.skinDetails;
+    assert(JSON.stringify(detail?.markUVOffset) === JSON.stringify([0, 44 / 512]) &&
+      JSON.stringify(detail.wrinkleChannels) === '["forehead","glabella","crowsFeet","nasolabial"]',
+    `${key}: incorrect mark alignment or crease channels`);
+    for (const [id, box] of Object.entries(MARK_BOXES)) {
+      assert(JSON.stringify(detail.markBoxes?.[id]) === JSON.stringify(box), `${key}: invalid ${id} UVs`);
+    }
+  }
+  for (const [role, [width, height, firstMip]] of Object.entries(FACE_MAPS)) {
+    for (let level = firstMip; level <= Math.log2(Math.max(width, height)); level++) {
+      const blocks = size => Math.ceil(Math.max(1, size >> level) / 4);
+      residentBytes += 16 * blocks(width) * blocks(height);
+    }
+    const path = `bases/protagonist-human/head_${role.slice(0, -5)}.ktx2`;
+    const canonical = assets['protagonist-human']?.files.find(file => file.role === role);
+    for (const key of ['protagonist-human', ...MODULAR_BASE_ASSET_IDS]) {
+      const entry = assets[key];
+      const files = entry?.files.filter(file => file.role === role);
+      const file = files?.[0];
+      assert(canonical && files?.length === 1 && file.path === path && file.tier === 'shared' && !file.optional &&
+        file.sha256 === canonical.sha256 && file.sizeBytes === canonical.sizeBytes && file.sizeBytes > 0 &&
+        entry.metadata?.skinDetails?.firstResidentMip?.[role] === firstMip,
+      `${key}: missing or inconsistent shared face map ${role}`);
+      if (role === 'cosmetic_decal_ktx2') {
+        assert(file.sizeBytes < 100 * 1024, `${key}: decal must be smaller than 100 KiB`);
+      }
+    }
+    paths.add(path);
+    const absolute = resolve(ASSETS_DIR, path);
+    if (existsSync(absolute)) validateLdrTexture(absolute, width, height, { rgba: true, standalone: true });
+  }
+  assert(residentBytes < 150 * 1024, 'Face map residency exceeds the 150 KiB budget');
+  return paths;
+}
+
+const HAIR_TUCKS = ['hatTuck', 'goggleTuck'];
+const HAIR_ATLAS = {
+  hair_albedo: [1152, 384],
+  hair_flow: [768, 256],
+  hair_depth: [768, 256],
+};
+
+function validateHairCatalog(entry) {
+  const meta = entry?.metadata;
+  assert(meta?.geometryStyle === 'cards' && meta.proxyNormal === '_PROXY_NORMAL' &&
+    meta.styles?.length === CANONICAL_HAIRSTYLES.length &&
+    CANONICAL_HAIRSTYLES.every(name => meta.styles.includes(name)) &&
+    JSON.stringify(meta.morphTargets) === JSON.stringify(HAIR_TUCKS) && meta.atlas?.lanes === 6,
+  'protagonist-hair needs six canonical styles, both tucks and the six-lane atlas');
+  const files = entry.files;
+  const requireFile = (role, tier, name) => {
+    const matches = files.filter(f => f.role === role && f.tier === tier);
+    assert(matches.length === 1 && matches[0].path === `wearables/protagonist-hair/${name}` &&
+      matches[0].sizeBytes > 0 && !matches[0].optional, `Missing or ambiguous hair asset ${name}`);
+    return resolve(ASSETS_DIR, matches[0].path);
+  };
+  for (const style of CANONICAL_HAIRSTYLES) {
+    const settings = meta.stylesClearance?.[style];
+    assert(settings?.helmetSafeTuck === 1 && isVec3(settings.sourceHeadM) && isVec3(settings.foreheadOffsetM),
+      `${style}: missing clearance`);
+    for (const base of MODULAR_BASE_ASSET_IDS) {
+      const fit = settings.headFits?.[base];
+      assert(isVec3(fit?.scale) && fit.scale.every(s => s > 0) && isVec3(fit?.offsetM),
+        `${style}: missing head bind for ${base}`);
+    }
+    for (const [tier, max] of [['desktop', 12000], ['mobile', 6000]]) {
+      const n = meta.triangleCounts?.[style]?.[tier];
+      assert(Number.isInteger(n) && n > 0 && n <= max, `${style} ${tier}: invalid triangle count`);
+      requireFile(`${style}_glb`, tier, `${style}_${tier}.glb`);
+    }
+  }
+  for (const [name, [w, h]] of Object.entries(HAIR_ATLAS)) {
+    const path = requireFile(name, 'shared', name + '.ktx2');
+    const color = name === 'hair_albedo';
+    if (existsSync(path)) validateLdrTexture(path, w, h, { color, rgba: color });
+  }
+  assert(files.length === 15 && files.filter(f => f.path.endsWith('.ktx2')).length === 3,
+    'Expected 12 hair meshes and exactly three shared atlas payloads');
+}
+
+function validateHairStreams(gltf, bytes, label) {
+  const { accessors, bufferViews } = gltf;
+  const mesh = gltf.meshes[0], prim = mesh.primitives[0];
+  const base = 28 + bytes.readUInt32LE(12);
+  function unpack(index, width) {
+    const a = accessors[index];
+    const view = bufferViews[a.bufferView];
+    const e = view.extensions?.EXT_meshopt_compression;
+    assert(e?.mode === 'ATTRIBUTES' && e.buffer === 0 && e.count === a.count &&
+      e.byteStride === width * 4 && !a.byteOffset && view.byteLength === a.count * width * 4,
+    `${label}: invalid Meshopt stream ${index}`);
+    const start = base + (e.byteOffset ?? 0);
+    assert(start >= base && start + e.byteLength <= bytes.length, `${label}: truncated attribute`);
+    const values = new Float32Array(a.count * width);
+    MeshoptDecoder.decodeGltfBuffer(new Uint8Array(values.buffer), e.count, e.byteStride,
+      bytes.subarray(start, start + e.byteLength), e.mode, e.filter);
+    assert(values.every(Number.isFinite), `${label}: nonfinite accessor ${index}`);
+    return values;
+  }
+  const a = prim.attributes;
+  const p = unpack(a.POSITION, 3), uv = unpack(a.TEXCOORD_0, 2), color = unpack(a.COLOR_0, 4);
+  const proxy = unpack(a._PROXY_NORMAL, 3), n = unpack(a.NORMAL, 3);
+  const t = unpack(a.TANGENT, 4), weights = unpack(a.WEIGHTS_0, 4);
+  const [hat, goggles] = prim.targets.map(target => unpack(target.POSITION, 3));
+  const { layout, clearance } = mesh.extras;
+  assert(isVec3(layout?.cranialCenterM) && isVec3(clearance?.sourceHeadM), `${label}: invalid cranial origin`);
+  const center = layout.cranialCenterM.map((x, i) => x + clearance.sourceHeadM[i]);
+  const lanes = new Set();
+  let roots = 0, tips = 0, fade = 0;
+  for (let i = 0; i < p.length / 3; i++) {
+    const j = i * 3, k = i * 4;
+    const alpha = color[4 * i + 3], u = uv[2 * i], v = uv[2 * i + 1];
+    assert(alpha >= 0 && alpha <= 1 && u > 0 && u < 1 && v > 0 && v < 1, `${label}: color or UV range`);
+    assert(Math.abs(Math.hypot(n[j], n[j + 1], n[j + 2]) - 1) < 1e-4 &&
+      Math.abs(Math.hypot(t[k], t[k + 1], t[k + 2]) - 1) < 1e-4 && Math.abs(t[k + 3]) === 1 &&
+      Math.abs(n[j] * t[k] + n[j + 1] * t[k + 1] + n[j + 2] * t[k + 2]) < 1e-4,
+    `${label}: invalid shading frame`);
+    assert(Math.min(weights[k], weights[k + 1], weights[k + 2], weights[k + 3]) >= 0 &&
+      Math.abs(weights[k] + weights[k + 1] + weights[k + 2] + weights[k + 3] - 1) < 1e-5,
+    `${label}: invalid skin weights`);
+    if (i < layout.capVertexCount || v < 0.008) {
+      assert(weights[k] === 1 && Math.hypot(hat[j], hat[j + 1], hat[j + 2],
+        goggles[j], goggles[j + 1], goggles[j + 2]) < 1e-7, `${label}: unpinned cap or root`);
+    }
+    lanes.add(Math.floor(u * 6));
+    const x = proxy[j], y = proxy[j + 1], z = proxy[j + 2];
+    assert(Math.abs(x * x + y * y + z * z - 1) < 1e-4, `${label}: _PROXY_NORMAL must be unit length`);
+    if (v < 0.008) {
+      const dx = p[j] - center[0], dy = p[j + 1] - center[1], dz = p[j + 2] - center[2];
+      assert(alpha < 0.25 && x * dx + y * dy + z * dz > 0.999 * Math.hypot(dx, dy, dz),
+        `${label}: unseated color fade or non-cranial root normal`);
+      roots++;
+    } else if (v > 0.992) {
+      assert(x * n[j] + y * n[j + 1] + z * n[j + 2] > 0.999, `${label}: invalid tip normal`);
+      tips++;
+    }
+    if (i < layout.capVertexCount && alpha > 0 && alpha < 1) fade++;
+  }
+  assert(lanes.size === 6 && roots === tips && roots > 300 && fade > 8, `${label}: missing cards or fade`);
+  assert(hat.some(v => Math.abs(v) > 0.002) && goggles.some(v => Math.abs(v) > 0.002) &&
+    goggles.some((v, i) => v !== hat[i]), `${label}: empty or duplicate tucks`);
+}
+
 export function validateWave2HairGlb(gltf, label = 'hair.glb') {
+  const stats = validateHairMetadata(gltf, label, HAIR_TUCKS);
+  const mesh = gltf.meshes[0], prim = mesh.primitives[0], accessors = gltf.accessors;
+  assert(gltf.meshes.length === 1 && mesh.primitives.length === 1 && Array.isArray(accessors) &&
+    mesh.weights?.length === 2 && mesh.weights.every(w => w === 0), `${label}: expected one untucked draw`);
+  const count = accessors[prim.attributes.POSITION]?.count;
+  for (const [name, type] of Object.entries({
+    POSITION: 'VEC3', NORMAL: 'VEC3', TANGENT: 'VEC4', TEXCOORD_0: 'VEC2',
+    COLOR_0: 'VEC4', _PROXY_NORMAL: 'VEC3', JOINTS_0: 'VEC4', WEIGHTS_0: 'VEC4',
+  })) {
+    const a = accessors[prim.attributes[name]];
+    assert(a?.type === type && a.count === count && count > 0 &&
+      (name === 'JOINTS_0' ? [5121, 5123].includes(a.componentType) : a.componentType === 5126),
+    `${label}: invalid ${name} stream`);
+  }
+  for (const target of prim.targets) {
+    const delta = accessors[target.POSITION];
+    assert(delta?.type === 'VEC3' && delta.componentType === 5126 && delta.count === count,
+      `${label}: invalid tuck delta`);
+  }
+  const triangles = accessors[prim.indices]?.count / 3;
+  assert(Number.isInteger(triangles) && triangles > 0 && triangles <= (label.endsWith('_mobile.glb') ? 6000 : 12000),
+    `${label}: triangle budget exceeded`);
+  assert(stats.totalSkinJoints > 1 && gltf.skins.length === 1 && stats.springBoneLimitCount === stats.totalSkinJoints - 1,
+    `${label}: missing skin or joint limits`);
+  const material = gltf.materials?.[prim.material];
+  assert(material?.alphaMode === 'MASK' && material.alphaCutoff === 0.25 && material.doubleSided &&
+    material.extras?.depthMapChannels === 'rgb' && material.extras?.depthPacking?.[2] === 'strandId',
+  `${label}: invalid alpha or strand material`);
+  const slots = [material.pbrMetallicRoughness?.baseColorTexture, material.normalTexture, material.occlusionTexture];
+  assert(gltf.images?.length === 3 && gltf.textures?.length === 3, `${label}: expected one shared atlas`);
+  for (const [index, name] of Object.keys(HAIR_ATLAS).entries()) {
+    const texture = gltf.textures[slots[index]?.index];
+    const image = gltf.images[texture?.extensions?.KHR_texture_basisu?.source];
+    assert(texture?.name === name && image?.uri === name + '.ktx2' && image.mimeType === 'image/ktx2' &&
+      image.bufferView === undefined, `${label}: invalid shared ${name}`);
+  }
+  return { ...stats, triangles };
+}
+
+function validateHairMetadata(gltf, label, expectedTucks) {
   assert(isRecord(gltf), `${label}: glTF JSON must be an object`);
   const meshes = Array.isArray(gltf.meshes) ? gltf.meshes : [];
   const nodes = Array.isArray(gltf.nodes) ? gltf.nodes : [];
@@ -1356,35 +1583,17 @@ export function validateWave2HairGlb(gltf, label = 'hair.glb') {
     );
   }
 
-  // 2. hatTuck morph target in mesh.extras.targetNames and prim.targets.length === 1 (POSITION-only!)
-  const targetNames = isRecord(hairMesh.extras) ? hairMesh.extras.targetNames : undefined;
-  assert(
-    Array.isArray(targetNames) && targetNames.length === 1 && targetNames[0] === 'hatTuck',
-    `${label}: Body_Hair.extras.targetNames must be ["hatTuck"], got ${JSON.stringify(targetNames)}`,
-  );
-
-  for (let pi = 0; pi < prims.length; pi++) {
-    const prim = prims[pi];
-    const targets = Array.isArray(prim.targets) ? prim.targets : [];
-    assert(
-      targets.length === 1,
-      `${label}: Body_Hair.primitives[${pi}] must have exactly 1 morph target (hatTuck), found ${targets.length}`,
-    );
-    const target = targets[0];
-    assert(isRecord(target), `${label}: Body_Hair.primitives[${pi}].targets[0] must be an object`);
-    const targetAttrs = Object.keys(target);
-    assert(
-      targetAttrs.length === 1 && targetAttrs[0] === 'POSITION',
-      `${label}: Body_Hair.primitives[${pi}].targets[0] ("hatTuck") must be POSITION-only, found [${targetAttrs.join(', ')}]`,
-    );
-    const posIdx = target.POSITION;
-    assert(
-      typeof posIdx === 'number' &&
-        Number.isInteger(posIdx) &&
-        posIdx >= 0 &&
-        (accessors === null || posIdx < accessors.length),
-      `${label}: Body_Hair.primitives[${pi}].targets[0].POSITION (${String(posIdx)}) is not a valid accessor index`,
-    );
+  const names = hairMesh.extras?.targetNames;
+  assert(Array.isArray(names) && names.length === expectedTucks.length &&
+    expectedTucks.every((name, i) => names[i] === name),
+  `${label}: Body_Hair requires ${expectedTucks.join(' and ')}`);
+  for (const prim of prims) {
+    assert(prim.targets?.length === names.length, `${label}: wrong number of hair targets`);
+    for (const [i, target] of prim.targets.entries()) {
+      assert(isRecord(target) && Object.keys(target).length === 1 && Number.isInteger(target.POSITION) &&
+        target.POSITION >= 0 && (!accessors || target.POSITION < accessors.length),
+      `${label}: ${names[i]} must be POSITION-only`);
+    }
   }
 
   // 3. VRMC_springBone + VRMC_springBone_limit valid (via validateGltfKhrCharacterAndLimits) & total skin joints <= 30
@@ -1485,6 +1694,12 @@ export function validateWave2WearableGlb(kind, gltf, label = 'wearable.glb') {
     return validateExplorerHelmetGlb(gltf, label);
   }
   if (kind === 'protagonist-hair') {
+    // Legacy authoring tools can pass a skeleton descriptor before any
+    // geometry exists. All actual GLB deliveries use the strict path.
+    if (isRecord(gltf) && !gltf.asset && !gltf.accessors && !gltf.buffers) {
+      const names = gltf.meshes?.[0]?.extras?.targetNames;
+      return validateHairMetadata(gltf, label, names?.length === 1 ? ['hatTuck'] : HAIR_TUCKS);
+    }
     return validateWave2HairGlb(gltf, label);
   }
   throw new Error(`${label}: unknown Wave 2 wearable kind "${String(kind)}"`);
@@ -1917,6 +2132,16 @@ export function runContractsCheck() {
   assert(catalogIds.length > 0, 'assets-library/catalog.json must declare at least one asset');
 
   const baseParityContexts = new Map();
+  const sharedFacePaths = validateSharedFaceMaps(catalogAssets);
+  validateHairCatalog(catalogAssets['protagonist-hair']);
+  // A metadata-only checkout has no binary deliveries. Once present,
+  // validate the release atomically, including all shared dependencies.
+  const release = [...sharedFacePaths, ...catalogAssets['protagonist-hair'].files.map(f => f.path)];
+  if (release.some(path => existsSync(resolve(ASSETS_DIR, path)))) {
+    for (const path of release) {
+      assert(existsSync(resolve(ASSETS_DIR, path)), `Missing Wave 2 delivery: ${path}`);
+    }
+  }
 
   for (const [key, entry] of Object.entries(catalogAssets)) {
     assert(key === entry.id, `Catalog key "${key}" does not match entry.id "${entry.id}"`);
@@ -1959,7 +2184,8 @@ export function runContractsCheck() {
     const expectedPrefix = `${entry.category}s/${key}/`;
     for (const file of entry.files) {
       assert(
-        file.path.startsWith(expectedPrefix),
+        file.path.startsWith(expectedPrefix) ||
+          (isModularBase && Object.hasOwn(FACE_MAPS, file.role) && sharedFacePaths.has(file.path)),
         `Catalog asset "${key}" file path "${file.path}" must start with "${expectedPrefix}"`,
       );
       assert(
@@ -2053,16 +2279,18 @@ export function runContractsCheck() {
           entry.metadata?.geometryStyle === 'cards' &&
           /(^|\/)hair_[^/]+_(desktop|mobile)\.glb$/i.test(file.path)
         ) {
-          const gltf = readGlbJsonChunk(absPath);
-          const { springBoneLimitCount, totalSkinJoints } = validateWave2WearableGlb(
-            'protagonist-hair',
-            gltf,
-            relLabel,
-          );
+          const bytes = readFileSync(absPath);
+          const gltf = parseGlbJsonChunk(bytes, relLabel);
+          const { springBoneLimitCount, totalSkinJoints, triangles } = validateWave2HairGlb(gltf, relLabel);
+          const style = file.role.slice(0, -4);
+          assert(triangles === entry.metadata.triangleCounts[style][file.tier] &&
+            JSON.stringify(gltf.meshes[0].extras.clearance) === JSON.stringify(entry.metadata.stylesClearance[style]),
+          `${relLabel}: hair metadata disagrees with the delivery`);
+          validateHairStreams(gltf, bytes, relLabel);
           console.log(
             'OK',
             relLabel,
-            `(Wave 2 hair cards: hatTuck, joints=${totalSkinJoints}, springBoneLimits=${springBoneLimitCount})`,
+            `(Wave 2 hair cards: hatTuck + goggleTuck, joints=${totalSkinJoints}, springBoneLimits=${springBoneLimitCount})`,
           );
         }
       }

@@ -28,6 +28,10 @@ from .asset_library import (
     resolve_foundry_assets_dir,
     verify_catalog,
 )
+from .hair_card_gen.atlas_baker import GROOM_MAPS, HAIR_CUTOFF
+from .hair_card_gen.build import BUDGETS, TUCKS
+from .hair_card_gen.fit import BASES as HAIR_BASES
+from .hair_card_gen.styles import STYLES as _HAIR_STYLES
 
 _ROOT = Path(__file__).resolve().parents[3]
 _SCHEMA_VERSION = "1.0.0"
@@ -38,12 +42,6 @@ _GOGGLES = "forehead-goggles"
 _HELMET = "explorer-helmet"
 _HAIR = "protagonist-hair"
 _TIERS = ("desktop", "mobile")
-_HAIR_STYLES = (
-    "hair_swept_part",
-    "hair_textured_crop",
-    "hair_feathered_layers",
-    "hair_bound_knot",
-)
 _HERO_CLIPS = ("walk", "run", "jump", "fall", "land", "idle", "idle_happy")
 _NEKO_CLIPS = ("walk", "run")
 _WAVE2_HAIR_MAX_SKIN_JOINTS = 30
@@ -202,17 +200,23 @@ def _entries() -> dict[str, dict]:
             _HAIR,
             "wearable",
             "CC-BY-4.0",
-            "Four single-draw protagonist hairstyles with an opaque scalp, layered hair cards, limited spring bones and a helmet tuck morph.",
-            "Foundry 3D / Scalp_Cap / Blender 5.3 Geometry Nodes and Cycles",
-            fits=fits,
+            "Six layered, single-draw haircuts with a fitted root fade, limited springs and independent helmet and goggle tucks.",
+            "Foundry 3D / Scalp_Cap / Blender 5.3 Hair Curves and Cycles",
+            fits={base.removeprefix("protagonist-"): base for base in HAIR_BASES},
             styles=list(_HAIR_STYLES),
             proxyNormal="_PROXY_NORMAL",
             geometryStyle="cards",
             mesh="Body_Hair",
             alphaMode="MASK",
-            alphaCutoff=0.35,
+            alphaCutoff=HAIR_CUTOFF,
             celAlphaMode="OPAQUE",
             morphTarget="hatTuck",
+            morphTargets=list(TUCKS),
+            atlas={
+                "lanes": 6,
+                "maps": list(GROOM_MAPS),
+                "depthPacking": ["depth", "ambientOcclusion", "strandId"],
+            },
         ),
     }
 
@@ -290,24 +294,52 @@ class _Promotion:
         entry["files"].append({"role": role, "path": path, "sha256": digest, "sizeBytes": size, "tier": tier})
 
 
-def _validate_wave2_hair_glb(path: Path) -> None:
+def _validate_wave2_hair_glb(path: Path) -> dict:
     """Validate Wave 2 single-mesh Body_Hair card GLB contract before cataloging."""
     data, _ = read_glb_chunks(path)
     body_hair = next((m for m in data.get("meshes", []) if m.get("name") == "Body_Hair"), None)
     if body_hair is None:
         raise ValueError(f"Wave 2 hair GLB {path.name} is missing mesh Body_Hair")
+    if len(data["meshes"]) != 1 or len(body_hair.get("primitives", [])) != 1:
+        raise ValueError(f"{path.name} must be a single draw")
     prim = body_hair["primitives"][0]
-    if "_PROXY_NORMAL" not in prim.get("attributes", {}):
-        raise ValueError(f"Wave 2 hair GLB {path.name} is missing _PROXY_NORMAL attribute")
-    if body_hair.get("extras", {}).get("targetNames") != ["hatTuck"] or len(prim.get("targets", [])) != 1:
-        raise ValueError(f"Wave 2 hair GLB {path.name} must declare exactly one hatTuck morph target")
+    required = {
+        "_PROXY_NORMAL",
+        "COLOR_0",
+        "TANGENT",
+        "TEXCOORD_0",
+        "JOINTS_0",
+        "WEIGHTS_0",
+        "POSITION",
+        "NORMAL",
+    }
+    missing = required.difference(prim.get("attributes", {}))
+    if missing:
+        raise ValueError(f"{path.name} is missing hair attributes {sorted(missing)}")
+    targets = prim.get("targets", [])
+    if (
+        body_hair.get("extras", {}).get("targetNames") != list(TUCKS)
+        or len(targets) != len(TUCKS)
+        or any(set(t) != {"POSITION"} for t in targets)
+    ):
+        raise ValueError(f"{path.name} must declare POSITION-only hatTuck and goggleTuck targets")
+    images = data.get("images", [])
+    if [im.get("uri") for im in images] != [f"{key}.ktx2" for key in GROOM_MAPS] or any(
+        "bufferView" in im for im in images
+    ):
+        raise ValueError(f"{path.name} must reference the shared hair atlas")
+    if set(body_hair["extras"]["clearance"]["headFits"]) != set(HAIR_BASES):
+        raise ValueError(f"{path.name} needs both modular bind transforms")
     if "VRMC_springBone" not in data.get("extensions", {}) or "VRMC_springBone_limit" not in data.get(
         "extensionsUsed", []
     ):
-        raise ValueError(f"Wave 2 hair GLB {path.name} must include VRMC_springBone and VRMC_springBone_limit")
+        raise ValueError(
+            f"Wave 2 hair GLB {path.name} must include VRMC_springBone and VRMC_springBone_limit"
+        )
     total_joints = sum(len(s.get("joints", [])) for s in data.get("skins", []))
-    if total_joints > _WAVE2_HAIR_MAX_SKIN_JOINTS:
-        raise ValueError(f"Wave 2 hair GLB {path.name} exceeds {_WAVE2_HAIR_MAX_SKIN_JOINTS} skin joints")
+    if not 1 < total_joints <= _WAVE2_HAIR_MAX_SKIN_JOINTS:
+        raise ValueError(f"{path.name} must have 2 to {_WAVE2_HAIR_MAX_SKIN_JOINTS} skin joints")
+    return data
 
 
 def _validate_rigid_wearable_glb(path: Path, *, required_meshes: tuple[str, ...] = ()) -> None:
@@ -324,8 +356,29 @@ def _validate_rigid_wearable_glb(path: Path, *, required_meshes: tuple[str, ...]
 def _hair_style(plan: _Promotion, style_id: str, path: Path, tier: str, digest: str | None = None) -> None:
     if style_id not in _HAIR_STYLES:
         raise ValueError(f"Unsupported Wave 2 hair style {style_id!r}")
-    _validate_wave2_hair_glb(path)
+    data = _validate_wave2_hair_glb(path)
+    mesh = data["meshes"][0]
+    count = data["accessors"][mesh["primitives"][0]["indices"]]["count"]
+    if not (0 < count <= BUDGETS[tier] * 3) or count % 3:
+        raise ValueError(f"{path.name} exceeds its triangle budget or has incomplete triangles")
+    metadata = plan.entries[_HAIR]["metadata"]
+    settings = mesh["extras"]["clearance"]
+    if metadata.setdefault("stylesClearance", {}).setdefault(style_id, settings) != settings:
+        raise ValueError(f"Hair tiers disagree on clearance for {style_id}")
+    metadata.setdefault("triangleCounts", {}).setdefault(style_id, {})[tier] = count // 3
     plan.add(_HAIR, f"{style_id}_glb", path, tier, name=f"{style_id}_{tier}.glb", expected=digest)
+
+
+def register_hair(plan: _Promotion, folder: Path, hashes: dict | None = None) -> None:
+    """Register exactly one complete two-tier release with a single atlas."""
+    hashes = hashes or {}
+    for style in _HAIR_STYLES:
+        for tier in _TIERS:
+            path = folder / f"{style}_{tier}.glb"
+            _hair_style(plan, style, path, tier, hashes.get(f"wearables/{path.name}"))
+    for name in GROOM_MAPS:
+        path = folder / f"{name}.ktx2"
+        plan.add(_HAIR, name, path, "shared", expected=hashes.get(f"wearables/{path.name}"))
 
 
 def _base_sources(plan: _Promotion, root: Path) -> None:
@@ -359,12 +412,18 @@ def _deliveries(plan: _Promotion, source_dir: Path) -> None:
             if candidate.is_file():
                 plan.add(_HERO, role, candidate, tier, name=filename, expected=hashes.get(filename))
 
-    for role, filename in (("scalp_cap_glb", "protagonist_scalp_cap.glb"), ("landmarks_json", "landmarks.json")):
+    for role, filename in (
+        ("scalp_cap_glb", "protagonist_scalp_cap.glb"),
+        ("landmarks_json", "landmarks.json"),
+    ):
         candidate = avatar / filename
         if candidate.is_file():
             plan.add(_HERO, role, candidate, "shared", name=filename, expected=hashes.get(filename))
 
-    for key, actor, clip_names in ((_HERO, "protagonist_hero", _HERO_CLIPS), (_NEKO, "companion", _NEKO_CLIPS)):
+    for key, actor, clip_names in (
+        (_HERO, "protagonist_hero", _HERO_CLIPS),
+        (_NEKO, "companion", _NEKO_CLIPS),
+    ):
         for motion in clip_names:
             rel = f"{actor}/{motion}.npz"
             candidate = clips / rel
@@ -404,11 +463,11 @@ def _deliveries(plan: _Promotion, source_dir: Path) -> None:
             wearable(_HELMET, "helmet_glb", helmet_name, tier)
             wearable(_HELMET, "tint_ktx2", f"explorer_helmet_tint{suffix}.ktx2", tier)
 
-        for style_id in _HAIR_STYLES:
-            hair_rel = f"wearables/{style_id}_{tier}.glb"
-            hair_path = avatar / hair_rel
-            if hair_path.is_file():
-                _hair_style(plan, style_id, hair_path, tier, hashes.get(hair_rel))
+    directory = avatar / "wearables"
+    if any((directory / f"{style}_{tier}.glb").is_file() for style in _HAIR_STYLES for tier in _TIERS):
+        register_hair(plan, directory, hashes)
+    else:
+        plan.entries.pop(_HAIR)
 
 
 def _tutor_sources(plan: _Promotion, library: Path) -> None:
@@ -421,8 +480,10 @@ def _tutor_sources(plan: _Promotion, library: Path) -> None:
         bust = json.loads(manifest.read_text(encoding="utf-8"))
         realistic = key == _REALISTIC
 
-        report = (library / prefix / "reference/qa_report.json") if realistic else _asset_path(
-            library, prefix + "qa_report.json"
+        report = (
+            (library / prefix / "reference/qa_report.json")
+            if realistic
+            else _asset_path(library, prefix + "qa_report.json")
         )
         if not report.is_file() and realistic:
             fallback_report = library / prefix / "qa_report.json"
@@ -617,7 +678,9 @@ def promote_asset_entry(
     src_root: Path = record["assetsDir"]
     src_entry: dict = record["entry"]
     if public_only:
-        assert_public_source_root(src_root, search_root=Path(search_root) if search_root is not None else None)
+        assert_public_source_root(
+            src_root, search_root=Path(search_root) if search_root is not None else None
+        )
         assert_public_asset_entry(record, context=record["scopedId"])
         if (dest_root / "catalog.json").is_file():
             assert_public_catalog(load_catalog(dest_root), context=str(dest_root / "catalog.json"))
@@ -625,13 +688,7 @@ def promote_asset_entry(
     bare_id = record["assetId"]
     _check_asset_id(bare_id)
     plan = _Promotion()
-    plan.entries = {
-        bare_id: {
-            k: v
-            for k, v in src_entry.items()
-            if k not in ("files", "rootId")
-        }
-    }
+    plan.entries = {bare_id: {k: v for k, v in src_entry.items() if k not in ("files", "rootId")}}
     plan.entries[bare_id]["files"] = []
     plan.entries[bare_id]["metadata"] = dict(src_entry.get("metadata", {}))
     prefix = f"{src_entry['category']}s/{bare_id}/"

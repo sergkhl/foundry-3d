@@ -35,6 +35,7 @@ export {
   type SpeechLamGainsConfig,
   type SpeechThresholdsConfig,
 } from './speechCalibration.ts';
+export * from './skinShadingNodes.ts';
 export * from './realisticSkinMaterialTsl.ts';
 export * from './realisticEyeMaterialTsl.ts';
 export * from './portrait/index.ts';

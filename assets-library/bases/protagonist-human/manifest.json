@@ -139,6 +139,27 @@
       "sha256": "71ed2fc3a87c00558c8a58eebf6c410219fac9d649366a461846930ebfca424a",
       "sizeBytes": 100662,
       "tier": "shared"
+    },
+    {
+      "role": "cosmetic_decal_ktx2",
+      "tier": "shared",
+      "path": "bases/protagonist-human/head_cosmetic_decal.ktx2",
+      "sizeBytes": 19230,
+      "sha256": "fe7511191eb663f1f21a3ed885c8303e64be613a8b2747b13def5cef45a9675f"
+    },
+    {
+      "role": "micro_pore_ktx2",
+      "tier": "shared",
+      "path": "bases/protagonist-human/head_micro_pore.ktx2",
+      "sizeBytes": 21559,
+      "sha256": "72ae9f6a2d2b2f4be2b12eaa338165d23c02c6e10ea5952a45abcb83c0199f61"
+    },
+    {
+      "role": "wrinkle_ktx2",
+      "tier": "shared",
+      "path": "bases/protagonist-human/head_wrinkle.ktx2",
+      "sizeBytes": 2154,
+      "sha256": "1211b692bdf1e112c65032cd9a12e8ccfec9bfd7c46b5dd1bf078988b8290f3f"
     }
   ],
   "metadata": {
@@ -160,6 +181,43 @@
     "headNormalStdU8ByTier": {
       "desktop": 11.902499284949524,
       "mobile": 11.902499284949524
+    },
+    "skinDetails": {
+      "firstResidentMip": {
+        "cosmetic_decal_ktx2": 1,
+        "micro_pore_ktx2": 0,
+        "wrinkle_ktx2": 0
+      },
+      "markUVOffset": [
+        0,
+        0.0859375
+      ],
+      "markBoxes": {
+        "brow_scar": [
+          0.55,
+          0.22,
+          0.72,
+          0.36
+        ],
+        "cheek_scar": [
+          0.24,
+          0.43,
+          0.42,
+          0.56
+        ],
+        "nose_bridge_band": [
+          0.42,
+          0.36,
+          0.58,
+          0.44
+        ]
+      },
+      "wrinkleChannels": [
+        "forehead",
+        "glabella",
+        "crowsFeet",
+        "nasolabial"
+      ]
     }
   }
 }

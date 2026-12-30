@@ -366,8 +366,11 @@ describe('card coverage and depth', () => {
     for (const channel of 'xyz') expect(code.fragment).toContain('clamp( ' + texel + '.' + channel);
     expect(code.fragment.match(/textureSample\(/g)).toHaveLength(1); // Packed atlas
     expect(code.fragment.match(/textureSampleLevel\(/g)).toHaveLength(1); // DFG
-    const legacy = new AvatarHairMaterial({ depthMap: new Texture() });
-    expect(shader(legacy).fragment).not.toContain('uStrandIdVariation');
+    const genericRgb = new AvatarHairMaterial({ depthMap: new Texture() });
+    expect(genericRgb.depthMapChannels).toBe('rgb');
+    expect(shader(genericRgb).fragment).toContain('uStrandIdVariation');
+    const singleChannel = new AvatarHairMaterial({ depthMap: Object.assign(new Texture(), { format: RedFormat }) });
+    expect(shader(singleChannel).fragment).not.toContain('uStrandIdVariation');
     expect(shader(new AvatarHairMaterial({ depthMap, depthMapChannels: 'r' })).fragment).not.toContain('uStrandIdVariation');
     const rgb = new AvatarHairMaterial({ depthMap: new Texture(), depthMapChannels: 'rgb', strandIdVariation: 0 });
     expect(shader(rgb).binding('uStrandIdVariation')).toMatchObject({ value: 0 });

@@ -8,9 +8,17 @@ import {
   uint, uniform, uniformArray, uv, varying, vec3, vec4,
 } from 'three/tsl';
 import { clamp01 } from './arkitNames.ts';
+import type { AvatarSkinDetails, AvatarSkinUndertone } from './avatarRecipe.ts';
 import {
   AvatarLightingModel, StudioStandardNodeMaterial, assertTextureFormat, hasRgbaChannels, isLdrTexture, isLinear, slotLayer,
 } from './avatarMaterialNodes.ts';
+import {
+  DEFAULT_FACIAL_MARK_UV_OFFSET, applyCosmeticAndScarDecal, applySkinUndertoneShift,
+  computeWrinkleWeightsFromArkitAndAge, evaluateUndertoneAndMelaninSkin,
+  getSharedPreIntegratedSkinLutTexture, reorientTangentNormal, resolveFacialMarkIndex,
+  resolveSkinUndertoneValue, sampleMicroPoreDetail, sampleWrinkleDetail,
+  type ArkitWeightsInput, type WrinkleChannelOrder,
+} from './skinShadingNodes.ts';
 
 export type AvatarShaderMode = 'stylized-pbr' | 'cel';
 export type AvatarTintMode = 'linear-luma' | 'garment-rgba' | 'head-skin-iris';
@@ -66,6 +74,32 @@ export interface AvatarMaterialOptions {
   liveRegions?: boolean;
   /** Opt into Three.js r188 screen-door LOD crossfade dithering on beauty and shadow passes. */
   lodDither?: boolean;
+  /** Optional Penner pre-integrated curvature SSS strength [0, 1] for head skin (0 = off). */
+  skinSssStrength?: number;
+  /** Optional linear replacement for the shared 64x64 Penner skin SSS LUT singleton. */
+  skinLutMap?: Texture | null;
+  /** Optional linear 128x128 or 256x256 RGBA micro-pore detail tile (Desktop/Ultra opt-in; null = zero overhead). */
+  microPoreMap?: Texture | null;
+  /** Optional head-UV mask for micro-pores (R channel); falls back to skin mask minus lips/eyelids. */
+  microPoreMaskMap?: Texture | null;
+  microPoreTiling?: number;
+  microPoreStrength?: number;
+  /** Optional linear 128x128 RGBA ARKit + age wrinkle crease mask (null = zero overhead). */
+  wrinkleMap?: Texture | null;
+  wrinkleWeights?: Vector4;
+  wrinkleStrength?: number;
+  /** Wrinkle RGBA channel packing order (default 'explorer': forehead, glabella, crowsFeet, nasolabial). */
+  wrinkleChannelOrder?: WrinkleChannelOrder;
+  /** Optional single-draw 512px linear-UASTC RGBA cosmetic & scar decal mask (0 extra draw calls). */
+  cosmeticDecalMap?: Texture | null;
+  /** Optional UV offset applied when sampling & box-gating cosmeticDecalMap Channel A (default (0, 44 / 512)). */
+  cosmeticMarkUvOffset?: Vector2 | readonly [number, number];
+  /** Base skin undertone shift ('cool' | 'neutral' | 'warm') for head-skin-iris mode. */
+  skinUndertone?: AvatarSkinUndertone;
+  /** Optional AvatarRecipe skin details (undertone, freckles, lip tint, eye accent, blush, facial mark). */
+  skinDetails?: Partial<AvatarSkinDetails>;
+  /** Optional age01 macro [0, 1] used to seed baseline wrinkle weights. */
+  age01?: number;
 }
 
 function slotUniforms(slots: readonly AvatarSlotFactors[]) {
@@ -96,6 +130,14 @@ function sampleMap(map: Texture) {
   return texel;
 }
 
+interface AvatarSkinDetailBranch {
+  readonly normal: Node<'vec3'>;
+  readonly ao: Node<'float'> | null;
+  readonly roughness: Node<'float'> | null;
+}
+
+const DEFAULT_LIP_TINT_HEX = '#b85c5e';
+
 export class AvatarMaterial extends StudioStandardNodeMaterial {
   readonly uCelStrength: UniformNode<'float', number>;
   readonly uFaceCenter = uniform(new Vector3()).setName('uFaceCenter');
@@ -111,8 +153,29 @@ export class AvatarMaterial extends StudioStandardNodeMaterial {
   readonly uUnmaskedTintReferenceColor = uniform(new Color(0xe6be9e)).setName('uUnmaskedTintReferenceColor');
   readonly uUnmaskedTintStrength = uniform(0).setName('uUnmaskedTintStrength');
   readonly uHideRegionMask = uniform(0, 'uint').setName('uHideRegionMask');
+  readonly uSkinSssStrength = uniform(0).setName('uSkinSssStrength');
+  readonly uSkinUndertone = uniform(0).setName('uSkinUndertone');
+  readonly uMicroPoreStrength = uniform(0).setName('uMicroPoreStrength');
+  readonly uMicroPoreTiling = uniform(18).setName('uMicroPoreTiling');
+  readonly uWrinkleWeights = uniform(new Vector4(0, 0, 0, 0)).setName('uWrinkleWeights');
+  readonly uWrinkleStrength = uniform(0.55).setName('uWrinkleStrength');
+  readonly uFreckles = uniform(0).setName('uFreckles');
+  readonly uLipTintColor = uniform(new Color(DEFAULT_LIP_TINT_HEX)).setName('uLipTintColor');
+  readonly uLipTintStrength = uniform(0).setName('uLipTintStrength');
+  readonly uEyeAccentStrength = uniform(0).setName('uEyeAccentStrength');
+  readonly uBlushStrength = uniform(0).setName('uBlushStrength');
+  readonly uFacialMarkIndex = uniform(0).setName('uFacialMarkIndex');
+  readonly uFacialMarkUvOffset = uniform(
+    new Vector2(DEFAULT_FACIAL_MARK_UV_OFFSET[0], DEFAULT_FACIAL_MARK_UV_OFFSET[1]),
+  ).setName('uFacialMarkUvOffset');
   readonly tintMode: AvatarTintMode;
   readonly tintMaskMap: Texture | null;
+  readonly skinLutMap: Texture | null;
+  readonly microPoreMap: Texture | null;
+  readonly microPoreMaskMap: Texture | null;
+  readonly wrinkleMap: Texture | null;
+  readonly wrinkleChannelOrder: WrinkleChannelOrder;
+  readonly cosmeticDecalMap: Texture | null;
   readonly lodDitherEnabled: boolean;
   readonly sourceMaps: Pick<AvatarMaterialOptions, 'map' | 'normalMap' | 'ormMap' | 'tintMaskMap'>;
   private readonly slotUnmasked: Node<'float'> | null = null;
@@ -122,6 +185,11 @@ export class AvatarMaterial extends StudioStandardNodeMaterial {
     b: Node<'vec3'>;
     a: Node<'vec3'>;
   } | null = null;
+  private readonly skinSssMask: Node<'float'> | null = null;
+  private readonly skinDetailWithPores: AvatarSkinDetailBranch | null = null;
+  private readonly skinDetailWithoutPores: AvatarSkinDetailBranch | null = null;
+  private poresEnabled = true;
+  private age01Value = 0;
 
   constructor(options: AvatarMaterialOptions = {}) {
     super();
@@ -146,9 +214,59 @@ export class AvatarMaterial extends StudioStandardNodeMaterial {
     options.tints?.forEach((tint, i) => dyes[i]!.value.set(tint));
 
     this.tintMaskMap = options.tintMaskMap ?? null;
-    const { map, normalMap: normals, ormMap, tintMaskMap } = options;
+    const {
+      map, normalMap: normals, ormMap, tintMaskMap,
+      microPoreMap = null, microPoreMaskMap = null, wrinkleMap = null, cosmeticDecalMap = null,
+    } = options;
     assertTextureFormat(normals, 'Normal map', { linear: true });
     assertTextureFormat(ormMap, 'ORM map', { linear: true });
+    assertTextureFormat(options.skinLutMap, 'skinLutMap', { ldr: true, linear: true, unpremultiplied: true });
+    assertTextureFormat(microPoreMap, 'microPoreMap', { ldr: true, linear: true, unpremultiplied: true, rgba: true });
+    assertTextureFormat(microPoreMaskMap, 'microPoreMaskMap', { ldr: true, linear: true, unpremultiplied: true });
+    assertTextureFormat(wrinkleMap, 'wrinkleMap', { ldr: true, linear: true, unpremultiplied: true, rgba: true });
+    assertTextureFormat(cosmeticDecalMap, 'cosmeticDecalMap', { ldr: true, linear: true, unpremultiplied: true, rgba: true });
+
+    this.microPoreMap = microPoreMap;
+    this.microPoreMaskMap = microPoreMaskMap;
+    this.wrinkleMap = wrinkleMap;
+    this.wrinkleChannelOrder = options.wrinkleChannelOrder ?? 'explorer';
+    this.cosmeticDecalMap = cosmeticDecalMap;
+    if (options.cosmeticMarkUvOffset) {
+      if (options.cosmeticMarkUvOffset instanceof Vector2) {
+        this.uFacialMarkUvOffset.value.copy(options.cosmeticMarkUvOffset);
+      } else {
+        const [uOff, vOff] = options.cosmeticMarkUvOffset;
+        this.uFacialMarkUvOffset.value.set(
+          Number.isFinite(uOff) ? uOff : DEFAULT_FACIAL_MARK_UV_OFFSET[0],
+          Number.isFinite(vOff) ? vOff : DEFAULT_FACIAL_MARK_UV_OFFSET[1],
+        );
+      }
+    }
+    const wantsSkinLut = (options.skinSssStrength ?? 0) > 0
+      || Boolean(microPoreMap || wrinkleMap || cosmeticDecalMap);
+    this.skinLutMap = options.skinLutMap !== undefined
+      ? options.skinLutMap
+      : (wantsSkinLut ? getSharedPreIntegratedSkinLutTexture() : null);
+
+    this.uSkinSssStrength.value = clamp01(options.skinSssStrength ?? 0);
+    this.uSkinUndertone.value = resolveSkinUndertoneValue(options.skinDetails?.undertone ?? options.skinUndertone ?? 'neutral');
+    this.uMicroPoreTiling.value = options.microPoreTiling ?? this.uMicroPoreTiling.value;
+    this.uMicroPoreStrength.value = this.microPoreMap ? clamp01(options.microPoreStrength ?? 0.35) : 0;
+    this.uWrinkleStrength.value = clamp01(options.wrinkleStrength ?? this.uWrinkleStrength.value);
+    if (options.skinDetails) {
+      this.applySkinDetails(options.skinDetails, options.age01);
+    } else if (options.age01 !== undefined) {
+      this.updateWrinkleWeights(undefined, options.age01);
+    }
+    if (options.wrinkleWeights) {
+      this.uWrinkleWeights.value.set(
+        clamp01(options.wrinkleWeights.x),
+        clamp01(options.wrinkleWeights.y),
+        clamp01(options.wrinkleWeights.z),
+        clamp01(options.wrinkleWeights.w),
+      );
+    }
+
     // Alpha-tested shadows sample material.map as a plain 2D texture in
     // addition to colorNode.a. Keep arrays on the layer-aware graph only.
     this.map = map && !isLayered(map) ? map : null;
@@ -170,22 +288,141 @@ export class AvatarMaterial extends StudioStandardNodeMaterial {
     const albedo = slot ? color.rgb.mul(slot.base.rgb) : color.rgb;
     const texel = map ? sampleMap(map) : vec4(1);
     const base = vec4(albedo, 1).mul(slot ? mix(vec4(1), texel, slot.base.w) : texel);
+    let rgbaMask: Node<'vec4'> | null = null;
     this.colorNode = base;
     if (this.tintMaskMap) {
       const mask = this.tintMaskMap;
       if (!isLinear(mask) || mask.premultiplyAlpha || !isLdrTexture(mask) || !hasRgbaChannels(mask)) {
         throw new Error('Tint masks require four independent linear UASTC channels');
       }
-      const rgba = sampleMap(mask).clamp().mul(slot?.surface.w ?? 1);
+      rgbaMask = sampleMap(mask).clamp().mul(slot?.surface.w ?? 1);
+      const rgba = rgbaMask;
       this.colorNode = Fn(() => this.tintAlbedo(base, rgba))();
+    } else if (
+      this.tintMode === 'head-skin-iris'
+      && (this.skinLutMap || this.cosmeticDecalMap || this.wrinkleMap || this.microPoreMap
+        || options.skinUndertone !== undefined || options.skinDetails !== undefined)
+    ) {
+      this.colorNode = vec4(applySkinUndertoneShift(base.rgb, this.uSkinUndertone), base.a);
     }
+
     if (options.normalScale) this.normalScale.copy(options.normalScale);
-    this.normalNode = normals ? normalMap(sampleMap(normals), slot?.scale.xy ?? uniform(this.normalScale)) : materialNormal;
-    if (ormMap || slot) {
-      const orm = ormMap ? mix(vec4(1), sampleMap(ormMap), slot?.surface.z ?? 1) : vec4(1);
-      if (ormMap) this.aoNode = orm.r;
-      this.roughnessNode = orm.g.mul(slot?.surface.x ?? uniform(this.roughness).onObjectUpdate(() => this.roughness));
-      this.metalnessNode = orm.b.mul(slot?.surface.y ?? uniform(this.metalness).onObjectUpdate(() => this.metalness));
+    const headSkinMask: Node<'float'> = this.tintMode === 'head-skin-iris'
+      ? (rgbaMask ? rgbaMask.r.div(rgbaMask.dot(vec4(1)).max(1)) : float(1))
+      : float(0);
+    const hasSkinDetailMaps = Boolean(this.cosmeticDecalMap || this.wrinkleMap || this.microPoreMap);
+
+    if (!hasSkinDetailMaps) {
+      this.normalNode = normals ? normalMap(sampleMap(normals), slot?.scale.xy ?? uniform(this.normalScale)) : materialNormal;
+      if (ormMap || slot) {
+        const orm = ormMap ? mix(vec4(1), sampleMap(ormMap), slot?.surface.z ?? 1) : vec4(1);
+        if (ormMap) this.aoNode = orm.r;
+        this.roughnessNode = orm.g.mul(slot?.surface.x ?? uniform(this.roughness).onObjectUpdate(() => this.roughness));
+        this.metalnessNode = orm.b.mul(slot?.surface.y ?? uniform(this.metalness).onObjectUpdate(() => this.metalness));
+      }
+      this.skinSssMask = this.skinLutMap && this.tintMode === 'head-skin-iris' ? headSkinMask : null;
+    } else {
+      const orm = ormMap ? mix(vec4(1), sampleMap(ormMap), slot?.surface.z ?? 1) : null;
+      let ao: Node<'float'> = orm ? orm.r : float(1);
+      const baseRoughness = uniform(this.roughness).onObjectUpdate(() => this.roughness);
+      let surfaceRoughness: Node<'float'> = (orm ? orm.g : float(1)).mul(slot?.surface.x ?? baseRoughness);
+      if (orm || slot) {
+        this.metalnessNode = (orm ? orm.b : float(1)).mul(slot?.surface.y ?? uniform(this.metalness).onObjectUpdate(() => this.metalness));
+      }
+
+      let colorOut = this.colorNode as Node<'vec4'>;
+      const melaninSource = this.tintMaskMap && this.tintMode === 'head-skin-iris'
+        ? applySkinUndertoneShift(this.uTintR.rgb, this.uSkinUndertone)
+        : base.rgb;
+      const melanin = smoothstep(0.55, 0.06, melaninSource.dot(vec3(0.2126, 0.7152, 0.0722)).clamp(0.01, 1));
+
+      const decal = this.cosmeticDecalMap
+        ? applyCosmeticAndScarDecal({
+          cosmeticDecalMap: this.cosmeticDecalMap,
+          albedoRgb: colorOut.rgb,
+          skinMask: this.tintMode === 'head-skin-iris' ? headSkinMask : float(1),
+          melanin,
+          lipTintColor: this.uLipTintColor.rgb,
+          lipTintStrength: this.uLipTintStrength,
+          eyeAccentStrength: this.uEyeAccentStrength,
+          blushStrength: this.uBlushStrength,
+          freckles: this.uFreckles,
+          facialMarkIndex: this.uFacialMarkIndex,
+          facialMarkUvOffset: this.uFacialMarkUvOffset,
+        })
+        : null;
+      if (decal) {
+        colorOut = vec4(decal.albedoRgb, colorOut.a);
+        surfaceRoughness = surfaceRoughness.add(decal.roughnessDelta);
+        ao = ao.mul(decal.aoFactor);
+      }
+
+      const normalScaleNode = slot?.scale.xy ?? uniform(this.normalScale);
+      const baseNormal = normals ? sampleMap(normals).rgb.mul(2).sub(1) : vec3(0, 0, 1);
+      let tangent = vec3(baseNormal.xy.mul(normalScaleNode), baseNormal.z.max(1e-4)).normalize();
+      if (decal?.scarNormalTilt) {
+        tangent = reorientTangentNormal(tangent, decal.scarNormalTilt);
+      }
+
+      if (this.wrinkleMap) {
+        const wrinkle = sampleWrinkleDetail({
+          wrinkleMap: this.wrinkleMap,
+          weights: this.uWrinkleWeights,
+          strength: this.uWrinkleStrength,
+          baseTangent: tangent,
+        });
+        tangent = wrinkle.tangent;
+        surfaceRoughness = surfaceRoughness.add(wrinkle.roughnessDelta);
+        ao = ao.mul(wrinkle.aoFactor);
+        if (wrinkle.creaseShade) {
+          colorOut = vec4(colorOut.rgb.mul(wrinkle.creaseShade), colorOut.a);
+        }
+      }
+
+      this.colorNode = colorOut;
+      const withoutPores: AvatarSkinDetailBranch = {
+        normal: normalMap(tangent.mul(0.5).add(0.5)),
+        ao: ao.clamp(),
+        roughness: surfaceRoughness.clamp(),
+      };
+      this.skinDetailWithoutPores = withoutPores;
+
+      if (this.microPoreMap) {
+        let poreZone: Node<'float'>;
+        if (this.microPoreMaskMap) {
+          poreZone = texture(this.microPoreMaskMap, uv()).r;
+        } else {
+          poreZone = this.tintMode === 'head-skin-iris' ? headSkinMask : float(1);
+          if (decal) {
+            poreZone = poreZone
+              .mul(decal.lipMask.oneMinus())
+              .mul(decal.eyeAccentMask.mul(0.85).oneMinus())
+              .mul(decal.bandMask.oneMinus());
+          }
+        }
+        const pores = sampleMicroPoreDetail({
+          microPoreMap: this.microPoreMap,
+          tiling: this.uMicroPoreTiling,
+          strength: this.uMicroPoreStrength,
+          baseTangent: tangent,
+          zoneMask: poreZone,
+        });
+        tangent = pores.tangent;
+        ao = ao.mul(pores.aoFactor);
+        surfaceRoughness = surfaceRoughness.add(pores.roughnessDelta);
+        this.skinDetailWithPores = {
+          normal: normalMap(tangent.mul(0.5).add(0.5)),
+          ao: ao.clamp(),
+          roughness: surfaceRoughness.clamp(),
+        };
+      } else {
+        this.skinDetailWithPores = withoutPores;
+      }
+
+      this.applySkinDetailBranch();
+      this.skinSssMask = this.skinLutMap && this.tintMode === 'head-skin-iris'
+        ? (decal ? headSkinMask.mul(decal.sssMultiplier) : headSkinMask)
+        : null;
     }
     const regionMask = options.liveRegions !== false
       ? Fn(({ geometry }) => {
@@ -214,6 +451,73 @@ export class AvatarMaterial extends StudioStandardNodeMaterial {
     }
   }
 
+  private applySkinDetailBranch(): void {
+    const branch = this.poresEnabled ? this.skinDetailWithPores : this.skinDetailWithoutPores;
+    if (!branch) return;
+    this.normalNode = branch.normal;
+    if (branch.ao) this.aoNode = branch.ao;
+    if (branch.roughness) this.roughnessNode = branch.roughness;
+  }
+
+  /** Toggle tiled micro-pore sampling between Desktop-Ultra (true) and Standard (false). */
+  setMicroPoreEnabled(enabled: boolean): void {
+    if (!this.microPoreMap || this.poresEnabled === enabled) return;
+    this.poresEnabled = enabled;
+    this.applySkinDetailBranch();
+    this.needsUpdate = true;
+  }
+
+  /** Update live skin detail, cosmetic, facial mark, and optional age01 uniforms in place. */
+  applySkinDetails(details?: Partial<AvatarSkinDetails>, age01?: number): void {
+    if (!details) {
+      this.uSkinUndertone.value = 0;
+      this.uFreckles.value = 0;
+      this.uLipTintColor.value.set(DEFAULT_LIP_TINT_HEX);
+      this.uLipTintStrength.value = 0;
+      this.uEyeAccentStrength.value = 0;
+      this.uBlushStrength.value = 0;
+      this.uFacialMarkIndex.value = 0;
+    } else {
+      if (details.undertone !== undefined) {
+        this.uSkinUndertone.value = resolveSkinUndertoneValue(details.undertone);
+      }
+      if (details.freckles !== undefined) {
+        this.uFreckles.value = clamp01(details.freckles);
+      }
+      if (details.lipTintHex !== undefined) {
+        this.uLipTintColor.value.set(details.lipTintHex);
+      }
+      if (details.lipTintStrength !== undefined) {
+        this.uLipTintStrength.value = clamp01(details.lipTintStrength);
+      }
+      if (details.eyeAccentStrength !== undefined) {
+        this.uEyeAccentStrength.value = clamp01(details.eyeAccentStrength);
+      }
+      if (details.blushStrength !== undefined) {
+        this.uBlushStrength.value = clamp01(details.blushStrength);
+      }
+      if (details.facialMark !== undefined) {
+        this.uFacialMarkIndex.value = resolveFacialMarkIndex(details.facialMark);
+      }
+    }
+    if (age01 !== undefined) {
+      this.updateWrinkleWeights(undefined, age01);
+    }
+  }
+
+  /** Recompute live 4-channel uWrinkleWeights from ARKit channels and age01 without allocations. */
+  updateWrinkleWeights(
+    arkitWeights?: ArkitWeightsInput,
+    age01?: number,
+    dictionary?: Readonly<Record<string, number>>,
+  ): Vector4 {
+    if (age01 !== undefined) this.age01Value = clamp01(age01);
+    return computeWrinkleWeightsFromArkitAndAge(arkitWeights, this.age01Value, this.uWrinkleWeights.value, {
+      channelOrder: this.wrinkleChannelOrder,
+      dictionary,
+    });
+  }
+
   protected tintAlbedo(base: Node<'vec4'>, rgba: Node<'vec4'>, value?: Node<'float'>): Node<'vec4'> {
     const luma = base.rgb.dot(vec3(0.2126, 0.7152, 0.0722)).max(0);
     // Lift dark-to-mid fabric luminance smoothly while keeping deep black seams dark
@@ -221,16 +525,14 @@ export class AvatarMaterial extends StudioStandardNodeMaterial {
     const garmentShade = luma.div(luma.add(0.06)).pow(0.55).mul(1.12);
     const strength = this.uTintStrength.clamp();
     if (this.tintMode === 'head-skin-iris') {
-      // R = skin tone calibrated relative to neutral peach base so light (#F6DEC8)
-      // to deep (#5B3724) keeps natural blush, warmth, and AO without flat washout.
-      const ref = this.uSkinReferenceColor.rgb.max(vec3(0.08));
-      const refLuma = ref.dot(vec3(0.2126, 0.7152, 0.0722)).max(0.08);
-      const relLuma = luma.div(refLuma).clamp(0, 2.2);
-      const relDetail = base.rgb.div(ref).clamp(0, 2.4);
-      const rawMod = mix(vec3(relLuma), relDetail, float(0.65));
-      const over = rawMod.sub(1).max(0);
-      const skinMod = rawMod.min(1).add(over.div(over.add(1)).mul(0.25));
-      const skinRgb = this.uTintR.rgb.mul(skinMod);
+      // R = skin tone calibrated relative to neutral peach base with cool/neutral/warm
+      // undertone shift and melanin-aware blush/AO calibration across the full skin range.
+      const { skinRgb } = evaluateUndertoneAndMelaninSkin({
+        baseRgb: base.rgb,
+        skinColor: this.uTintR.rgb,
+        skinReferenceColor: this.uSkinReferenceColor.rgb,
+        undertone: this.uSkinUndertone,
+      });
 
       // G = iris chroma/luminance recolor keeping dark pupil/limbal contrast and
       // white catchlights intact, with zero bleed onto unmasked sclera (rgba.g == 0).
@@ -289,7 +591,14 @@ export class AvatarMaterial extends StudioStandardNodeMaterial {
   }
 
   override setupLightingModel(): PhysicalLightingModel {
-    return new AvatarLightingModel(this.uCelStrength);
+    const skinSss = this.skinLutMap && this.tintMode === 'head-skin-iris'
+      ? {
+        skinLutMap: this.skinLutMap,
+        strength: this.uSkinSssStrength,
+        skinMask: this.skinSssMask ?? float(1),
+      }
+      : undefined;
+    return new AvatarLightingModel(this.uCelStrength, skinSss);
   }
 }
 

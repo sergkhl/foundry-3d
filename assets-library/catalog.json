@@ -1,6 +1,6 @@
 {
   "schemaVersion": "1.0.0",
-  "updatedAt": "2026-12-30T10:36:54Z",
+  "updatedAt": "2026-12-30T13:52:14Z",
   "assets": {
     "protagonist-human": {
       "id": "protagonist-human",
@@ -143,6 +143,27 @@
           "sha256": "71ed2fc3a87c00558c8a58eebf6c410219fac9d649366a461846930ebfca424a",
           "sizeBytes": 100662,
           "tier": "shared"
+        },
+        {
+          "role": "cosmetic_decal_ktx2",
+          "tier": "shared",
+          "path": "bases/protagonist-human/head_cosmetic_decal.ktx2",
+          "sizeBytes": 19230,
+          "sha256": "fe7511191eb663f1f21a3ed885c8303e64be613a8b2747b13def5cef45a9675f"
+        },
+        {
+          "role": "micro_pore_ktx2",
+          "tier": "shared",
+          "path": "bases/protagonist-human/head_micro_pore.ktx2",
+          "sizeBytes": 21559,
+          "sha256": "72ae9f6a2d2b2f4be2b12eaa338165d23c02c6e10ea5952a45abcb83c0199f61"
+        },
+        {
+          "role": "wrinkle_ktx2",
+          "tier": "shared",
+          "path": "bases/protagonist-human/head_wrinkle.ktx2",
+          "sizeBytes": 2154,
+          "sha256": "1211b692bdf1e112c65032cd9a12e8ccfec9bfd7c46b5dd1bf078988b8290f3f"
         }
       ],
       "metadata": {
@@ -164,6 +185,43 @@
         "headNormalStdU8ByTier": {
           "desktop": 11.902499284949524,
           "mobile": 11.902499284949524
+        },
+        "skinDetails": {
+          "firstResidentMip": {
+            "cosmetic_decal_ktx2": 1,
+            "micro_pore_ktx2": 0,
+            "wrinkle_ktx2": 0
+          },
+          "markUVOffset": [
+            0,
+            0.0859375
+          ],
+          "markBoxes": {
+            "brow_scar": [
+              0.55,
+              0.22,
+              0.72,
+              0.36
+            ],
+            "cheek_scar": [
+              0.24,
+              0.43,
+              0.42,
+              0.56
+            ],
+            "nose_bridge_band": [
+              0.42,
+              0.36,
+              0.58,
+              0.44
+            ]
+          },
+          "wrinkleChannels": [
+            "forehead",
+            "glabella",
+            "crowsFeet",
+            "nasolabial"
+          ]
         }
       }
     },
@@ -413,149 +471,436 @@
       "category": "wearable",
       "version": "1.0.0",
       "license": "CC-BY-4.0",
-      "description": "Four single-draw protagonist hairstyles with an opaque scalp, layered hair cards, limited spring bones and a helmet tuck morph.",
-      "source": "Foundry 3D / Scalp_Cap / Blender 5.3 Geometry Nodes and Cycles",
+      "description": "Six layered, single-draw haircuts with a fitted root fade, limited springs and independent helmet and goggle tucks.",
+      "source": "Foundry 3D / Scalp_Cap / Blender 5.3 Hair Curves and Cycles",
       "files": [
         {
           "role": "hair_swept_part_glb",
           "path": "wearables/protagonist-hair/hair_swept_part_desktop.glb",
-          "sha256": "a7818a322829fb1abdfb9db472c71f2c11f4d34840fc388cc35137a8a212c7c5",
-          "sizeBytes": 1829148,
+          "sha256": "e751a184200f1066708efd65329b54317447d1da2b019b6477fbac8091747711",
+          "sizeBytes": 706656,
           "tier": "desktop"
         },
         {
           "role": "hair_swept_part_glb",
           "path": "wearables/protagonist-hair/hair_swept_part_mobile.glb",
-          "sha256": "be6b944289e2cb16d3013ad835eb08c5a8ffd8b19fb01b501698c320653bac66",
-          "sizeBytes": 658836,
+          "sha256": "38fc1711ffa9c0c2cc535048a3758db59f38fe748243dba52a3597a746b8341a",
+          "sizeBytes": 391352,
           "tier": "mobile"
         },
         {
           "role": "hair_textured_crop_glb",
           "path": "wearables/protagonist-hair/hair_textured_crop_desktop.glb",
-          "sha256": "236a864626ac080e1e1d63327a1016b86d0108a8bd4fa1a886547c655067a411",
-          "sizeBytes": 1824028,
+          "sha256": "d10ec5c3a8506af576dca8155aeea29eda66365ad7dd7f751579361908b33e96",
+          "sizeBytes": 694592,
           "tier": "desktop"
         },
         {
           "role": "hair_textured_crop_glb",
           "path": "wearables/protagonist-hair/hair_textured_crop_mobile.glb",
-          "sha256": "c97d4429bbf98bea029fccb17e1696983ef8bab61b70aceddcdacb5bf3b29eee",
-          "sizeBytes": 656912,
+          "sha256": "3d011b10f1c5723a7ed9ae56a5714b762f2228186776988877afb26a2e3b3f77",
+          "sizeBytes": 391020,
           "tier": "mobile"
         },
         {
           "role": "hair_feathered_layers_glb",
           "path": "wearables/protagonist-hair/hair_feathered_layers_desktop.glb",
-          "sha256": "37e2be048c4c5f41a45c09c44818584df26e02290e001e8d1298f7f0e9c3e38d",
-          "sizeBytes": 1883980,
+          "sha256": "6fe1ef08de497d1559c273c9ba9d4b35d6a3b8ed51548801d1e9ba3a9aa40e0c",
+          "sizeBytes": 733936,
           "tier": "desktop"
         },
         {
           "role": "hair_feathered_layers_glb",
           "path": "wearables/protagonist-hair/hair_feathered_layers_mobile.glb",
-          "sha256": "68d4d83c5de698a7cce3782d1534c9f5a71c2675ff0eacd6da8d92d7716c17da",
-          "sizeBytes": 687668,
+          "sha256": "a3f0900fb194a491b39a8aae1bb1bad834c8b4c565de9cf530c3126bc73204e0",
+          "sizeBytes": 405248,
           "tier": "mobile"
         },
         {
           "role": "hair_bound_knot_glb",
           "path": "wearables/protagonist-hair/hair_bound_knot_desktop.glb",
-          "sha256": "ad4867435d5ff17f7fff294bf5cde12211feca8d54f1b706db6f568926975a90",
-          "sizeBytes": 1808000,
+          "sha256": "a6d56012bd62c0545d4d836c833efac494e4beb25aafffb745df16520cebd0ec",
+          "sizeBytes": 690904,
           "tier": "desktop"
         },
         {
           "role": "hair_bound_knot_glb",
           "path": "wearables/protagonist-hair/hair_bound_knot_mobile.glb",
-          "sha256": "1c488167849cbe2d9dcfa5738d3038cc81d8e02b75337227f1d13c09262f148f",
-          "sizeBytes": 649532,
+          "sha256": "f5308ef885a1a32c2ff468873ac995f52b192247f4c9fc6cfac29b3b871f7df0",
+          "sizeBytes": 395720,
           "tier": "mobile"
+        },
+        {
+          "role": "hair_curly_crown_glb",
+          "path": "wearables/protagonist-hair/hair_curly_crown_desktop.glb",
+          "sha256": "2b12c3aaf8bef96941c323a63dcb0265d7414914d8371851bd9bcc7f8af3ccdd",
+          "sizeBytes": 716252,
+          "tier": "desktop"
+        },
+        {
+          "role": "hair_curly_crown_glb",
+          "path": "wearables/protagonist-hair/hair_curly_crown_mobile.glb",
+          "sha256": "7257fc264bc0d64421636d021f91dc2bfcaa7331bdd6de9748d654b585380908",
+          "sizeBytes": 392784,
+          "tier": "mobile"
+        },
+        {
+          "role": "hair_coily_locs_glb",
+          "path": "wearables/protagonist-hair/hair_coily_locs_desktop.glb",
+          "sha256": "d557bcee97588d5f17f896b9b68282ef53440b8084ac6328ac87d9b9a8de66d9",
+          "sizeBytes": 652376,
+          "tier": "desktop"
+        },
+        {
+          "role": "hair_coily_locs_glb",
+          "path": "wearables/protagonist-hair/hair_coily_locs_mobile.glb",
+          "sha256": "e7bb60905d5cfd7662ca082eb748091b2d844c41d1b23417e68ab857562f6fe2",
+          "sizeBytes": 371408,
+          "tier": "mobile"
+        },
+        {
+          "role": "hair_albedo",
+          "path": "wearables/protagonist-hair/hair_albedo.ktx2",
+          "sha256": "478f7fe4c29751c8a04a4cd9c053e476bff4f73b32ec71c39b425cb539a07049",
+          "sizeBytes": 455019,
+          "tier": "shared"
+        },
+        {
+          "role": "hair_flow",
+          "path": "wearables/protagonist-hair/hair_flow.ktx2",
+          "sha256": "dc79993470561dc27dc09e97a565650bbca737ab3e6b406e1d5b3efeb80ef507",
+          "sizeBytes": 199705,
+          "tier": "shared"
+        },
+        {
+          "role": "hair_depth",
+          "path": "wearables/protagonist-hair/hair_depth.ktx2",
+          "sha256": "e1a559a60efd015f08c86ca72626e4bbc43b56c65794125699f852fdac2fb57c",
+          "sizeBytes": 220178,
+          "tier": "shared"
         }
       ],
       "metadata": {
         "fits": {
-          "hero_tripo_p2": "protagonist-human"
+          "masculine": "protagonist-masculine",
+          "feminine": "protagonist-feminine"
         },
         "styles": [
           "hair_swept_part",
           "hair_textured_crop",
           "hair_feathered_layers",
-          "hair_bound_knot"
+          "hair_bound_knot",
+          "hair_curly_crown",
+          "hair_coily_locs"
         ],
         "proxyNormal": "_PROXY_NORMAL",
         "geometryStyle": "cards",
         "mesh": "Body_Hair",
         "alphaMode": "MASK",
-        "alphaCutoff": 0.35,
+        "alphaCutoff": 0.25,
         "celAlphaMode": "OPAQUE",
         "morphTarget": "hatTuck",
+        "morphTargets": [
+          "hatTuck",
+          "goggleTuck"
+        ],
+        "atlas": {
+          "lanes": 6,
+          "maps": [
+            "hair_albedo",
+            "hair_flow",
+            "hair_depth"
+          ],
+          "depthPacking": [
+            "depth",
+            "ambientOcclusion",
+            "strandId"
+          ]
+        },
         "stylesClearance": {
           "hair_swept_part": {
-            "foreheadOffsetM": [
-              0.0,
-              0.003,
-              0.001
+            "geometryStyle": "cards",
+            "sourceHeadM": [
+              -4.35595545092807e-09,
+              1.5720944642243562,
+              -1.034593852324628e-05
             ],
-            "foreheadPitchRad": 0.0,
-            "crownRadiusM": 0.09,
-            "browZ": 0.0926,
-            "helmetSafeTuck": 1.0,
-            "geometryStyle": "cards"
+            "headFits": {
+              "protagonist-masculine": {
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "offsetM": [
+                  0,
+                  0,
+                  0
+                ]
+              },
+              "protagonist-feminine": {
+                "scale": [
+                  0.9131,
+                  0.8849,
+                  0.8927
+                ],
+                "offsetM": [
+                  0,
+                  0.000267,
+                  0.00167
+                ]
+              }
+            },
+            "foreheadOffsetM": [
+              0,
+              0.008,
+              0.0015
+            ],
+            "foreheadPitchRad": 0,
+            "crownRadiusM": 0.08043872671417375,
+            "browZ": 0.10651089265814082,
+            "helmetSafeTuck": 1
           },
           "hair_textured_crop": {
-            "foreheadOffsetM": [
-              0.0,
-              -0.002,
-              -0.0005
+            "geometryStyle": "cards",
+            "sourceHeadM": [
+              -4.35595545092807e-09,
+              1.5720944642243562,
+              -1.034593852324628e-05
             ],
-            "foreheadPitchRad": 0.0,
-            "crownRadiusM": 0.0875,
-            "browZ": 0.0926,
-            "helmetSafeTuck": 1.0,
-            "geometryStyle": "cards"
+            "headFits": {
+              "protagonist-masculine": {
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "offsetM": [
+                  0,
+                  0,
+                  0
+                ]
+              },
+              "protagonist-feminine": {
+                "scale": [
+                  0.9131,
+                  0.8849,
+                  0.8927
+                ],
+                "offsetM": [
+                  0,
+                  0.000267,
+                  0.00167
+                ]
+              }
+            },
+            "foreheadOffsetM": [
+              0,
+              0.008,
+              0.0015
+            ],
+            "foreheadPitchRad": 0,
+            "crownRadiusM": 0.08043872671417375,
+            "browZ": 0.10651089265814082,
+            "helmetSafeTuck": 1
           },
           "hair_feathered_layers": {
-            "foreheadOffsetM": [
-              0.0,
-              0.0045,
-              -0.001
+            "geometryStyle": "cards",
+            "sourceHeadM": [
+              -4.35595545092807e-09,
+              1.5720944642243562,
+              -1.034593852324628e-05
             ],
-            "foreheadPitchRad": 0.0,
-            "crownRadiusM": 0.091,
-            "browZ": 0.0926,
-            "helmetSafeTuck": 1.0,
-            "geometryStyle": "cards"
+            "headFits": {
+              "protagonist-masculine": {
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "offsetM": [
+                  0,
+                  0,
+                  0
+                ]
+              },
+              "protagonist-feminine": {
+                "scale": [
+                  0.9131,
+                  0.8849,
+                  0.8927
+                ],
+                "offsetM": [
+                  0,
+                  0.000267,
+                  0.00167
+                ]
+              }
+            },
+            "foreheadOffsetM": [
+              0,
+              0.008,
+              0.0015
+            ],
+            "foreheadPitchRad": 0,
+            "crownRadiusM": 0.08043872671417375,
+            "browZ": 0.10651089265814082,
+            "helmetSafeTuck": 1
           },
           "hair_bound_knot": {
-            "foreheadOffsetM": [
-              0.0,
-              0.0,
-              0.0005
+            "geometryStyle": "cards",
+            "sourceHeadM": [
+              -4.35595545092807e-09,
+              1.5720944642243562,
+              -1.034593852324628e-05
             ],
-            "foreheadPitchRad": 0.0,
-            "crownRadiusM": 0.0885,
-            "browZ": 0.0926,
-            "helmetSafeTuck": 1.0,
-            "geometryStyle": "cards"
+            "headFits": {
+              "protagonist-masculine": {
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "offsetM": [
+                  0,
+                  0,
+                  0
+                ]
+              },
+              "protagonist-feminine": {
+                "scale": [
+                  0.9131,
+                  0.8849,
+                  0.8927
+                ],
+                "offsetM": [
+                  0,
+                  0.000267,
+                  0.00167
+                ]
+              }
+            },
+            "foreheadOffsetM": [
+              0,
+              0.008,
+              0.0015
+            ],
+            "foreheadPitchRad": 0,
+            "crownRadiusM": 0.08043872671417375,
+            "browZ": 0.10651089265814082,
+            "helmetSafeTuck": 1
+          },
+          "hair_curly_crown": {
+            "geometryStyle": "cards",
+            "sourceHeadM": [
+              -4.35595545092807e-09,
+              1.5720944642243562,
+              -1.034593852324628e-05
+            ],
+            "headFits": {
+              "protagonist-masculine": {
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "offsetM": [
+                  0,
+                  0,
+                  0
+                ]
+              },
+              "protagonist-feminine": {
+                "scale": [
+                  0.9131,
+                  0.8849,
+                  0.8927
+                ],
+                "offsetM": [
+                  0,
+                  0.000267,
+                  0.00167
+                ]
+              }
+            },
+            "foreheadOffsetM": [
+              0,
+              0.008,
+              0.0015
+            ],
+            "foreheadPitchRad": 0,
+            "crownRadiusM": 0.08043872671417375,
+            "browZ": 0.10651089265814082,
+            "helmetSafeTuck": 1
+          },
+          "hair_coily_locs": {
+            "geometryStyle": "cards",
+            "sourceHeadM": [
+              -4.35595545092807e-09,
+              1.5720944642243562,
+              -1.034593852324628e-05
+            ],
+            "headFits": {
+              "protagonist-masculine": {
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "offsetM": [
+                  0,
+                  0,
+                  0
+                ]
+              },
+              "protagonist-feminine": {
+                "scale": [
+                  0.9131,
+                  0.8849,
+                  0.8927
+                ],
+                "offsetM": [
+                  0,
+                  0.000267,
+                  0.00167
+                ]
+              }
+            },
+            "foreheadOffsetM": [
+              0,
+              0.008,
+              0.0015
+            ],
+            "foreheadPitchRad": 0,
+            "crownRadiusM": 0.08043872671417375,
+            "browZ": 0.10651089265814082,
+            "helmetSafeTuck": 1
           }
         },
         "triangleCounts": {
           "hair_swept_part": {
-            "desktop": 10960,
-            "mobile": 5560
+            "desktop": 11999,
+            "mobile": 5999
           },
           "hair_textured_crop": {
-            "desktop": 10960,
-            "mobile": 5560
+            "desktop": 11999,
+            "mobile": 5999
           },
           "hair_feathered_layers": {
-            "desktop": 12000,
-            "mobile": 6000
+            "desktop": 11999,
+            "mobile": 5999
           },
           "hair_bound_knot": {
-            "desktop": 10960,
-            "mobile": 5560
+            "desktop": 11999,
+            "mobile": 5999
+          },
+          "hair_curly_crown": {
+            "desktop": 11999,
+            "mobile": 5999
+          },
+          "hair_coily_locs": {
+            "desktop": 11999,
+            "mobile": 5999
           }
         }
       }
@@ -806,6 +1151,27 @@
           "sha256": "921d5577e9081d79c256aad6f9c047249efdd3fbc66779ed4e3c43e23683144b",
           "sizeBytes": 100713,
           "tier": "shared"
+        },
+        {
+          "role": "cosmetic_decal_ktx2",
+          "tier": "shared",
+          "path": "bases/protagonist-human/head_cosmetic_decal.ktx2",
+          "sizeBytes": 19230,
+          "sha256": "fe7511191eb663f1f21a3ed885c8303e64be613a8b2747b13def5cef45a9675f"
+        },
+        {
+          "role": "micro_pore_ktx2",
+          "tier": "shared",
+          "path": "bases/protagonist-human/head_micro_pore.ktx2",
+          "sizeBytes": 21559,
+          "sha256": "72ae9f6a2d2b2f4be2b12eaa338165d23c02c6e10ea5952a45abcb83c0199f61"
+        },
+        {
+          "role": "wrinkle_ktx2",
+          "tier": "shared",
+          "path": "bases/protagonist-human/head_wrinkle.ktx2",
+          "sizeBytes": 2154,
+          "sha256": "1211b692bdf1e112c65032cd9a12e8ccfec9bfd7c46b5dd1bf078988b8290f3f"
         }
       ],
       "metadata": {
@@ -827,6 +1193,43 @@
         "headNormalStdU8ByTier": {
           "desktop": 11.207157093654304,
           "mobile": 11.207157093654304
+        },
+        "skinDetails": {
+          "firstResidentMip": {
+            "cosmetic_decal_ktx2": 1,
+            "micro_pore_ktx2": 0,
+            "wrinkle_ktx2": 0
+          },
+          "markUVOffset": [
+            0,
+            0.0859375
+          ],
+          "markBoxes": {
+            "brow_scar": [
+              0.55,
+              0.22,
+              0.72,
+              0.36
+            ],
+            "cheek_scar": [
+              0.24,
+              0.43,
+              0.42,
+              0.56
+            ],
+            "nose_bridge_band": [
+              0.42,
+              0.36,
+              0.58,
+              0.44
+            ]
+          },
+          "wrinkleChannels": [
+            "forehead",
+            "glabella",
+            "crowsFeet",
+            "nasolabial"
+          ]
         }
       }
     },
@@ -971,6 +1374,27 @@
           "sha256": "17d1657bcc565a0e8af552b7335727965780512a5d8fb7da798ba8b8ee2a2e7c",
           "sizeBytes": 100586,
           "tier": "shared"
+        },
+        {
+          "role": "cosmetic_decal_ktx2",
+          "tier": "shared",
+          "path": "bases/protagonist-human/head_cosmetic_decal.ktx2",
+          "sizeBytes": 19230,
+          "sha256": "fe7511191eb663f1f21a3ed885c8303e64be613a8b2747b13def5cef45a9675f"
+        },
+        {
+          "role": "micro_pore_ktx2",
+          "tier": "shared",
+          "path": "bases/protagonist-human/head_micro_pore.ktx2",
+          "sizeBytes": 21559,
+          "sha256": "72ae9f6a2d2b2f4be2b12eaa338165d23c02c6e10ea5952a45abcb83c0199f61"
+        },
+        {
+          "role": "wrinkle_ktx2",
+          "tier": "shared",
+          "path": "bases/protagonist-human/head_wrinkle.ktx2",
+          "sizeBytes": 2154,
+          "sha256": "1211b692bdf1e112c65032cd9a12e8ccfec9bfd7c46b5dd1bf078988b8290f3f"
         }
       ],
       "metadata": {
@@ -992,6 +1416,43 @@
         "headNormalStdU8ByTier": {
           "desktop": 10.283042669372746,
           "mobile": 10.283042669372746
+        },
+        "skinDetails": {
+          "firstResidentMip": {
+            "cosmetic_decal_ktx2": 1,
+            "micro_pore_ktx2": 0,
+            "wrinkle_ktx2": 0
+          },
+          "markUVOffset": [
+            0,
+            0.0859375
+          ],
+          "markBoxes": {
+            "brow_scar": [
+              0.55,
+              0.22,
+              0.72,
+              0.36
+            ],
+            "cheek_scar": [
+              0.24,
+              0.43,
+              0.42,
+              0.56
+            ],
+            "nose_bridge_band": [
+              0.42,
+              0.36,
+              0.58,
+              0.44
+            ]
+          },
+          "wrinkleChannels": [
+            "forehead",
+            "glabella",
+            "crowsFeet",
+            "nasolabial"
+          ]
         }
       }
     }

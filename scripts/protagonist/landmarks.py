@@ -149,20 +149,26 @@ def document(figure, rig, body, head, cap, counts):
 def preserve_groom_grid(folder, doc, reference):
     """Retain the registered 57 x 57 coordinate system of the released hairstyles.
 
-    The freshly baked cap still constrains LOD selection. The legacy hair
-    generator also relies on exact guide UVs, normals and the surveyed brow.
+    The freshly baked cap still constrains LOD selection. Legacy references
+    use these exact guide UVs, normals and the surveyed brow.
     Both surfaces must pass clearance on each refreshed tier.
     """
     import json
     import shutil
 
     from avatar_rig_kit._tooling import read_glb, read_primitive
-    from avatar_rig_kit.hair_card_gen.scalp_groom import load_scalp
 
-    load_scalp(reference)
     previous = json.loads((reference / "landmarks.json").read_text())
     path = reference / "protagonist_scalp_cap.glb"
     a, f, _ = read_primitive(read_glb(path), "Scalp_Cap")
+    uv = a["TEXCOORD_0"]
+    grid = np.rint(uv * 56).astype(int)
+    if (len(uv) != previous["scalpVertexCount"] or f.shape != (6272, 3)
+            or not np.array_equal(np.sort(grid @ [1, 57]), np.arange(57**2))
+            or not np.allclose(grid / 56, uv, atol=1e-5)):
+        raise ValueError("Invalid legacy Scalp_Cap UV registration")
+    np.testing.assert_allclose(a["POSITION"][(grid @ [1, 57]).argsort()[28]],
+                               previous["scalpCap"]["foreheadHairline"], atol=1e-6, rtol=0)
     np.testing.assert_allclose(doc["joints"]["head"], previous["joints"]["head"], atol=1.0e-7)
     np.savez(
         folder / "GroomGrid.npz", vertices=a["POSITION"], triangles=f, normals=a["NORMAL"], uv=a["TEXCOORD_0"]

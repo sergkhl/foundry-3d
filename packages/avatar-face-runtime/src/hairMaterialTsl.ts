@@ -46,7 +46,7 @@ export interface AvatarHairMaterialOptions extends Omit<AvatarMaterialOptions,
   flowMap?: Texture | null;
   /** Linear R relief, optionally G ambient visibility and B strand ID. */
   depthMap?: Texture | null;
-  /** The 4:1 hair_blonde_depth atlas uses rgb. Other maps default to legacy r. */
+  /** RGB/RGBA depth maps default to rgb (R=relief, G=ambient visibility, B=strandId). Single-channel and legacy 16:1 maps default to r. */
   depthMapChannels?: 'r' | 'rgb';
   strandIdVariation?: number;
   /** Ignore atlas tangents when their direction has no relation to the groom. */
@@ -76,10 +76,13 @@ export interface AvatarHairMaterialOptions extends Omit<AvatarMaterialOptions,
 }
 
 function depthChannels(map: Texture | null): 'r' | 'rgb' {
-  // The old 2048x128 portrait atlas has the same name, with unrelated G/B
-  // packing. The new 1024x256 atlas keeps its aspect ratio across mips.
-  if (map?.name !== 'hair_blonde_depth' || map.format === RedFormat || map.format === RGFormat) return 'r';
-  return !map.width || map.width === 4 * map.height ? 'rgb' : 'r';
+  if (!map || map.format === RedFormat || map.format === RGFormat) return 'r';
+  // The legacy 16:1 2048x128 portrait atlas shares the hair_blonde_depth name
+  // with unrelated G/B packing; keep it on single-channel relief.
+  const width = map.width || (map.image as { width?: number } | undefined)?.width || 0;
+  const height = map.height || (map.image as { height?: number } | undefined)?.height || 0;
+  if (map.name === 'hair_blonde_depth' && height > 0 && width === 16 * height) return 'r';
+  return 'rgb';
 }
 
 // WGSL select evaluates both branches, including at a pole or with L == -V.

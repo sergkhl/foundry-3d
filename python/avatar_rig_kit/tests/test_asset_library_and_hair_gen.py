@@ -401,6 +401,8 @@ def test_tracked_catalog_contract_and_manifests():
         "hair_textured_crop",
         "hair_feathered_layers",
         "hair_bound_knot",
+        "hair_curly_crown",
+        "hair_coily_locs",
     ]
 
 
@@ -525,6 +527,8 @@ def test_catalog_and_sync_enforce_wave2_entries_and_reject_legacy_ids_and_goggle
         "hair_textured_crop",
         "hair_feathered_layers",
         "hair_bound_knot",
+        "hair_curly_crown",
+        "hair_coily_locs",
     ]
     assert all(e["version"] == "1.0.0" for e in plan.entries.values())
 
@@ -613,15 +617,15 @@ def test_jacket_sidecars_and_rigid_mount(tier):
 @pytest.mark.parametrize("tier", ["desktop", "mobile"])
 @pytest.mark.parametrize(
     "style_id",
-    ["hair_swept_part", "hair_textured_crop", "hair_feathered_layers", "hair_bound_knot"],
+    ["hair_swept_part", "hair_textured_crop", "hair_feathered_layers", "hair_bound_knot", "hair_curly_crown", "hair_coily_locs"],
 )
 def test_protagonist_hair_deliverables(tier, style_id):
     delivery = resolve_asset_file("protagonist-hair", f"{style_id}_glb", tier=tier)
     doc, _ = read_glb_chunks(delivery)
     body_hair = next(m for m in doc["meshes"] if m["name"] == "Body_Hair")
     assert "_PROXY_NORMAL" in body_hair["primitives"][0]["attributes"]
-    assert body_hair.get("extras", {}).get("targetNames") == ["hatTuck"]
-    assert len(body_hair["primitives"][0].get("targets", [])) == 1
+    assert body_hair.get("extras", {}).get("targetNames") == ["hatTuck", "goggleTuck"]
+    assert len(body_hair["primitives"][0].get("targets", [])) == 2
     assert "VRMC_springBone" in doc.get("extensions", {})
     assert "VRMC_springBone_limit" in doc.get("extensionsUsed", [])
     assert len(doc["skins"][0]["joints"]) <= 30

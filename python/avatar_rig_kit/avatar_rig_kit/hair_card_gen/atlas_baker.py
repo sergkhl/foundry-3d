@@ -76,6 +76,7 @@ def coverage_preserving_mipmaps(
     cutoff: float = HAIR_CUTOFF,
     levels: int | None = 6,
     etc1s: bool = False,
+    coarse_guard: bool = False,
 ) -> tuple[np.ndarray, ...]:
     """Return the base plus up to levels reductions, or the whole chain for None.
 
@@ -84,8 +85,8 @@ def coverage_preserving_mipmaps(
     passing alpha >= cutoff. Once a mip is narrower than the number of lanes,
     only aggregate coverage can be represented. Never feed corrected alpha
     back into the box filter or use it to weight the other three channels.
-    For ETC1S, harden the passing and failing samples on the coarsest levels
-    after classification, before encoding the alpha slice in 4x4 blocks.
+    For ETC1S, or on request for UASTC, harden passing and failing samples
+    on the coarsest levels before encoding the alpha slice in 4x4 blocks.
     """
     source = np.asarray(rgba)
     if source.ndim != 3 or source.shape[-1] != 4 or min(source.shape[:2]) < 1:
@@ -115,7 +116,7 @@ def coverage_preserving_mipmaps(
         corrected = raw.copy()
         for src, dst in zip(_lanes(base.shape[1], count), _lanes(width, count), strict=True):
             _preserve(corrected[:, dst, 3], base[:, src], cutoff)
-        if etc1s and height <= 32:
+        if (etc1s or coarse_guard) and height <= 32:
             # At mip 5 each lane spans just two or three complete blocks.
             # With few endpoints, the general 1/8 guard can lose or gain
             # half a block. Preserve the same hits, leaving zeroes intact.
@@ -138,7 +139,11 @@ def _cluster_curves(palette, seed):
 
     # Neighboring fibers share a bend and fan out along the lock. Leave
     # a small transparent gutter on both sides, including the densest lane.
-    v = random(-0.038, 0.025) + t * random(0.91 - 0.04 * lane, 1.055)
+    # Stagger both ends inside the UV island. A row of identically
+    # clipped roots can still make a straight edge on a cambered card.
+    start = random(0.002, 0.035 + 0.048 * smooth(0, 2, lane))
+    end = random(0.886 - 0.033 * lane, 0.999)
+    v = start + (end - start) * t
     # Separate, finer fibers at both edges soften the transition between
     # overlapping ribbons without compositing any artificial opacity.
     s = random(-1, 1)
@@ -331,3 +336,71 @@ def strand_maps(directory: Path) -> Iterator[tuple[str, np.ndarray, np.ndarray]]
         else:
             reduced = _resize_lanes(master[..., :3], h // 8, w // 2, ATLAS_LANES)
             yield name, master[..., :3], rgb8(reduced)
+
+
+# All six styles and both LODs use the same three resources. Widths give
+# every lane an integral number of 4x4 blocks through the first six levels.
+GROOM_MAPS = {"hair_albedo": (1152, 384), "hair_flow": (768, 256), "hair_depth": (768, 256)}
+GROOM_PALETTE = ((105,) * 3, (180,) * 3, (225,) * 3)
+
+
+def encode_groom_atlas(source: Path, directory: Path):
+    """Filter matched Cycles passes into one shared, complete LDR KTX2 chain."""
+    from tempfile import TemporaryDirectory
+
+    from PIL import Image
+
+    from .._tooling import ktx_validate, run_toktx
+
+    directory.mkdir(parents=True, exist_ok=True)
+    for key, master, _ in strand_maps(source):
+        name = "hair_" + key
+        width, height = GROOM_MAPS[name]
+        color = key == "albedo"
+        if color:
+            # Unassociated neutral dye allows tinting without a baked hue.
+            luma = srgb_to_linear(master[..., :3]).mean(-1)
+            a = master[..., 3].astype(np.float32) / 255
+            linear = _resize_lanes(np.dstack((luma, a)), height, width, ATLAS_LANES)
+            for lane, original in zip(
+                _lanes(width, ATLAS_LANES), _lanes(a.shape[1], ATLAS_LANES), strict=True
+            ):
+                _preserve(linear[:, lane, 1], a[:, original], HAIR_CUTOFF)
+            chain = coverage_preserving_mipmaps(
+                linear[..., [0, 0, 0, 1]], lanes=ATLAS_LANES, levels=None, coarse_guard=True
+            )
+        else:
+            # Flow is a signed direction. Normalise after downsampling to
+            # avoid contracting the tangent in areas with crossing strands.
+            value = _resize_lanes(master.astype(np.float32) / 255, height, width, ATLAS_LANES)
+            chain = []
+            while True:
+                current = value.copy()
+                if key == "flow":
+                    current[..., :2] = 0.5 + 0.5 * unit(current[..., :2] * 2 - 1)
+                chain.append(current)
+                if width == height == 1:
+                    break
+                width, height = max(1, width // 2), max(1, height // 2)
+                value = _resize_lanes(value, height, width, ATLAS_LANES if width >= ATLAS_LANES else 1)
+
+        dest = directory / (name + ".ktx2")
+        with TemporaryDirectory(dir=directory) as folder:
+            images = []
+            for level, values in enumerate(chain):
+                path = Path(folder) / f"{name}-{level}.png"
+                pixels = rgb8(values * 255)
+                if color:
+                    pixels[:, :, :3] = rgb8(linear_to_srgb(values[..., :3]))
+                Image.fromarray(pixels).save(path)
+                images.append(path)
+            run_toktx(
+                dest,
+                images,
+                oetf="srgb" if color else "linear",
+                primaries="bt709" if color else "none",
+                genmipmap=False,
+                mipmap=True,
+                uastc_quality=3,
+            )
+        ktx_validate(dest)

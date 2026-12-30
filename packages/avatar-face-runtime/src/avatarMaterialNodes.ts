@@ -9,6 +9,7 @@ import {
   diffuseColor, diffuseContribution, float, metalness, mix, normalView, positionViewDirection, roughness,
   smoothstep, specularColorBlended, specularF90, varying, vec3,
 } from 'three/tsl';
+import { computeSkinCurvature, samplePreIntegratedSkinLut } from './skinShadingNodes.ts';
 
 /** GPU texture formats carrying four independent RGBA channels (including UASTC transcodes). */
 export const RGBA_TEXTURE_FORMATS: ReadonlySet<number> = new Set<number>([
@@ -185,12 +186,26 @@ export class StudioLightingModel extends PhysicalLightingModel {
   }
 }
 
+export interface AvatarSkinSssConfig {
+  readonly skinLutMap: Texture;
+  readonly strength: Node<'float'>;
+  /** Masked strictly by head-skin-iris skin channel so eyes, oral cavity, tape, and armor never bleed SSS. */
+  readonly skinMask: Node<'float'>;
+  readonly wrap?: Node<'float'>;
+}
+
 export class AvatarLightingModel extends StudioLightingModel {
   private readonly strength: UniformNode<'float'>;
+  private readonly skinSss?: AvatarSkinSssConfig;
+  private readonly skinCurvature?: Node<'float'>;
 
-  constructor(strength: UniformNode<'float'>) {
+  constructor(strength: UniformNode<'float'>, skinSss?: AvatarSkinSssConfig) {
     super();
     this.strength = strength;
+    this.skinSss = skinSss;
+    if (skinSss) {
+      this.skinCurvature = computeSkinCurvature(skinSss.wrap ?? float(0.42));
+    }
   }
 
   override direct(input: LightingModelDirectInput, builder: NodeBuilder): void {
@@ -199,6 +214,16 @@ export class AvatarLightingModel extends StudioLightingModel {
     const pbr = vec3(0).toVar();
     super.direct({ ...input, reflectedLight: { ...input.reflectedLight, directDiffuse: pbr } }, builder);
     const nl = normalView.dot(input.lightDirection as Node<'vec3'>);
+    const celAmount = this.strength.clamp();
+    let pbrDiffuse: Node<'vec3'> = pbr;
+    if (this.skinSss && this.skinCurvature) {
+      const lutRgb = samplePreIntegratedSkinLut(this.skinSss.skinLutMap, nl.clamp(-1, 1), this.skinCurvature);
+      const sssDiffuse = diffuseContribution.mul(lutRgb).mul(input.lightColor as Node<'vec3'>).mul(1 / Math.PI);
+      const sssWeight = this.skinSss.strength.clamp()
+        .mul(this.skinSss.skinMask.clamp())
+        .mul(celAmount.oneMinus());
+      pbrDiffuse = mix(pbr, sssDiffuse, sssWeight);
+    }
     const wrap = nl.add(0.32).div(1.32).clamp();
     // Let the jaw turn through a wider shadow transition. Fixed widths also
     // work inside the hair mask branch, where derivatives can be non-uniform.
@@ -214,7 +239,7 @@ export class AvatarLightingModel extends StudioLightingModel {
     const cel = vec3(celLevel).mul(shadowTint).add(terminatorWarmth)
       .mul(diffuseContribution).mul(input.lightColor as Node<'vec3'>).mul(1 / Math.PI);
     const direct = input.reflectedLight.directDiffuse as Node<'vec3'>;
-    direct.addAssign(mix(pbr, cel, this.strength.clamp()));
+    direct.addAssign(mix(pbrDiffuse, cel, celAmount));
   }
 
   override indirect(builder: NodeBuilder): void {

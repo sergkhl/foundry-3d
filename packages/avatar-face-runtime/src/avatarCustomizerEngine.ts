@@ -1,19 +1,22 @@
 import {
-  AttachedBindMode, BufferGeometry, Color, Float32BufferAttribute, Group, Matrix4, MeshStandardMaterial, Object3D, SkinnedMesh, Vector2,
-  type CompressedArrayTexture, type CompressedTexture, type Skeleton, type Texture,
+  AttachedBindMode, Bone, BufferAttribute, BufferGeometry, Color, Float32BufferAttribute, Group, Matrix4, MeshStandardMaterial, Object3D, SkinnedMesh, Texture, Vector2, Vector3,
+  type CompressedArrayTexture, type CompressedTexture, type InterleavedBufferAttribute, type Skeleton,
 } from 'three/webgpu';
-import { clamp01 } from './arkitNames.ts';
+import { ARKIT_INDEX, clamp01 } from './arkitNames.ts';
 import {
   AvatarMaterial, createAvatarMaterial, type AvatarMaterialOptions, type AvatarSlotFactors, type AvatarTintMode,
 } from './avatarMaterialTsl.ts';
 import { AvatarHairMaterial, createAvatarHairMaterial, type AvatarHairMaterialOptions } from './hairMaterialTsl.ts';
 import {
-  traitWeightsForBasis,
-  type AvatarFaceFeatures, type AvatarProportions, type ModularTraitRecipeInput,
+  DEFAULT_HAIR_MODE, DEFAULT_PROPORTIONS, DEFAULT_SKIN_DETAILS, sanitizeSkinDetails, traitWeightsForBasis,
+  type AvatarFaceFeatures, type AvatarHairMode, type AvatarProportions, type AvatarRecipe, type AvatarSkinDetails,
+  type ModularTraitRecipeInput,
 } from './avatarRecipe.ts';
 import { type CageProjector, type TriangleIndices } from './cage.ts';
 import { fitGarmentRestPose, type RestPoseTransforms } from './garmentRestPose.ts';
 import { packCompressedArrayTexture } from './compressedLayers.ts';
+import { PoseCorrectNormalsUpdater } from './portrait/poseCorrectNormals.ts';
+import type { ArkitWeightsInput } from './skinShadingNodes.ts';
 import { bindShared, mergeBody, splitHead, validateSkeleton, type DeleteGroup } from './skinGeometry.ts';
 import {
   clearSkeletonTraitRelocation, commitBakeTraits, syncAvatarFaceEllipsoid,
@@ -42,11 +45,47 @@ export interface AvatarPartOptions {
 }
 export interface AvatarPart extends AvatarPartOptions { mesh: SkinnedMesh }
 
+export type AvatarHeadMountOptions = Pick<
+  AvatarMaterialOptions,
+  | 'tintMode'
+  | 'skinReferenceColor'
+  | 'skinSssStrength'
+  | 'skinLutMap'
+  | 'microPoreMap'
+  | 'microPoreMaskMap'
+  | 'microPoreTiling'
+  | 'microPoreStrength'
+  | 'wrinkleMap'
+  | 'wrinkleWeights'
+  | 'wrinkleStrength'
+  | 'wrinkleChannelOrder'
+  | 'cosmeticDecalMap'
+  | 'cosmeticMarkUvOffset'
+  | 'skinUndertone'
+  | 'skinDetails'
+  | 'age01'
+  | 'faceCenter'
+  | 'faceRadii'
+  | 'faceNormalBlend'
+  | 'tints'
+  | 'tintStrength'
+>;
+
 export interface AvatarMountOptions extends AvatarPartOptions {
   /** Opt into a hair graph on the mounted slot, using its PBR maps by default. */
   hair?: AvatarHairMaterialOptions;
   /** Override tintMode when adapting a mounted non-hair slot's AvatarMaterial. */
   tintMode?: AvatarTintMode;
+  /** Optional lean realistic-face maps and shading controls when mounting the head slot. */
+  head?: AvatarHeadMountOptions;
+  /** Target base asset ID used to resolve shared hair headFits (e.g. 'protagonist-feminine'). */
+  baseAssetId?: string;
+  /** Optional hair clearance / headFits metadata (defaults to mesh.userData.clearance). */
+  hairClearance?: HairClearanceMetadata | null;
+  /** Optional explicit headFit override (scale + offsetM) for shared hairstyles. */
+  headFit?: HairHeadFit | null;
+  /** Append active weighted hair spring chains onto sharedSkeleton under the head bone (default true). */
+  appendSpringChains?: boolean;
 }
 
 export interface AvatarBakeOptions {
@@ -90,7 +129,7 @@ export interface BakedAvatar {
   group: Group;
   bodyWearables: SkinnedMesh<BufferGeometry, AvatarMaterial>;
   head: SkinnedMesh;
-  /** Dedicated draw 3 for alpha-tested / alpha-hash hair cards (preserving hatTuck morph target). */
+  /** Dedicated draw 3 for alpha-tested / alpha-hash hair cards (preserving hatTuck and goggleTuck morph targets). */
   readonly hairCards?: SkinnedMesh<BufferGeometry, AvatarHairMaterial>;
   /** Exact committed avatar draw calls: 2 (opaque cel hair or no card hair) or 3 (with Hair_Cards). */
   readonly drawCalls: 2 | 3;
@@ -102,16 +141,88 @@ export interface BakedAvatar {
   dispose(): void;
 }
 
+export interface HairHeadFit {
+  readonly scale: readonly [number, number, number];
+  readonly offsetM: readonly [number, number, number];
+}
+
 export interface HairClearanceMetadata {
   readonly foreheadOffsetM?: readonly [number, number, number];
   readonly foreheadPitchRad?: number;
+  readonly sourceHeadM?: readonly [number, number, number];
+  readonly headFits?: Readonly<Record<string, HairHeadFit>>;
+  readonly crownRadiusM?: number;
+  readonly browZ?: number;
+  readonly helmetSafeTuck?: number;
+  readonly geometryStyle?: string;
+}
+
+export interface ResolvedHairHeadFit {
+  readonly scale: readonly [number, number, number];
+  readonly offsetM: readonly [number, number, number];
+  readonly sourceHeadM?: readonly [number, number, number];
+  readonly matchedBaseAssetId?: string;
+}
+
+export interface BindSharedHairOptions {
+  /** Target base asset ID (e.g. 'protagonist-masculine', 'protagonist-feminine', 'protagonist-human'). */
+  readonly baseAssetId?: string;
+  /** Explicit clearance metadata (falls back to mesh.userData.clearance). */
+  readonly clearance?: HairClearanceMetadata | null;
+  /** Explicit headFit override taking precedence over clearance.headFits[baseAssetId]. */
+  readonly headFit?: HairHeadFit | null;
+  /** Append active weighted hair spring chains onto sharedSkeleton under the head bone (default true). */
+  readonly appendSpringChains?: boolean;
+}
+
+export interface BoundSharedHairResult {
+  readonly geometry: BufferGeometry;
+  readonly appliedFit: ResolvedHairHeadFit;
+  readonly appendedBones: readonly Bone[];
+  readonly activeSpringJointNames: readonly string[];
+  /** Remove appended spring bones from the shared skeleton and dispose owned cloned geometry. */
+  detach(): void;
+}
+
+export interface HairHeadgearTuckInput {
+  /** Active head accessory ID ('helmet_explorer' | 'explorer-helmet' | 'goggles_forehead' | 'forehead-goggles' | null). */
+  readonly headAccessory?: string | null;
+  /** Hair mode when wearing a helmet ('tuck' | 'hide'; default 'tuck'). */
+  readonly hairMode?: AvatarHairMode;
+  /** Optional target weight override for hatTuck [0, 1] when helmet is active (default 1). */
+  readonly hatTuckWeight?: number;
+  /** Optional target weight override for goggleTuck [0, 1] when goggles are active (default 1). */
+  readonly goggleTuckWeight?: number;
+}
+
+export interface HairHeadgearTuckState {
+  readonly hatTuck: number;
+  readonly goggleTuck: number;
+  readonly hideHair: boolean;
 }
 
 /**
- * Set the `"hatTuck"` (or `"hat_tuck"`) morph target weight across a hair mesh or avatar subtree.
- * Clamps weight to [0, 1] and returns true if at least one morph channel was updated.
+ * Alias glTF custom hair proxy-normal attributes (`_proxy_normal` lowercased by GLTFLoader
+ * or raw `_PROXY_NORMAL`) onto `proxyNormal` sharing the exact BufferAttribute with zero copying.
+ * Returns true when a valid vec3 `proxyNormal` attribute is active on the geometry.
  */
-export function setHairHatTuck(target: Object3D | SkinnedMesh | null | undefined, weight: number): boolean {
+export function ensureHairProxyNormalAttribute(geometry: BufferGeometry | null | undefined): boolean {
+  if (!geometry) return false;
+  const existing = geometry.getAttribute('proxyNormal');
+  if (existing && existing.itemSize === 3) return true;
+  const raw = geometry.getAttribute('_proxy_normal') ?? geometry.getAttribute('_PROXY_NORMAL');
+  if (raw && raw.itemSize === 3) {
+    geometry.setAttribute('proxyNormal', raw);
+    return true;
+  }
+  return false;
+}
+
+function setHairMorphWeight(
+  target: Object3D | SkinnedMesh | null | undefined,
+  names: readonly [string, string],
+  weight: number,
+): boolean {
   if (!target) return false;
   const clamped = clamp01(weight);
   let updated = false;
@@ -120,7 +231,7 @@ export function setHairHatTuck(target: Object3D | SkinnedMesh | null | undefined
     const dict = mesh.morphTargetDictionary;
     const influences = mesh.morphTargetInfluences;
     if (!dict || !influences) return;
-    const idx = dict.hatTuck ?? dict.hat_tuck;
+    const idx = dict[names[0]] ?? dict[names[1]];
     if (idx !== undefined && idx >= 0 && idx < influences.length) {
       influences[idx] = clamped;
       updated = true;
@@ -130,16 +241,520 @@ export function setHairHatTuck(target: Object3D | SkinnedMesh | null | undefined
 }
 
 /**
+ * Set the `"hatTuck"` (or `"hat_tuck"`) morph target weight across a hair mesh or avatar subtree.
+ * Clamps weight to [0, 1] and returns true if at least one morph channel was updated.
+ */
+export function setHairHatTuck(target: Object3D | SkinnedMesh | null | undefined, weight: number): boolean {
+  return setHairMorphWeight(target, ['hatTuck', 'hat_tuck'], weight);
+}
+
+/**
+ * Set the `"goggleTuck"` (or `"goggle_tuck"`) morph target weight across a hair mesh or avatar subtree.
+ * Clamps weight to [0, 1] and returns true if at least one morph channel was updated.
+ */
+export function setHairGoggleTuck(target: Object3D | SkinnedMesh | null | undefined, weight: number): boolean {
+  return setHairMorphWeight(target, ['goggleTuck', 'goggle_tuck'], weight);
+}
+
+/** Resolve target hatTuck, goggleTuck, and hair visibility state from active headgear selection. */
+export function resolveHairHeadgearTuck(input?: HairHeadgearTuckInput | null): HairHeadgearTuckState {
+  const id = typeof input?.headAccessory === 'string' ? input.headAccessory.trim() : '';
+  if (id === 'helmet_explorer' || id === 'explorer-helmet') {
+    const mode = input?.hairMode ?? DEFAULT_HAIR_MODE;
+    if (mode === 'hide') {
+      return { hatTuck: 0, goggleTuck: 0, hideHair: true };
+    }
+    return { hatTuck: clamp01(input?.hatTuckWeight ?? 1), goggleTuck: 0, hideHair: false };
+  }
+  if (id === 'goggles_forehead' || id === 'forehead-goggles') {
+    return { hatTuck: 0, goggleTuck: clamp01(input?.goggleTuckWeight ?? 1), hideHair: false };
+  }
+  return { hatTuck: 0, goggleTuck: 0, hideHair: false };
+}
+
+/** Apply both hatTuck and goggleTuck morph weights cleanly (returning both to 0 when unequipped). */
+export function applyHairHeadgearTuck(
+  target: Object3D | SkinnedMesh | null | undefined,
+  input?: HairHeadgearTuckInput | null,
+): HairHeadgearTuckState & { readonly updatedHatTuck: boolean; readonly updatedGoggleTuck: boolean } {
+  const state = resolveHairHeadgearTuck(input);
+  const updatedHatTuck = setHairHatTuck(target, state.hatTuck);
+  const updatedGoggleTuck = setHairGoggleTuck(target, state.goggleTuck);
+  return { ...state, updatedHatTuck, updatedGoggleTuck };
+}
+
+function isValidVec3Tuple(value: unknown): value is readonly [number, number, number] {
+  return Array.isArray(value)
+    && value.length === 3
+    && typeof value[0] === 'number' && Number.isFinite(value[0])
+    && typeof value[1] === 'number' && Number.isFinite(value[1])
+    && typeof value[2] === 'number' && Number.isFinite(value[2]);
+}
+
+function readMeshClearance(mesh: Object3D | null | undefined): HairClearanceMetadata | undefined {
+  const raw = mesh?.userData?.clearance;
+  return raw && typeof raw === 'object' ? (raw as HairClearanceMetadata) : undefined;
+}
+
+/**
+ * Resolve shared hairstyle headFit (`scale`, `offsetM`, `sourceHeadM`) for a target base
+ * asset ID (`protagonist-masculine`, `protagonist-feminine`, `protagonist-human`), defaulting
+ * cleanly to identity scale/offset when a base is not explicitly listed.
+ */
+export function resolveHairHeadFit(
+  clearance?: HairClearanceMetadata | null,
+  baseAssetId?: string,
+  explicitFit?: HairHeadFit | null,
+): ResolvedHairHeadFit {
+  const sourceHeadM = isValidVec3Tuple(clearance?.sourceHeadM) ? clearance.sourceHeadM : undefined;
+  const matched = explicitFit
+    ?? (baseAssetId && clearance?.headFits ? clearance.headFits[baseAssetId] : undefined);
+  const scale: readonly [number, number, number] = isValidVec3Tuple(matched?.scale)
+    ? matched.scale
+    : [1, 1, 1];
+  const offsetM: readonly [number, number, number] = isValidVec3Tuple(matched?.offsetM)
+    ? matched.offsetM
+    : [0, 0, 0];
+  if (!(scale[0] > 0 && scale[1] > 0 && scale[2] > 0)) {
+    throw new RangeError('Hair headFit scale must contain strictly positive finite numbers');
+  }
+  return {
+    scale,
+    offsetM,
+    ...(sourceHeadM ? { sourceHeadM } : {}),
+    ...(matched && baseAssetId ? { matchedBaseAssetId: baseAssetId } : {}),
+  };
+}
+
+function boneBindWorldMatrix(skeleton: Skeleton, index: number, out = new Matrix4()): Matrix4 {
+  const inv = skeleton.boneInverses[index];
+  if (inv && Math.abs(inv.determinant()) > 1e-12) {
+    out.copy(inv).invert();
+    const pos = new Vector3().setFromMatrixPosition(out);
+    if (pos.lengthSq() > 1e-12) return out;
+  }
+  const bone = skeleton.bones[index]!;
+  bone.updateWorldMatrix(true, false);
+  return out.copy(bone.matrixWorld);
+}
+
+function syncSkeletonBufferSize(skeleton: Skeleton): void {
+  const required = skeleton.bones.length * 16;
+  if (skeleton.boneMatrices && skeleton.boneMatrices.length !== required) {
+    skeleton.boneMatrices = new Float32Array(required);
+  }
+  if (skeleton.boneTexture) {
+    skeleton.boneTexture.dispose();
+    skeleton.boneTexture = null;
+  }
+}
+
+function transformVectorAttribute(
+  attr: BufferAttribute | InterleavedBufferAttribute,
+  mode: 'position' | 'normal' | 'tangent' | 'delta',
+  origin: Vector3,
+  sourceHead: Vector3,
+  scale: readonly [number, number, number],
+): Float32BufferAttribute {
+  const [sx, sy, sz] = scale;
+  const itemSize = attr.itemSize;
+  const out = new Float32BufferAttribute(attr.count * itemSize, itemSize);
+  out.name = attr.name;
+  for (let i = 0; i < attr.count; i++) {
+    const x = attr.getX(i);
+    const y = attr.getY(i);
+    const z = attr.getZ(i);
+    if (mode === 'position') {
+      out.setXYZ(
+        i,
+        origin.x + (x - sourceHead.x) * sx,
+        origin.y + (y - sourceHead.y) * sy,
+        origin.z + (z - sourceHead.z) * sz,
+      );
+    } else if (mode === 'delta') {
+      out.setXYZ(i, x * sx, y * sy, z * sz);
+    } else if (mode === 'normal') {
+      const nx = x / sx;
+      const ny = y / sy;
+      const nz = z / sz;
+      const len = Math.hypot(nx, ny, nz);
+      if (len > 1e-12) out.setXYZ(i, nx / len, ny / len, nz / len);
+      else out.setXYZ(i, x, y, z);
+    } else {
+      const tx = x * sx;
+      const ty = y * sy;
+      const tz = z * sz;
+      const len = Math.hypot(tx, ty, tz);
+      const w = itemSize >= 4 ? attr.getW(i) : 1;
+      if (len > 1e-12) out.setXYZW(i, tx / len, ty / len, tz / len, w);
+      else out.setXYZW(i, x, y, z, w);
+    }
+  }
+  return out;
+}
+
+interface PreparedSharedHairBind {
+  readonly geometry: BufferGeometry;
+  readonly appliedFit: ResolvedHairHeadFit;
+  readonly appendedBones: Bone[];
+  readonly appendedParents: Bone[];
+  readonly appendedInverses: Matrix4[];
+  readonly activeSpringJointNames: string[];
+  readonly remappedSkeleton: Skeleton;
+  readonly ownsGeometry: boolean;
+}
+
+/**
+ * Prepare a shared hair mesh's headFit geometry transform and active weighted spring-chain
+ * bone clones without mutating the source mesh/geometry or sharedSkeleton yet.
+ * Matches `hair_card_gen/binding.py`: transforms positions, inverse-transpose normals/proxyNormals,
+ * scaled tangents, scaled morph deltas, and appends ONLY weighted spring joints (excluding
+ * unweighted end handles) under the target `head` bone within the 96-joint cap.
+ */
+function prepareSharedHairBind(
+  sourceGeometry: BufferGeometry,
+  sourceSkeleton: Skeleton | undefined,
+  retainedBones: readonly Bone[],
+  retainedInverses: readonly Matrix4[],
+  options: BindSharedHairOptions,
+  meshClearance?: HairClearanceMetadata,
+): PreparedSharedHairBind | null {
+  const clearance = options.clearance ?? meshClearance;
+  const fit = resolveHairHeadFit(clearance, options.baseAssetId, options.headFit);
+  const targetHeadIdx = retainedBones.findIndex(b => b.name === 'head');
+  const appendSprings = options.appendSpringChains !== false;
+
+  const srcBones = sourceSkeleton?.bones ?? [];
+  const srcHeadIdx = srcBones.findIndex(b => b.name === 'head');
+  const hasExplicitFit = Boolean(
+    options.headFit
+    || (options.baseAssetId && clearance?.headFits?.[options.baseAssetId]),
+  );
+
+  // Collect active weighted joints from skinIndex/skinWeight (never appending unweighted end handles).
+  const activeIndices = new Set<number>();
+  const skinIdxAttr = sourceGeometry.getAttribute('skinIndex');
+  const skinWgtAttr = sourceGeometry.getAttribute('skinWeight');
+  if (sourceSkeleton && skinIdxAttr && skinWgtAttr) {
+    for (let i = 0; i < skinIdxAttr.count; i++) {
+      for (let k = 0; k < 4; k++) {
+        if (skinWgtAttr.getComponent(i, k) > 0) {
+          activeIndices.add(skinIdxAttr.getComponent(i, k));
+        }
+      }
+    }
+  }
+
+  // Include ancestor bones up to source head so appended spring chains remain connected.
+  const activeSpringIndices: number[] = [];
+  if (appendSprings && sourceSkeleton && srcHeadIdx === 0 && targetHeadIdx >= 0) {
+    const retainedNames = new Set(retainedBones.map(b => b.name));
+    const needed = new Set<number>();
+    const boneToIndex = new Map<Object3D, number>();
+    srcBones.forEach((b, i) => boneToIndex.set(b, i));
+    for (const idx of activeIndices) {
+      if (idx <= 0 || idx >= srcBones.length) continue;
+      let cursor: number | undefined = idx;
+      while (cursor !== undefined && cursor > 0) {
+        if (needed.has(cursor)) break;
+        const bone: Bone = srcBones[cursor]!;
+        if (retainedNames.has(bone.name)) break;
+        const parentIdx: number | undefined = bone.parent ? boneToIndex.get(bone.parent) : undefined;
+        if (parentIdx === undefined) {
+          throw new Error('Detached hair spring joint ' + bone.name);
+        }
+        needed.add(cursor);
+        cursor = parentIdx;
+      }
+    }
+    for (let i = 1; i < srcBones.length; i++) {
+      if (needed.has(i)) activeSpringIndices.push(i);
+    }
+  }
+
+  const wantsHeadFit = hasExplicitFit || Boolean(fit.sourceHeadM && targetHeadIdx >= 0);
+  if (!wantsHeadFit && activeSpringIndices.length === 0) {
+    return null;
+  }
+
+  if (targetHeadIdx < 0) {
+    throw new Error('Shared hair binding requires a "head" bone on the shared skeleton');
+  }
+  if (retainedBones.length + activeSpringIndices.length > 96) {
+    throw new RangeError(
+      `Shared skeleton with appended hair springs exceeds 96 joints (${retainedBones.length + activeSpringIndices.length})`,
+    );
+  }
+
+  const tempSkeleton = {
+    bones: retainedBones as Bone[],
+    boneInverses: retainedInverses as Matrix4[],
+  } as Skeleton;
+  const targetHeadWorld = boneBindWorldMatrix(tempSkeleton, targetHeadIdx);
+  const pivot = new Vector3().setFromMatrixPosition(targetHeadWorld);
+  const origin = new Vector3(
+    pivot.x + fit.offsetM[0],
+    pivot.y + fit.offsetM[1],
+    pivot.z + fit.offsetM[2],
+  );
+  const sourceHead = fit.sourceHeadM
+    ? new Vector3(fit.sourceHeadM[0], fit.sourceHeadM[1], fit.sourceHeadM[2])
+    : (sourceSkeleton && srcHeadIdx >= 0
+      ? new Vector3().setFromMatrixPosition(boneBindWorldMatrix(sourceSkeleton, srcHeadIdx))
+      : pivot.clone());
+
+  const [sx, sy, sz] = fit.scale;
+  const isIdentityTransform = Math.abs(sx - 1) < 1e-7
+    && Math.abs(sy - 1) < 1e-7
+    && Math.abs(sz - 1) < 1e-7
+    && origin.distanceTo(sourceHead) < 1e-7;
+
+  let geometry = sourceGeometry;
+  let ownsGeometry = false;
+  if (!isIdentityTransform) {
+    geometry = sourceGeometry.clone();
+    ownsGeometry = true;
+    const posAttr = sourceGeometry.getAttribute('position');
+    if (posAttr) {
+      geometry.setAttribute('position', transformVectorAttribute(posAttr, 'position', origin, sourceHead, fit.scale));
+    }
+    const nrmAttr = sourceGeometry.getAttribute('normal');
+    if (nrmAttr) {
+      geometry.setAttribute('normal', transformVectorAttribute(nrmAttr, 'normal', origin, sourceHead, fit.scale));
+    }
+    const rawProxy = sourceGeometry.getAttribute('_proxy_normal')
+      ?? sourceGeometry.getAttribute('_PROXY_NORMAL')
+      ?? sourceGeometry.getAttribute('proxyNormal');
+    if (rawProxy && rawProxy.itemSize === 3) {
+      const transformedProxy = transformVectorAttribute(rawProxy, 'normal', origin, sourceHead, fit.scale);
+      if (sourceGeometry.hasAttribute('_proxy_normal')) geometry.setAttribute('_proxy_normal', transformedProxy);
+      if (sourceGeometry.hasAttribute('_PROXY_NORMAL')) geometry.setAttribute('_PROXY_NORMAL', transformedProxy);
+      geometry.setAttribute('proxyNormal', transformedProxy);
+    }
+    const tanAttr = sourceGeometry.getAttribute('tangent');
+    if (tanAttr && tanAttr.itemSize === 4) {
+      geometry.setAttribute('tangent', transformVectorAttribute(tanAttr, 'tangent', origin, sourceHead, fit.scale));
+    }
+    const morphPositions = sourceGeometry.morphAttributes.position;
+    if (morphPositions?.length) {
+      const morphMode = sourceGeometry.morphTargetsRelative ? 'delta' : 'position';
+      geometry.morphAttributes = {
+        ...geometry.morphAttributes,
+        position: morphPositions.map(target => transformVectorAttribute(target, morphMode, origin, sourceHead, fit.scale)),
+      };
+    }
+    geometry.boundingBox = geometry.boundingSphere = null;
+  }
+
+  const appendedBones: Bone[] = [];
+  const appendedParents: Bone[] = [];
+  const appendedInverses: Matrix4[] = [];
+  const activeSpringJointNames: string[] = [];
+
+  if (activeSpringIndices.length > 0 && sourceSkeleton) {
+    const targetHeadBone = retainedBones[targetHeadIdx]!;
+    const bindWorldByBone = new Map<Bone, Matrix4>();
+    bindWorldByBone.set(targetHeadBone, targetHeadWorld);
+    const clonedBySrcIdx = new Map<number, Bone>();
+    const retainedByName = new Map<string, { bone: Bone; idx: number }>();
+    retainedBones.forEach((b, idx) => retainedByName.set(b.name, { bone: b, idx }));
+    const srcBoneToIdx = new Map<Object3D, number>();
+    srcBones.forEach((b, idx) => srcBoneToIdx.set(b, idx));
+
+    for (const srcIdx of activeSpringIndices) {
+      const srcBone = srcBones[srcIdx]!;
+      const srcBindWorld = boneBindWorldMatrix(sourceSkeleton, srcIdx);
+      const srcPos = new Vector3().setFromMatrixPosition(srcBindWorld);
+      const newPos = new Vector3(
+        origin.x + (srcPos.x - sourceHead.x) * sx,
+        origin.y + (srcPos.y - sourceHead.y) * sy,
+        origin.z + (srcPos.z - sourceHead.z) * sz,
+      );
+      const newBindWorld = srcBindWorld.clone().setPosition(newPos);
+      const newBindInv = newBindWorld.clone().invert();
+
+      const parentSrcIdx = srcBone.parent ? srcBoneToIdx.get(srcBone.parent) : 0;
+      let parentBone: Bone = targetHeadBone;
+      let parentBindWorld: Matrix4 = targetHeadWorld;
+      if (parentSrcIdx !== undefined && parentSrcIdx > 0) {
+        const clonedParent = clonedBySrcIdx.get(parentSrcIdx);
+        if (clonedParent) {
+          parentBone = clonedParent;
+          parentBindWorld = bindWorldByBone.get(clonedParent)!;
+        } else {
+          const existing = retainedByName.get(srcBones[parentSrcIdx]!.name);
+          if (existing) {
+            parentBone = existing.bone;
+            parentBindWorld = boneBindWorldMatrix(tempSkeleton, existing.idx);
+          }
+        }
+      }
+
+      const localMatrix = parentBindWorld.clone().invert().multiply(newBindWorld);
+      const cloned = new Bone();
+      cloned.name = srcBone.name;
+      cloned.position.setFromMatrixPosition(localMatrix);
+      cloned.quaternion.setFromRotationMatrix(localMatrix);
+      cloned.scale.set(1, 1, 1);
+
+      clonedBySrcIdx.set(srcIdx, cloned);
+      bindWorldByBone.set(cloned, newBindWorld);
+      appendedBones.push(cloned);
+      appendedParents.push(parentBone);
+      appendedInverses.push(newBindInv);
+      activeSpringJointNames.push(cloned.name);
+    }
+  }
+
+  const combinedBones = [...retainedBones, ...appendedBones];
+  const combinedInverses = [...retainedInverses, ...appendedInverses];
+  const remappedSkeleton = {
+    bones: combinedBones,
+    boneInverses: combinedInverses,
+  } as Skeleton;
+
+  return {
+    geometry,
+    appliedFit: fit,
+    appendedBones,
+    appendedParents,
+    appendedInverses,
+    activeSpringJointNames,
+    remappedSkeleton,
+    ownsGeometry,
+  };
+}
+
+function detachAppendedSpringBones(skeleton: Skeleton, bones: readonly Bone[]): void {
+  if (!bones.length) return;
+  const toRemove = new Set<Bone>(bones);
+  for (const bone of bones) bone.removeFromParent();
+  for (let i = skeleton.bones.length - 1; i >= 0; i--) {
+    if (toRemove.has(skeleton.bones[i]!)) {
+      skeleton.bones.splice(i, 1);
+      skeleton.boneInverses.splice(i, 1);
+    }
+  }
+  syncSkeletonBufferSize(skeleton);
+}
+
+/**
+ * Bind a shared hairstyle SkinnedMesh onto a target base's shared skeleton:
+ * - Applies `headFits[baseAssetId]` (scale + offsetM) to positions, inverse-transpose normals/proxyNormals,
+ *   tangents, and morph targets (`hatTuck`, `goggleTuck`) without mutating source GLB buffers.
+ * - Appends only active weighted spring joints under the target `head` bone (<= 96 joints total)
+ *   and returns a `detach()` cleanup handle.
+ */
+export function bindSharedHairToSkeleton(
+  mesh: SkinnedMesh,
+  sharedSkeleton: Skeleton,
+  options: BindSharedHairOptions = {},
+): BoundSharedHairResult {
+  validateSkeleton(sharedSkeleton);
+  const prepared = prepareSharedHairBind(
+    mesh.geometry,
+    mesh.skeleton,
+    sharedSkeleton.bones,
+    sharedSkeleton.boneInverses,
+    options,
+    readMeshClearance(mesh),
+  );
+  const sourceGeometry = mesh.geometry;
+  const sourceSkeleton = mesh.skeleton;
+  if (!prepared) {
+    ensureHairProxyNormalAttribute(mesh.geometry);
+    bindShared(mesh, sharedSkeleton);
+    return {
+      geometry: mesh.geometry,
+      appliedFit: resolveHairHeadFit(options.clearance ?? readMeshClearance(mesh), options.baseAssetId, options.headFit),
+      appendedBones: [],
+      activeSpringJointNames: [],
+      detach() {},
+    };
+  }
+
+  for (let i = 0; i < prepared.appendedBones.length; i++) {
+    const bone = prepared.appendedBones[i]!;
+    const parent = prepared.appendedParents[i]!;
+    parent.add(bone);
+    sharedSkeleton.bones.push(bone);
+    sharedSkeleton.boneInverses.push(prepared.appendedInverses[i]!);
+  }
+  if (prepared.appendedBones.length) {
+    syncSkeletonBufferSize(sharedSkeleton);
+  }
+
+  const working = new SkinnedMesh(prepared.geometry, mesh.material);
+  working.name = mesh.name;
+  working.skeleton = sourceSkeleton;
+  working.bindMatrix.copy(mesh.bindMatrix);
+  ensureHairProxyNormalAttribute(working.geometry);
+  try {
+    bindShared(working, sharedSkeleton);
+  } catch (error) {
+    detachAppendedSpringBones(sharedSkeleton, prepared.appendedBones);
+    if (prepared.ownsGeometry) prepared.geometry.dispose();
+    if (working.geometry !== prepared.geometry && working.geometry !== sourceGeometry) {
+      working.geometry.dispose();
+    }
+    throw error;
+  }
+
+  if (prepared.ownsGeometry && working.geometry !== prepared.geometry) {
+    prepared.geometry.dispose();
+  }
+  mesh.geometry = working.geometry;
+  mesh.bindMode = AttachedBindMode;
+  mesh.bind(sharedSkeleton, mesh.bindMatrix);
+
+  let detached = false;
+  return {
+    geometry: mesh.geometry,
+    appliedFit: prepared.appliedFit,
+    appendedBones: prepared.appendedBones,
+    activeSpringJointNames: prepared.activeSpringJointNames,
+    detach() {
+      if (detached) return;
+      detached = true;
+      detachAppendedSpringBones(sharedSkeleton, prepared.appendedBones);
+      if (mesh.geometry !== sourceGeometry) {
+        mesh.geometry.dispose();
+        mesh.geometry = sourceGeometry;
+      }
+      mesh.skeleton = sourceSkeleton;
+    },
+  };
+}
+
+/**
  * Compute the rigid socket local offset matrix for 1-GLB forehead accessories
  * directly from active hairstyle clearance metadata (for use with `RigidSocketBatch`).
+ * When `baseAssetId` is supplied and `clearance.headFits[baseAssetId]` exists, scales and
+ * shifts the offset to match the shared head fit.
  */
-export function resolveHairClearanceOffset(clearance?: HairClearanceMetadata | null): Matrix4 {
+export function resolveHairClearanceOffset(
+  clearance?: HairClearanceMetadata | null,
+  baseAssetId?: string,
+): Matrix4 {
   const matrix = new Matrix4();
   if (!clearance) return matrix;
   const offset = clearance.foreheadOffsetM;
-  const x = offset && Number.isFinite(offset[0]) ? offset[0] : 0;
-  const y = offset && Number.isFinite(offset[1]) ? offset[1] : 0;
-  const z = offset && Number.isFinite(offset[2]) ? offset[2] : 0;
+  let x = offset && Number.isFinite(offset[0]) ? offset[0] : 0;
+  let y = offset && Number.isFinite(offset[1]) ? offset[1] : 0;
+  let z = offset && Number.isFinite(offset[2]) ? offset[2] : 0;
+  const fit = baseAssetId && clearance.headFits ? clearance.headFits[baseAssetId] : undefined;
+  if (fit) {
+    if (isValidVec3Tuple(fit.scale)) {
+      x *= fit.scale[0];
+      y *= fit.scale[1];
+      z *= fit.scale[2];
+    }
+    if (isValidVec3Tuple(fit.offsetM)) {
+      x += fit.offsetM[0];
+      y += fit.offsetM[1];
+      z += fit.offsetM[2];
+    }
+  }
   const pitch = typeof clearance.foreheadPitchRad === 'number' && Number.isFinite(clearance.foreheadPitchRad)
     ? clearance.foreheadPitchRad
     : 0;
@@ -202,6 +817,130 @@ function hairSettings(m: AvatarHairMaterial): AvatarHairMaterialOptions {
   };
 }
 
+function isHairFlowTexture(tex: Texture | null | undefined, hint: unknown): tex is Texture {
+  if (!tex) return false;
+  if (typeof hint === 'string' && hint.length > 0) {
+    return !tex.name || tex.name === hint || /^hair_flow\b|flow/i.test(tex.name);
+  }
+  return /^hair_flow\b|_flow$/i.test(tex.name);
+}
+
+function isHairDepthTexture(tex: Texture | null | undefined, hint: unknown): tex is Texture {
+  if (!tex) return false;
+  if (typeof hint === 'string' && hint.length > 0) {
+    return !tex.name || tex.name === hint || /^hair_depth\b|depth/i.test(tex.name);
+  }
+  return /^hair_depth\b|hair.*depth|_depth$/i.test(tex.name);
+}
+
+interface ResolvedHairMaps {
+  readonly map?: Texture | null;
+  readonly normalMap?: Texture | null;
+  readonly ormMap?: Texture | null;
+  readonly tintMaskMap?: Texture | null;
+  readonly flowMap?: Texture | null;
+  readonly depthMap?: Texture | null;
+  readonly depthMapChannels?: 'r' | 'rgb';
+  readonly inferredCardAlpha?: { readonly alphaMode: 'mask'; readonly alphaCutoff: number };
+  readonly detected: boolean;
+}
+
+/**
+ * Extract flowMap (hair_flow) and depthMap (hair_depth) cleanly from glTF MeshStandardMaterial
+ * slots and material extras/userData without texture.clone(), preventing hair_flow from being
+ * misinterpreted as a tangent normalMap or hair_depth (B=strandId) as an ORM metalnessMap.
+ */
+function resolveHairSourceMaps(
+  material: SkinnedMesh['material'],
+  hairOptions?: AvatarHairMaterialOptions,
+): ResolvedHairMaps {
+  const base = pbrMaps(material);
+  if (material instanceof AvatarHairMaterial) {
+    return {
+      ...base,
+      flowMap: material.flowMap,
+      depthMap: material.depthMap,
+      depthMapChannels: material.depthMapChannels,
+      detected: Boolean(material.flowMap || material.depthMap),
+    };
+  }
+  const pbr = material as Partial<MeshStandardMaterial>;
+  const meta = (pbr.userData ?? {}) as Record<string, unknown>;
+  const flowHint = meta.flowMap;
+  const depthHint = meta.depthMap;
+
+  let flowMap: Texture | null | undefined;
+  let normalMap = base.normalMap;
+  if (flowHint instanceof Texture) {
+    flowMap = flowHint;
+    if (normalMap === flowMap) normalMap = null;
+  } else if (isHairFlowTexture(pbr.normalMap, flowHint)) {
+    flowMap = pbr.normalMap;
+    normalMap = null;
+  }
+
+  let depthMap: Texture | null | undefined;
+  let ormMap = base.ormMap;
+  if (depthHint instanceof Texture) {
+    depthMap = depthHint;
+    if (ormMap === depthMap) ormMap = null;
+  } else {
+    for (const candidate of [pbr.aoMap, pbr.roughnessMap, pbr.metalnessMap]) {
+      if (isHairDepthTexture(candidate, depthHint)) {
+        depthMap = candidate;
+        if (ormMap === depthMap) ormMap = null;
+        break;
+      }
+    }
+  }
+
+  const metaChannels = meta.depthMapChannels === 'r' || meta.depthMapChannels === 'rgb'
+    ? meta.depthMapChannels
+    : undefined;
+  const detected = Boolean(flowMap || depthMap);
+  const inferredCardAlpha = hairOptions?.alphaMode === undefined
+    && detected
+    && typeof pbr.alphaTest === 'number'
+    && pbr.alphaTest > 0
+    ? { alphaMode: 'mask' as const, alphaCutoff: pbr.alphaTest }
+    : undefined;
+
+  return {
+    map: base.map,
+    normalMap,
+    ormMap,
+    tintMaskMap: 'tintMaskMap' in base ? base.tintMaskMap : undefined,
+    ...(flowMap !== undefined ? { flowMap } : {}),
+    ...(depthMap !== undefined ? { depthMap } : {}),
+    ...(metaChannels !== undefined ? { depthMapChannels: metaChannels } : {}),
+    ...(inferredCardAlpha ? { inferredCardAlpha } : {}),
+    detected,
+  };
+}
+
+function realisticHeadSettings(m: AvatarMaterial): Partial<AvatarMaterialOptions> {
+  return {
+    skinSssStrength: m.uSkinSssStrength.value,
+    ...(m.skinLutMap ? { skinLutMap: m.skinLutMap } : {}),
+    ...(m.microPoreMap ? {
+      microPoreMap: m.microPoreMap,
+      microPoreTiling: m.uMicroPoreTiling.value,
+      microPoreStrength: m.uMicroPoreStrength.value,
+    } : {}),
+    ...(m.microPoreMaskMap ? { microPoreMaskMap: m.microPoreMaskMap } : {}),
+    ...(m.wrinkleMap ? {
+      wrinkleMap: m.wrinkleMap,
+      wrinkleWeights: m.uWrinkleWeights.value,
+      wrinkleStrength: m.uWrinkleStrength.value,
+      wrinkleChannelOrder: m.wrinkleChannelOrder,
+    } : {}),
+    ...(m.cosmeticDecalMap ? {
+      cosmeticDecalMap: m.cosmeticDecalMap,
+      cosmeticMarkUvOffset: m.uFacialMarkUvOffset.value,
+    } : {}),
+  };
+}
+
 function adaptPbr(material: SkinnedMesh['material'], options: AvatarMaterialOptions) {
   const pbr = material as Partial<MeshStandardMaterial>;
   const live = material instanceof AvatarMaterial ? material : null;
@@ -211,9 +950,19 @@ function adaptPbr(material: SkinnedMesh['material'], options: AvatarMaterialOpti
     ...(live && {
       celStrength: live.uCelStrength, faceCenter: live.uFaceCenter.value,
       faceRadii: live.uFaceRadii.value, faceNormalBlend: live.uFaceNormalBlend.value, ...palette(live),
+      ...realisticHeadSettings(live),
     }),
     ...options,
   });
+  if (live && options.skinDetails === undefined && options.skinUndertone === undefined) {
+    result.uSkinUndertone.value = live.uSkinUndertone.value;
+    result.uFreckles.value = live.uFreckles.value;
+    result.uLipTintColor.value.copy(live.uLipTintColor.value);
+    result.uLipTintStrength.value = live.uLipTintStrength.value;
+    result.uEyeAccentStrength.value = live.uEyeAccentStrength.value;
+    result.uBlushStrength.value = live.uBlushStrength.value;
+    result.uFacialMarkIndex.value = live.uFacialMarkIndex.value;
+  }
   if (!Array.isArray(material)) {
     result.vertexColors = material.vertexColors;
     result.side = material.side;
@@ -307,6 +1056,9 @@ export function bakeAvatar(input: AvatarBakeInput): BakedAvatar {
     const hairIndex = hairIndices[0] ?? -1;
     const hairPart = hairIndex >= 0 ? parts[hairIndex] : undefined;
     const hairMat = hairPart?.mesh.material instanceof AvatarHairMaterial ? hairPart.mesh.material : undefined;
+    if (hairPart) {
+      ensureHairProxyNormalAttribute(hairPart.mesh.geometry);
+    }
     if (hairIndex === 0 && hairMat && hairMat.alphaMode !== 'opaque') {
       throw new Error('Body cannot use alpha hair cards');
     }
@@ -469,6 +1221,7 @@ export function bakeAvatar(input: AvatarBakeInput): BakedAvatar {
       const committedHair = hairPart.mesh.clone(false) as SkinnedMesh<BufferGeometry, AvatarHairMaterial>;
       committedHair.name = 'Hair_Cards';
       committedHair.visible = true;
+      ensureHairProxyNormalAttribute(committedHair.geometry);
       if (hairPart.mesh.morphTargetDictionary) {
         committedHair.morphTargetDictionary = { ...hairPart.mesh.morphTargetDictionary };
       }
@@ -546,10 +1299,15 @@ interface MountedPart extends AvatarPart {
   source: ReturnType<typeof sourceState>;
   convert?: (positions: Float32Array) => void;
   visible: boolean;
+  appendedSpringBones?: Bone[];
 }
 
-function detach({ mesh, source }: MountedPart): void {
+function detach(part: MountedPart, sharedSkeleton?: Skeleton): void {
+  const { mesh, source, appendedSpringBones } = part;
   mesh.removeFromParent();
+  if (appendedSpringBones?.length && sharedSkeleton) {
+    detachAppendedSpringBones(sharedSkeleton, appendedSpringBones);
+  }
   if (mesh.geometry !== source.geometry) mesh.geometry.dispose();
   if (mesh.material !== source.material && mesh.material instanceof AvatarMaterial) mesh.material.dispose();
   const { inverse, mask, ...props } = source;
@@ -573,16 +1331,290 @@ export class AvatarLiveRig {
   private combinedMask = 0;
   private committed?: BakedAvatar;
   private committedTraitRelocation = false;
+  private headPoseNormals?: PoseCorrectNormalsUpdater;
+  private headPoseNormalsMesh?: SkinnedMesh;
+  private headAge01 = DEFAULT_PROPORTIONS.age01;
+  private targetHairTuck: HairHeadgearTuckState = { hatTuck: 0, goggleTuck: 0, hideHair: false };
+  private currentHatTuck = 0;
+  private currentGoggleTuck = 0;
+  private _baseAssetId?: string;
 
-  constructor(sharedSkeleton: Skeleton, root: Object3D = new Group()) {
+  constructor(sharedSkeleton: Skeleton, root: Object3D = new Group(), options: { baseAssetId?: string } = {}) {
     this.sharedSkeleton = sharedSkeleton;
     this.root = root;
+    this._baseAssetId = options.baseAssetId;
     validateSkeleton(sharedSkeleton);
     for (const bone of sharedSkeleton.bones) if (!bone.parent) root.add(bone);
   }
 
+  get baseAssetId(): string | undefined { return this._baseAssetId; }
+  setBaseAssetId(assetId: string | undefined): void { this._baseAssetId = assetId; }
+
   get parts(): ReadonlyMap<string, AvatarPart> { return this.mounted; }
   get hideRegionMask(): number { return this.combinedMask; }
+  get hairTuckState(): HairHeadgearTuckState {
+    return {
+      hatTuck: this.currentHatTuck,
+      goggleTuck: this.currentGoggleTuck,
+      hideHair: this.targetHairTuck.hideHair,
+    };
+  }
+
+  private activeHeadMesh(): SkinnedMesh | undefined {
+    return this.committed?.head ?? this.mounted.get('head')?.mesh;
+  }
+
+  private disposeHeadPoseNormals(): void {
+    this.headPoseNormals?.dispose();
+    this.headPoseNormals = undefined;
+    this.headPoseNormalsMesh = undefined;
+  }
+
+  private ensureHeadPoseNormals(head = this.activeHeadMesh()): PoseCorrectNormalsUpdater | undefined {
+    if (!head) {
+      this.disposeHeadPoseNormals();
+      return undefined;
+    }
+    if (this.headPoseNormals && this.headPoseNormalsMesh === head) {
+      return this.headPoseNormals;
+    }
+    this.disposeHeadPoseNormals();
+    const geometry = head.geometry;
+    const position = geometry.getAttribute('position');
+    const normal = geometry.getAttribute('normal');
+    const morphs = geometry.morphAttributes;
+    if (
+      !position || !normal || normal.count !== position.count
+      || !morphs.position?.length
+      || morphs.normal?.length
+      || 'tangent' in morphs
+    ) {
+      return undefined;
+    }
+    this.headPoseNormals = new PoseCorrectNormalsUpdater(head);
+    this.headPoseNormalsMesh = head;
+    return this.headPoseNormals;
+  }
+
+  /** Lazily attach and return the PoseCorrectNormalsUpdater for the active Explorer Head mesh. */
+  getHeadPoseNormalsUpdater(): PoseCorrectNormalsUpdater | undefined {
+    return this.ensureHeadPoseNormals();
+  }
+
+  /**
+   * Update Explorer Head expression normals (<= 0.5 ms when weights change, 0 ms no-op idle)
+   * and sync AvatarMaterial uWrinkleWeights when expression channels change.
+   */
+  updateHeadExpressionNormals(epsilon = 1e-4): boolean {
+    const head = this.activeHeadMesh();
+    if (!head) return false;
+    const updater = this.ensureHeadPoseNormals(head);
+    const updated = updater ? updater.update(head.morphTargetInfluences, epsilon) : false;
+    if (updated && head.material instanceof AvatarMaterial) {
+      head.material.updateWrinkleWeights(head.morphTargetInfluences, this.headAge01, head.morphTargetDictionary);
+    }
+    return updated;
+  }
+
+  /**
+   * Write ARKit-52 expression weights onto the active Explorer Head mesh, sync AvatarMaterial
+   * uWrinkleWeights (combining ARKit channels with age01), and refresh pose-correct normals.
+   */
+  setArkitWeights(
+    weights: ArkitWeightsInput,
+    options: { age01?: number; epsilon?: number; merge?: boolean; updateNormals?: boolean } = {},
+  ): boolean {
+    const head = this.activeHeadMesh();
+    if (!head) return false;
+    if (options.age01 !== undefined) this.headAge01 = clamp01(options.age01);
+    const influences = head.morphTargetInfluences;
+    const dict = head.morphTargetDictionary;
+    if (influences && influences.length > 0) {
+      if (weights && (Array.isArray(weights) || ArrayBuffer.isView(weights) || typeof (weights as ArrayLike<number>).length === 'number')) {
+        const arr = weights as ArrayLike<number>;
+        const limit = Math.min(arr.length, influences.length);
+        for (let i = 0; i < limit; i++) {
+          influences[i] = clamp01(arr[i] ?? 0);
+        }
+        if (!options.merge) {
+          for (let i = limit; i < influences.length; i++) influences[i] = 0;
+        }
+      } else {
+        if (!options.merge) {
+          for (let i = 0; i < influences.length; i++) influences[i] = 0;
+        }
+        if (weights && typeof weights === 'object') {
+          const rec = weights as Readonly<Partial<Record<string, number>>>;
+          for (const [name, value] of Object.entries(rec)) {
+            if (value === undefined) continue;
+            const idx = dict?.[name] ?? (ARKIT_INDEX as Readonly<Record<string, number>>)[name];
+            if (idx !== undefined && idx >= 0 && idx < influences.length) {
+              influences[idx] = clamp01(value);
+            }
+          }
+        }
+      }
+    }
+    if (head.material instanceof AvatarMaterial) {
+      head.material.updateWrinkleWeights(influences ?? weights, this.headAge01, dict);
+    }
+    if (options.updateNormals === false) return false;
+    return this.updateHeadExpressionNormals(options.epsilon);
+  }
+
+  /** Apply skinDetails (undertone, freckles, lip/eye/blush, facialMark) and age01 onto Explorer Head. */
+  applySkinDetails(details?: Partial<AvatarSkinDetails>, age01?: number): boolean {
+    if (age01 !== undefined) this.headAge01 = clamp01(age01);
+    const head = this.activeHeadMesh();
+    if (!head || !(head.material instanceof AvatarMaterial)) return false;
+    head.material.applySkinDetails(details, age01);
+    head.material.updateWrinkleWeights(head.morphTargetInfluences, this.headAge01, head.morphTargetDictionary);
+    return true;
+  }
+
+  private applyHairTuckWeightsToMeshes(): void {
+    const hairPart = this.mounted.get('hair');
+    const liveHair = hairPart?.mesh;
+    if (liveHair) {
+      setHairHatTuck(liveHair, this.currentHatTuck);
+      setHairGoggleTuck(liveHair, this.currentGoggleTuck);
+      if (this.committed) {
+        hairPart.visible = !this.targetHairTuck.hideHair;
+      } else {
+        liveHair.visible = !this.targetHairTuck.hideHair;
+      }
+    }
+    if (this.committed?.hairCards) {
+      setHairHatTuck(this.committed.hairCards, this.currentHatTuck);
+      setHairGoggleTuck(this.committed.hairCards, this.currentGoggleTuck);
+      this.committed.hairCards.visible = !this.targetHairTuck.hideHair;
+    }
+  }
+
+  /**
+   * Drive both hatTuck (helmet_explorer + hairMode 'tuck') and goggleTuck (goggles_forehead),
+   * cleanly returning to 0 when headgear is unequipped (0 permanent dent).
+   */
+  setHairTuck(
+    input?: HairHeadgearTuckInput | null,
+    options: { smooth?: boolean } = {},
+  ): HairHeadgearTuckState {
+    this.targetHairTuck = resolveHairHeadgearTuck(input);
+    if (!options.smooth) {
+      this.currentHatTuck = this.targetHairTuck.hatTuck;
+      this.currentGoggleTuck = this.targetHairTuck.goggleTuck;
+    }
+    this.applyHairTuckWeightsToMeshes();
+    return this.hairTuckState;
+  }
+
+  /** Smoothly ease current hatTuck/goggleTuck weights toward their target headgear state. */
+  stepHairTuck(dt: number, responseHz = 14): boolean {
+    const step = Number.isFinite(dt) && dt > 0 ? dt : 0;
+    const rate = Number.isFinite(responseHz) && responseHz > 0 ? responseHz : 14;
+    const alpha = step > 0 ? 1 - Math.exp(-rate * step) : 1;
+    const ease = (current: number, target: number): number => {
+      const next = current + (target - current) * alpha;
+      return Math.abs(target - next) <= 1e-4 ? target : next;
+    };
+    const nextHat = ease(this.currentHatTuck, this.targetHairTuck.hatTuck);
+    const nextGoggle = ease(this.currentGoggleTuck, this.targetHairTuck.goggleTuck);
+    const changed = nextHat !== this.currentHatTuck || nextGoggle !== this.currentGoggleTuck;
+    this.currentHatTuck = nextHat;
+    this.currentGoggleTuck = nextGoggle;
+    if (changed) this.applyHairTuckWeightsToMeshes();
+    return changed;
+  }
+
+  /**
+   * Apply live AvatarRecipe appearance settings (shaderMode/celStrength, palette, skinDetails,
+   * age01 wrinkles, and headgear hatTuck/goggleTuck) onto mounted and committed meshes in place.
+   */
+  applyRecipe(
+    recipe: Partial<Pick<AvatarRecipe, 'shaderMode' | 'celStrength' | 'palette' | 'skinDetails' | 'proportions' | 'wearables'>>,
+  ): void {
+    const celValue = recipe.celStrength !== undefined
+      ? clamp01(recipe.celStrength)
+      : recipe.shaderMode !== undefined
+        ? (recipe.shaderMode === 'cel' ? 1 : 0)
+        : undefined;
+    if (celValue !== undefined) {
+      for (const { mesh } of this.mounted.values()) {
+        if (mesh.material instanceof AvatarMaterial) mesh.material.uCelStrength.value = celValue;
+      }
+      if (this.committed) {
+        this.committed.bodyWearables.material.uCelStrength.value = celValue;
+        if (this.committed.head.material instanceof AvatarMaterial) {
+          this.committed.head.material.uCelStrength.value = celValue;
+        }
+        if (this.committed.hairCards) {
+          this.committed.hairCards.material.uCelStrength.value = celValue;
+        }
+      }
+    }
+
+    if (recipe.palette) {
+      const pal = recipe.palette;
+      const head = this.activeHeadMesh();
+      if (head?.material instanceof AvatarMaterial && head.material.tintMode === 'head-skin-iris') {
+        head.material.uTintR.value.set(pal.skinHex);
+        head.material.uTintG.value.set(pal.irisHex);
+        head.material.uTintStrength.value = 1;
+      }
+      const hairMeshes = [this.mounted.get('hair')?.mesh, this.committed?.hairCards];
+      for (const hairMesh of hairMeshes) {
+        if (hairMesh?.material instanceof AvatarHairMaterial) {
+          if (hairMesh.material.tintMaskMap) {
+            hairMesh.material.uTintR.value.set(pal.hairHex);
+            hairMesh.material.uTintStrength.value = 1;
+          } else {
+            hairMesh.material.color.set(pal.hairHex);
+          }
+        }
+      }
+      const bodyMats = [
+        this.mounted.get('body')?.mesh.material,
+        this.committed?.bodyWearables.material,
+      ];
+      for (const mat of bodyMats) {
+        if (mat instanceof AvatarMaterial) {
+          mat.uUnmaskedTintColor.value.set(pal.skinHex);
+          if (mat.tintMaskMap) {
+            mat.uTintR.value.set(pal.suitPrimaryHex);
+            if (pal.suitSecondaryHex) mat.uTintG.value.set(pal.suitSecondaryHex);
+            mat.uTintB.value.set(pal.suitAccentHex);
+            if (pal.metalTrimHex) mat.uTintA.value.set(pal.metalTrimHex);
+          }
+        }
+      }
+    }
+
+    const rawProps = recipe.proportions;
+    const age01 = rawProps?.age01 !== undefined
+      ? clamp01(rawProps.age01)
+      : rawProps?.age !== undefined
+        ? clamp01((rawProps.age - 0.15) / 0.70)
+        : undefined;
+    if (recipe.skinDetails !== undefined || age01 !== undefined) {
+      const details = recipe.skinDetails !== undefined ? sanitizeSkinDetails(recipe.skinDetails) : undefined;
+      if (details !== undefined) {
+        this.applySkinDetails(details, age01);
+      } else if (age01 !== undefined) {
+        this.headAge01 = age01;
+        const head = this.activeHeadMesh();
+        if (head?.material instanceof AvatarMaterial) {
+          head.material.updateWrinkleWeights(head.morphTargetInfluences, this.headAge01, head.morphTargetDictionary);
+        }
+      }
+    }
+
+    if (recipe.wearables) {
+      this.setHairTuck({
+        headAccessory: recipe.wearables.headAccessory,
+        hairMode: recipe.wearables.hairMode,
+      });
+    }
+  }
 
   mount(slot: string, mesh: SkinnedMesh, options: AvatarMountOptions = {}): void {
     if (!slot) throw new Error('Expected a named avatar slot');
@@ -602,12 +1634,51 @@ export class AvatarLiveRig {
       for (let i = 0; i < region.count; i++) validateRegion(region.getX(i));
     }
     // Prepare independent streams before touching the incoming mesh or the old slot.
-    const staged = new SkinnedMesh(source.geometry, source.material);
+    const groom = source.material instanceof AvatarHairMaterial ? source.material : undefined;
+    const isHairSlot = slot === 'hair' || Boolean(options.hair) || Boolean(groom);
+    const previousSprings = new Set<Bone>(previous?.appendedSpringBones ?? []);
+    const retainedBones: Bone[] = [];
+    const retainedInverses: Matrix4[] = [];
+    for (let i = 0; i < this.sharedSkeleton.bones.length; i++) {
+      const bone = this.sharedSkeleton.bones[i]!;
+      if (previousSprings.has(bone)) continue;
+      retainedBones.push(bone);
+      retainedInverses.push(this.sharedSkeleton.boneInverses[i]!);
+    }
+
+    const preparedHair = isHairSlot
+      ? prepareSharedHairBind(
+        source.geometry,
+        source.skeleton,
+        retainedBones,
+        retainedInverses,
+        {
+          baseAssetId: options.baseAssetId ?? this._baseAssetId,
+          clearance: options.hairClearance,
+          headFit: options.headFit,
+          appendSpringChains: options.appendSpringChains,
+        },
+        readMeshClearance(mesh),
+      )
+      : null;
+
+    const staged = new SkinnedMesh(preparedHair ? preparedHair.geometry : source.geometry, source.material);
     staged.name = mesh.name;
     staged.skeleton = source.skeleton;
     staged.bindMatrix.copy(mesh.bindMatrix);
     const convert = options.sourceToRest && fitGarmentRestPose(staged, options.sourceToRest);
-    bindShared(staged, this.sharedSkeleton);
+    try {
+      bindShared(staged, preparedHair ? preparedHair.remappedSkeleton : this.sharedSkeleton);
+    } catch (error) {
+      if (preparedHair?.ownsGeometry) preparedHair.geometry.dispose();
+      if (staged.geometry !== source.geometry && staged.geometry !== preparedHair?.geometry) {
+        staged.geometry.dispose();
+      }
+      throw error;
+    }
+    if (preparedHair?.ownsGeometry && staged.geometry !== preparedHair.geometry) {
+      preparedHair.geometry.dispose();
+    }
     if (options.cage && !convert) {
       const attr = staged.geometry.getAttribute('position');
       const position = new Float32BufferAttribute(attr.count * 3, 3);
@@ -615,10 +1686,12 @@ export class AvatarLiveRig {
       if (staged.geometry === source.geometry) staged.geometry = staged.geometry.clone();
       staged.geometry.setAttribute('position', position);
     }
+    const hasProxy = ensureHairProxyNormalAttribute(staged.geometry);
     const needsMask = slot === 'body' && region &&
       (!(source.material instanceof AvatarMaterial) || !source.material.maskNode);
-    const groom = source.material instanceof AvatarHairMaterial ? source.material : undefined;
-    if (options.hair || (groom && options.textures)) {
+    const hairMaps = resolveHairSourceMaps(source.material, options.hair);
+    const autoHair = slot === 'hair' && !groom && (hairMaps.detected || hasProxy);
+    if (options.hair || autoHair || (groom && options.textures)) {
       const body = this.mounted.get('body')?.mesh.material;
       const pbr = source.material as Partial<MeshStandardMaterial>;
       const cel = groom?.uCelStrength ?? (body instanceof AvatarMaterial ? body.uCelStrength : undefined);
@@ -627,24 +1700,58 @@ export class AvatarLiveRig {
         celStrength: options.hair?.mode ? undefined : cel,
         ...(groom && hairSettings(groom)),
         ...(source.material instanceof AvatarMaterial && !options.hair?.tints && palette(source.material)),
-        ...pbrMaps(source.material), ...options.hair, ...options.textures,
+        ...(hairMaps.inferredCardAlpha ?? {}),
+        map: hairMaps.map,
+        normalMap: hairMaps.normalMap,
+        ormMap: hairMaps.ormMap,
+        tintMaskMap: hairMaps.tintMaskMap,
+        ...(hairMaps.flowMap !== undefined ? { flowMap: hairMaps.flowMap } : {}),
+        ...(hairMaps.depthMap !== undefined ? { depthMap: hairMaps.depthMap } : {}),
+        ...(hairMaps.depthMapChannels !== undefined ? { depthMapChannels: hairMaps.depthMapChannels } : {}),
+        ...options.hair, ...options.textures,
       });
       staged.material.vertexColors = pbr.vertexColors ?? false;
-    } else if (!groom && (needsMask || options.textures || (options.tintMode && (!(source.material instanceof AvatarMaterial) || source.material.tintMode !== options.tintMode)))) {
+    } else if (!groom && (
+      needsMask || options.textures || options.head
+      || (options.tintMode && (!(source.material instanceof AvatarMaterial) || source.material.tintMode !== options.tintMode))
+    )) {
       staged.material = adaptPbr(source.material, {
         ...(options.tintMode ? { tintMode: options.tintMode } : {}),
+        ...(options.head ?? {}),
         ...(options.textures ?? {}),
       });
     }
     this.resumeEditing();
-    if (previous) detach(previous);
+    if (slot === 'head') this.disposeHeadPoseNormals();
+    if (previous) detach(previous, this.sharedSkeleton);
+    if (preparedHair && preparedHair.appendedBones.length > 0) {
+      for (let i = 0; i < preparedHair.appendedBones.length; i++) {
+        const bone = preparedHair.appendedBones[i]!;
+        const parent = preparedHair.appendedParents[i]!;
+        parent.add(bone);
+        this.sharedSkeleton.bones.push(bone);
+        this.sharedSkeleton.boneInverses.push(preparedHair.appendedInverses[i]!);
+      }
+      syncSkeletonBufferSize(this.sharedSkeleton);
+    }
     mesh.geometry = staged.geometry;
     mesh.material = staged.material;
     mesh.bindMode = AttachedBindMode;
     mesh.bind(this.sharedSkeleton, mesh.bindMatrix);
-    if (convert) Object.assign(mesh, { boundingBox: null, boundingSphere: null });
-    this.mounted.set(slot, { ...options, mesh, source, sourceToRest: undefined, convert, visible: mesh.visible });
+    if (convert || preparedHair) Object.assign(mesh, { boundingBox: null, boundingSphere: null });
+    this.mounted.set(slot, {
+      ...options,
+      mesh,
+      source,
+      sourceToRest: undefined,
+      convert,
+      visible: mesh.visible,
+      ...(preparedHair?.appendedBones.length ? { appendedSpringBones: preparedHair.appendedBones } : {}),
+    });
     this.root.add(mesh);
+    if (slot === 'hair' && (this.currentHatTuck > 0 || this.currentGoggleTuck > 0 || this.targetHairTuck.hideHair)) {
+      this.applyHairTuckWeightsToMeshes();
+    }
     this.refreshWearableMask();
   }
 
@@ -652,16 +1759,18 @@ export class AvatarLiveRig {
     const part = this.mounted.get(slot);
     if (!part) return;
     this.resumeEditing();
+    if (slot === 'head') this.disposeHeadPoseNormals();
     this.mounted.delete(slot);
-    detach(part);
+    detach(part, this.sharedSkeleton);
     this.refreshWearableMask();
     return part.mesh;
   }
 
   /** Release editor-owned streams and materials. The caller retains ownership of rig and source assets. */
   dispose(): void {
+    this.disposeHeadPoseNormals();
     this.resumeEditing();
-    for (const part of this.mounted.values()) detach(part);
+    for (const part of this.mounted.values()) detach(part, this.sharedSkeleton);
     this.mounted.clear();
     this.manualMask = this.wearableMask = this.combinedMask = 0;
   }
@@ -727,6 +1836,7 @@ export class AvatarLiveRig {
       ...options, body, hideRegionMask: this.manualMask,
       head: head.mesh, wearables, skeleton: this.sharedSkeleton, root: options.root ?? this.root,
     });
+    this.disposeHeadPoseNormals();
     if (this.committed) this.committed.dispose();
     else for (const part of this.mounted.values()) {
       part.visible = part.mesh.visible;
@@ -735,11 +1845,15 @@ export class AvatarLiveRig {
     this.committed = result;
     this.committedTraitRelocation = Boolean(result.traitBake && (options.relocateTraitBones ?? true));
     this.root.add(result.group);
+    if (result.hairCards && (this.currentHatTuck > 0 || this.currentGoggleTuck > 0 || this.targetHairTuck.hideHair)) {
+      this.applyHairTuckWeightsToMeshes();
+    }
     return result;
   }
 
   resumeEditing(): void {
     if (!this.committed) return;
+    this.disposeHeadPoseNormals();
     this.committed.dispose();
     this.committed = undefined;
     if (this.committedTraitRelocation) {

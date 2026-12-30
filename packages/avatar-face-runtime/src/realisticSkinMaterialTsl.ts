@@ -1,15 +1,21 @@
 import {
-  ClampToEdgeWrapping, Color, DataTexture, LinearFilter, LinearSRGBColorSpace, Matrix4,
-  MeshStandardMaterial, RGBAFormat, UnsignedByteType, Vector2, Vector3, Vector4,
+  Color, Matrix4, MeshStandardMaterial, Vector2, Vector3, Vector4,
   type ColorRepresentation, type LightingModelDirectInput, type Material, type Node, type NodeBuilder, type Texture, type TextureNode,
 } from 'three/webgpu';
 import {
   D_GGX, F_Schlick, Fn, V_GGX_SmithCorrelated, ambientOcclusion, cameraViewMatrix, diffuseContribution,
   dot, float, ivec2, materialNormal, mix, normalMap, normalView, normalViewGeometry, normalWorld,
-  overrideNode, positionGeometry, positionView, positionViewDirection, positionWorld, roughness, smoothstep,
+  overrideNode, positionViewDirection, positionWorld, roughness, smoothstep,
   specularColorBlended, specularF90, texture, textureLoad, textureSize, uniform, uv, vec2, vec3, vec4,
 } from 'three/tsl';
 import { StudioLightingModel, StudioStandardNodeMaterial, assertTextureFormat } from './avatarMaterialNodes.ts';
+import {
+  computeSkinCurvature, createPreIntegratedSkinLutTexture, getSharedPreIntegratedSkinLutTexture,
+  sampleMicroPoreDetail, samplePreIntegratedSkinLut, sampleWrinkleDetail,
+  type WrinkleChannelOrder,
+} from './skinShadingNodes.ts';
+
+export { createPreIntegratedSkinLutTexture, getSharedPreIntegratedSkinLutTexture };
 
 /** World units are meters. The projection uses WebGPU depth in [0, 1]. */
 export interface RimDepthTransmissionConfig {
@@ -87,71 +93,7 @@ function validateMaps(options: RealisticSkinMaterialOptions): void {
   }
 }
 
-const LUT_SIZE = 64;
-const MIN_RADIUS_MM = 2.5;
 const FULL_LIP_GLOSS = 0.42;
-let sharedSkinLut: DataTexture | undefined;
-
-// GPU Gems 3, ch. 14, skin diffusion fit. Each row is variance (mm^2) and RGB energy.
-const profile = [
-  [0.0064, 0.233, 0.455, 0.649],
-  [0.0484, 0.100, 0.336, 0.344],
-  [0.187,  0.118, 0.198, 0.000],
-  [0.567,  0.113, 0.007, 0.007],
-  [1.99,   0.358, 0.004, 0.000],
-  [7.41,   0.078, 0.000, 0.000],
-] as const;
-
-/** Penner / FaceWorks ring integral. Stores the full linear response, with no albedo baked in. */
-export function createPreIntegratedSkinLutTexture(): DataTexture {
-  // Pair opposite arc offsets. The Gaussian kernel is independent of both axes.
-  const step = 0.08;
-  const kernel = Array.from({ length: 128 }, (_, i) => {
-    const mm = (i + 0.5) * step;
-    let r = 0, g = 0, b = 0;
-    for (const [variance, red, green, blue] of profile) {
-      const mass = step * Math.exp(-0.5 * mm * mm / variance) / Math.sqrt(2 * Math.PI * variance);
-      r += mass * red;
-      g += mass * green;
-      b += mass * blue;
-    }
-    return { mm, r, g, b, cos: 0, sin: 0 };
-  });
-  const bytes = new Uint8Array(LUT_SIZE * LUT_SIZE * 4);
-  let offset = 0;
-  for (let y = 0; y < LUT_SIZE; y++) {
-    const curvature = y / (LUT_SIZE - 1) / MIN_RADIUS_MM;
-    for (const tap of kernel) {
-      const angle = tap.mm * curvature;
-      tap.cos = angle > Math.PI ? 0 : Math.cos(angle);
-      tap.sin = angle > Math.PI ? 0 : Math.sin(angle);
-    }
-    for (let x = 0; x < LUT_SIZE; x++) {
-      const nl = 2 * x / (LUT_SIZE - 1) - 1;
-      const tangent = Math.sqrt(1 - nl * nl);
-      let r = 0, g = 0, b = 0;
-      for (const tap of kernel) {
-        const a = nl * tap.cos, h = tangent * tap.sin;
-        const light = Math.max(0, a + h) + Math.max(0, a - h);
-        r += light * tap.r;
-        g += light * tap.g;
-        b += light * tap.b;
-      }
-      bytes[offset++] = Math.round(r * 255);
-      bytes[offset++] = Math.round(g * 255);
-      bytes[offset++] = Math.round(b * 255);
-      bytes[offset++] = 255;
-    }
-  }
-  const lut = new DataTexture(bytes, LUT_SIZE, LUT_SIZE, RGBAFormat, UnsignedByteType);
-  lut.name = 'PreIntegratedSkin';
-  lut.magFilter = lut.minFilter = LinearFilter;
-  lut.wrapS = lut.wrapT = ClampToEdgeWrapping;
-  lut.colorSpace = LinearSRGBColorSpace;
-  lut.generateMipmaps = false;
-  lut.needsUpdate = true;
-  return lut;
-}
 
 // Use Three's distribution and correlated Smith visibility for both lobes,
 // sharing the same safely normalized half vector and dielectric Fresnel.
@@ -160,13 +102,6 @@ function ggx(alpha: Node<'float'>, dotNH: Node<'float'>, dotNL: Node<'float'>, d
   const distribution = D_GGX({ alpha, dotNH }) as Node as Node<'float'>;
   const visibility = V_GGX_SmithCorrelated({ alpha, dotNL, dotNV }) as Node as Node<'float'>;
   return distribution.mul(visibility);
-}
-
-// Reorient tangent-space detail by the shortest rotation from +Z to the base.
-function reorient(base: Node<'vec3'>, detail: Node<'vec3'>) {
-  const t = base.add(vec3(0, 0, 1));
-  const u = detail.mul(vec3(-1, -1, 1));
-  return t.mul(dot(t, u)).sub(u.mul(t.z)).normalize();
 }
 
 function dimensions(map: TextureNode) {
@@ -204,46 +139,37 @@ function detailNodes(skin: RealisticSkinMaterial, packed: Node<'vec4'>, lips: No
   let tangent = vec3(base.xy.mul(scale), base.z.max(1e-4)).normalize();
   let creaseShade: Node<'float'> | undefined;
   if (skin.wrinkleMap) {
-    // Character-left is +X in bind space. Blend through the nose bridge
-    // to keep the central brow and forehead continuous on asymmetric poses.
-    const side = smoothstep(-0.018, 0.018, positionGeometry.x).mul(2).sub(1);
-    const bias = skin.uWrinkleAsymmetry;
-    const weights = skin.uWrinkleWeights.sub(bias.abs()).add(bias.mul(side)).clamp();
-    const mask = texture(skin.wrinkleMap, uv());
-    const center = dot(mask, weights);
-    const dx = dot(texture(skin.wrinkleMap, uv().add(vec2(1 / 128, 0))), weights).sub(center);
-    const dy = dot(texture(skin.wrinkleMap, uv().add(vec2(0, 1 / 128))), weights).sub(center);
-    // A high signal is a depression. Its positive gradient tilts the normal inward.
-    const strength = skin.uWrinkleStrength.clamp();
-    const crevice = center.clamp().mul(strength);
-    // RNM is linear in the detail vector up to its final normalization.
-    tangent = reorient(tangent, vec3(vec2(dx, dy).mul(strength), 1));
-    surfaceRoughness = surfaceRoughness.add(crevice.mul(0.12));
-    ao = ao.mul(crevice.mul(0.36).oneMinus());
-    // Indirect AO alone gets lost under the key. Keep the diffuse shadow
-    // inside the crease, with a linear response to each live ARKit weight.
-    creaseShade = dot(mask.pow2(), weights).clamp().mul(strength).mul(0.4).oneMinus();
+    const wrinkle = sampleWrinkleDetail({
+      wrinkleMap: skin.wrinkleMap,
+      weights: skin.uWrinkleWeights,
+      strength: skin.uWrinkleStrength,
+      baseTangent: tangent,
+      asymmetry: skin.uWrinkleAsymmetry,
+    });
+    tangent = wrinkle.tangent;
+    surfaceRoughness = surfaceRoughness.add(wrinkle.roughnessDelta);
+    ao = ao.mul(wrinkle.aoFactor);
+    creaseShade = wrinkle.creaseShade ?? undefined;
   }
   // Keep a branch of the graph before the pore lookup. A zero strength
   // uniform alone still samples the tile and evaluates its gradients and RNM.
   const withoutPores = { ao, surfaceRoughness, normal: normalMap(tangent.mul(0.5).add(0.5)) };
   if (skin.microPoreMap) {
-    const tiled = uv().mul(skin.uMicroPoreTiling.max(0.01));
-    // Use unwrapped gradients so mip selection remains continuous at tile seams
-    // even with a clamp sampler. Never change a borrowed texture's sampler.
-    const pores = texture(skin.microPoreMap, tiled.fract()).grad(tiled.dFdx(), tiled.dFdy());
-    const footprint = tiled.fwidth().mul(dimensions(pores));
-    const resolved = smoothstep(1, 7, footprint.x.max(footprint.y)).oneMinus();
     const eyelids = smoothstep(0.45, 0.72, packed.b).mul(smoothstep(0.24, 0.47, packed.a));
     const zone = skin.microPoreMaskMap ? texture(skin.microPoreMaskMap, uv()).r
       : smoothstep(0.2, 0.38, packed.g).mul(smoothstep(0.13, 0.46, packed.r))
         .mul(lips.oneMinus()).mul(eyelids.oneMinus());
-    const amount = skin.uMicroPoreStrength.clamp().mul(zone).mul(resolved);
-    const xy = pores.rg.mul(2).sub(1).mul(amount);
-    const detail = vec3(xy, dot(xy, xy).oneMinus().max(1e-5).sqrt());
-    tangent = reorient(tangent, detail);
-    ao = ao.mul(mix(float(1), pores.b, amount.mul(skin.uCavityStrength.clamp())));
-    surfaceRoughness = surfaceRoughness.add(pores.a.mul(amount).mul(0.10));
+    const pores = sampleMicroPoreDetail({
+      microPoreMap: skin.microPoreMap,
+      tiling: skin.uMicroPoreTiling,
+      strength: skin.uMicroPoreStrength,
+      baseTangent: tangent,
+      zoneMask: zone,
+      cavityStrength: skin.uCavityStrength,
+    });
+    tangent = pores.tangent;
+    ao = ao.mul(pores.aoFactor);
+    surfaceRoughness = surfaceRoughness.add(pores.roughnessDelta);
     return { ao, surfaceRoughness, creaseShade, withoutPores, normal: normalMap(tangent.mul(0.5).add(0.5)) };
   }
   return { ...withoutPores, creaseShade };
@@ -303,8 +229,7 @@ function skinSurface(skin: RealisticSkinMaterial, packed: Node<'vec4'>) {
   // Pore detail belongs to the specular normal, not the curvature estimate.
   const tint = skin.uSssTint.rgb.clamp();
   const wrap = skin.uSssWrap.clamp();
-  const curvature = normalViewGeometry.fwidth().length().div(positionView.fwidth().length().max(1e-6))
-    .mul(MIN_RADIUS_MM / 1000 / 0.42).mul(wrap).clamp();
+  const curvature = computeSkinCurvature(wrap);
   const weight = packed.b.mul(skin.uSssStrength.clamp());
   // Keep the original channels for lip detection and oral shading. As the
   // coating dries, attenuate only lip oil and merge its lobe into the base.
@@ -355,10 +280,8 @@ export class RealisticSkinLightingModel extends StudioLightingModel {
       f0: specularColorBlended, f90: specularF90, dotVH: dot(v, h).clamp(),
     }) as Node as Node<'vec3'>;
 
-    const lutUV = vec2(nl.mul(0.5).add(0.5), s.curvature);
-    // The endpoint samples are at texel centers. This LUT has only level zero.
-    const lut = texture(skin.skinLutMap, lutUV.mul((LUT_SIZE - 1) / LUT_SIZE).add(0.5 / LUT_SIZE), 0);
-    const cosine = mix(vec3(nl.clamp()), lut.rgb, s.weight);
+    const lutRgb = samplePreIntegratedSkinLut(skin.skinLutMap, nl, s.curvature);
+    const cosine = mix(vec3(nl.clamp()), lutRgb, s.weight);
     const backlit = dot(l.negate(), v).clamp();
     let rim = nl.negate().clamp().mul(backlit.pow2().mul(backlit));
     if (s.rim) {
@@ -445,6 +368,7 @@ export class RealisticSkinMaterial extends StudioStandardNodeMaterial {
   readonly microPoreMap: Texture | null;
   readonly microPoreMaskMap: Texture | null;
   readonly wrinkleMap: Texture | null;
+  readonly wrinkleChannelOrder: WrinkleChannelOrder = 'portrait';
   readonly diffuseNormal = mix(normalViewGeometry, normalView, this.uDiffuseNormalBlend.clamp())
     .normalize().toVar('skinDiffuseNormal');
   lipZone!: Node<'float'>;
@@ -461,7 +385,7 @@ export class RealisticSkinMaterial extends StudioStandardNodeMaterial {
     this.map = options.map ?? null;
     this.normalMap = options.normalMap ?? null;
     this.ormSssMap = options.ormSssMap ?? null;
-    this.skinLutMap = options.skinLutMap ?? (sharedSkinLut ??= createPreIntegratedSkinLutTexture());
+    this.skinLutMap = options.skinLutMap ?? getSharedPreIntegratedSkinLutTexture();
     this.microPoreMap = options.microPoreMap ?? null;
     this.microPoreMaskMap = options.microPoreMaskMap ?? null;
     this.wrinkleMap = options.wrinkleMap ?? null;

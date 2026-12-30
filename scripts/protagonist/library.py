@@ -5,6 +5,7 @@ import json
 import shutil
 import tempfile
 import tomllib
+from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -209,7 +210,7 @@ def manifest(folder, reports):
             }
         )
     text = "Legacy-compatible" if legacy else "Athletic " + kind
-    return {
+    entry = {
         "id": key,
         "category": "base",
         "version": "1.0.0",
@@ -238,6 +239,11 @@ def manifest(folder, reports):
         },
     }
 
+    from realism import attach
+
+    attach(entry, folder.parent / "face_maps")
+    return entry
+
 
 def copy_checked(src, dst):
     dst.parent.mkdir(exist_ok=True, parents=True)
@@ -252,8 +258,12 @@ def copy_checked(src, dst):
 
 
 def install(work, reports):
+    from realism import BASES, SHARED, SIZES, attach, bake
+
+    face_maps = work / "face_maps"
+    bake(face_maps)
     entries = {}
-    plans = []
+    plans = [(p, LIBRARY / SHARED / p.name) for p in (face_maps / f"head_{key}.ktx2" for key in SIZES)]
     for kind, tiers in reports.items():
         folder = work / kind
         json_file(folder / "rest_pose.json", rest_pose(folder))
@@ -275,6 +285,19 @@ def install(work, reports):
     path = LIBRARY / "catalog.json"
     snapshot = path.read_bytes()
     catalog = json.loads(snapshot)
+    # A single-base rebuild can still replace the shared texture payloads.
+    # Keep every registered consumer on the same digests and UV contract.
+    for key in BASES:
+        if key in entries or key not in catalog["assets"]:
+            continue
+        entry = deepcopy(catalog["assets"][key])
+        attach(entry, face_maps)
+        if entry != catalog["assets"][key]:
+            entries[key] = entry
+            staged = face_maps / key / "manifest.json"
+            staged.parent.mkdir(exist_ok=True)
+            json_file(staged, entry)
+            plans.append((staged, LIBRARY / "bases" / key / "manifest.json"))
     changed = any(catalog["assets"].get(k) != v for k, v in entries.items())
     catalog["assets"].update(entries)
     if changed:

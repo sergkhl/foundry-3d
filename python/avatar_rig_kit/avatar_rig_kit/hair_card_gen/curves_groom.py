@@ -33,11 +33,13 @@ from ._geometry import (
 __all__ = [
     "HAIR_NODE_ASSETS",
     "EncodedStrands",
+    "Lock",
     "MicroStrand",
     "build_groom_cards",
     "clear_micro_strands",
     "create_hair_curves",
     "encode_micro_strands",
+    "hierarchical_clumps",
     "new_hair_curves",
     "read_hair_curves",
 ]
@@ -401,6 +403,286 @@ def build_groom_cards(
         mesh = build_hair_cards(cards, scalp, columns=columns)
         meshes[region] = _dress(mesh, cards, scalp, clearance)
     return meshes
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class Lock:
+    """Parent guide, strand family, roll, and spring group in the authored groom."""
+
+    guide: HairGuide
+    lane: int
+    chain: int
+    profile: str = "v"
+    bank: float = 0.0
+    frame_origin: ArrayLike | None = None
+    protected: bool = False
+
+
+def _subclumps(parent, index, scalp, rng):
+    guide = parent.guide
+    # Parent, main child, counter-lock, and a wisp split from the main
+    # child. A fifth child grows off the wisp to break up the silhouette.
+    long = guide.region in ("frame", "drape", "feather", "part", "loc", "front_loc")
+    center = resample_guide(_check_guide(guide), 96 if long else 48)
+    # Fair the centre line before transporting frames. Otherwise very
+    # small bumps in a shrinkwrapped path grow into angular strip edges.
+    for _ in range(21 if long else 5):
+        center[1:-1] = (center[:-2] + 2 * center[1:-1] + center[2:]) * 0.25
+    t = np.linspace(0, 1, len(center))
+    axis = unit(np.gradient(center, axis=0))
+    origin = scalp.center if parent.frame_origin is None else parent.frame_origin
+    across, normal = bishop_frames(axis, unit(center - origin))
+    paths = [center]
+    sign = rng.choice((-1.0, 1.0))
+    for layer in range(guide.layers):
+        lane = (parent.lane, min(parent.lane + 1, 3), 3, 4, 5, 5)[layer]
+        width = guide.width * (1.0, 0.64, 0.47, 0.30, 0.23, 0.18)[layer]
+        profile = parent.profile if layer == 0 else "v"
+        phase = rng.uniform(-np.pi, np.pi)
+        if layer:
+            ancestor = (0, 0, 0, 1, 3, 2)[layer]
+            base = paths[ancestor]
+            # Each generation inherits curvature from its parent. The
+            # tip can curl away independently but its root stays seated.
+            turn = (-1 if layer % 2 == 0 else 1) * sign
+            spread = turn * (0.22 + 0.069 * np.sin(8 * t + phase))
+            off = guide.width * (1.0 if layer < 3 else 0.59) * spread
+            height = (0.00195 + 0.00096 * layer) * (1 + 0.37 * np.sin(6 * t + phase))
+            offset = across * off[:, None] + normal * height[:, None]
+            if parent.profile != "v":
+                offset *= 0.62
+            for _ in range(3):
+                offset[1:-1] = 0.25 * (offset[:-2] + 2 * offset[1:-1] + offset[2:])
+            p = base + offset * smooth(0, 0.33, t)[:, None]
+            if lane >= 4:
+                p += (normal * 0.004 + turn * across * 0.003) * smooth(0.32, 1, t)[:, None]
+            paths.append(p)
+        roll = parent.bank + rng.uniform(-0.11, 0.11) + 0.13 * np.sin(5 * t + phase)
+        if profile == "tube":
+            roll += (4.5 if guide.region in ("loc", "front_loc") else 1.27) * t
+        if profile == "cross":
+            roll += 4.7 * t
+        yield CardGuide(
+            paths[layer],
+            width,
+            lane,
+            roll,
+            guide.region,
+            layer,
+            profile,
+            chain=parent.chain,
+            parent=index,
+            frame_origin=parent.frame_origin,
+            protected=parent.protected,
+        )
+
+
+def _sample_card(card, segments, scalp, *, long):
+    path = card.points
+    delta = np.diff(path, axis=0)
+    turn = np.linalg.norm(np.diff(unit(delta), axis=0), axis=1)
+    # Spend the next span where the tangent turns most, especially
+    # through the crown-to-temple bend and around cylindrical tips.
+    length = np.r_[0, np.cumsum(np.linalg.norm(delta, axis=1))]
+    winding = card.region in ("part", "frame", "drape", "feather", "front_loc", "loc")
+    bend_weight = 0.046 if winding else 0.018
+    arc = length + bend_weight * np.r_[0, np.cumsum(np.maximum(np.r_[0, turn], np.r_[turn, 0]))]
+    rows = np.linspace(0, arc[-1], segments + 1)
+    if card.seated_rows > 1:
+        # Keep real physical spacing at the visible hairline in both LODs.
+        # A 300 mm loc cannot use the same fractional root fade as a wisp.
+        lead = [0, 0.0075, 0.017, 0.030] if card.region == "front_loc" else [0, 0.0075]
+        first = np.interp(lead, length, arc)
+        rows[: len(first)] = first
+        rows[len(first) - 1 :] = np.linspace(first[-1], arc[-1], len(rows) - len(first) + 1)
+    if card.region in ("loc", "front_loc") and card.profile == "tube":
+        fixed = 3 if card.region == "front_loc" else 0
+        shoulder = np.interp(length[-1] - 0.0065, length, arc)
+        rows[fixed:-1] = np.linspace(rows[fixed], shoulder, len(rows) - fixed - 1)
+    p = np.column_stack([np.interp(rows, arc, v) for v in path.T])
+    roll = np.interp(rows, arc, card.twist)
+    t = np.interp(rows, arc, length) / length[-1]
+    if (
+        card.region in ("drape", "nape", "temple", "loc", "part", "frame", "feather")
+        and card.profile != "tube"
+    ):
+        # Blend toward a horizontal normal as the curtain clears the jaw.
+        # Filter the roll through the entire bend, including the handoff
+        # from the spherical crown to the long sides.
+        tangent = unit(np.gradient(p, axis=0))
+        _, proxy = scalp.project(p)
+        side, up = bishop_frames(tangent, proxy)
+        x, y, z = (p - scalp.center).T
+        horizontal = unit(np.column_stack((x, np.zeros_like(y), z)))
+        yaw = np.unwrap(np.arctan2((horizontal * side).sum(1), (horizontal * up).sum(1)))
+        yaw -= np.rint(yaw[np.argmin(abs(y))] / (2 * np.pi)) * (2 * np.pi)
+        roll += smooth(0.068, -0.038, y) * yaw
+        for _ in range(4):
+            roll[1:-1] = 0.25 * (roll[:-2] + 2 * roll[1:-1] + roll[2:])
+    root, end, start = 0.31, 0.12, 0.58
+    if card.region in ("base", "temple", "nape", "ear", "drape"):
+        root, end, start = 0.44, 0.21, 0.61
+    if card.region in ("hairline", "inner"):
+        root, end, start = 0.25, 0.16, 0.71
+    if card.region in ("part", "frame", "feather"):
+        root, end, start = 0.25, 0.18, 0.55
+    if card.region in ("earline", "occipital", "seam"):
+        root, end, start = 0.53, 0.47, 0.85
+    if card.region == "curl":
+        end, start = 0.16, 0.68
+    if card.region in ("loc", "front_loc"):
+        root, end, start = 0.26, 0.22, 0.949
+    if card.region == "knot":
+        start = 0.86
+    growth = 0.13 if card.region in ("part", "frame", "loc", "front_loc") else 0.20
+    # Overlap the long locks before they crest. The swept cut keeps its
+    # narrower parting and the same card allocation at both tiers.
+    if long and card.region in ("frame", "part"):
+        root, growth = 0.41, 0.063
+    taper = (root + (1 - root) * smooth(0, growth, t)) * (1 - (1 - end) * smooth(start, 1, t))
+    if card.region == "hairline":
+        taper[1] = min(taper[1], 0.45)
+    # Minimum strip width along the final span is proportional to its
+    # length, independent of the LOD. This avoids sliver triangles.
+    chord = np.linalg.norm(np.diff(p, axis=0), axis=1)
+    taper = np.maximum(taper, np.maximum(np.r_[0, chord], np.r_[chord, 0]) * 0.05 / card.width)
+    return replace(card, points=p, twist=roll, taper=taper)
+
+
+def _mobile_keep(card, index, long):
+    """Boundary identity takes priority over optional interior layers."""
+    if card.protected:
+        return True
+    if card.layer:
+        return not long and index % 4 == 0
+    if card.profile == "cross":
+        return index % 4 == 0
+    stride = {"drape": 3, "fly": 4, "sweep": 3, "under": 2}
+    if card.region in stride:
+        return index % stride[card.region] == 0
+    if card.region == "base":
+        return index % (3 if long else 5) != 1
+    if card.region == "curl" and card.profile != "tube":
+        return index % 3 != 2
+    return True
+
+
+def _crest_strip(card):
+    """The narrow overlaps on the crest share the protected parting region."""
+    return card.region == "seam" and card.width < 0.014
+
+
+def _profile(card, mobile, long):
+    # Single quads suffice across a narrow wisp. Reserve camber for
+    # broad visible locks and the strap contact strip in both tiers.
+    if card.profile == "tube" and card.region in ("front_loc", "loc"):
+        return replace(card, sides=4 if mobile else 5)
+    if card.profile != "v" or card.region == "brush":
+        return card
+    fine = card.lane >= 4 or card.region in ("inner", "baby", "hairline", "ear", "underfringe", "occipital")
+    if _crest_strip(card):
+        # Narrow longitudinal strips spend their triangles along the
+        # arc of the crown instead of adding a third transverse vertex.
+        return replace(card, profile="flat")
+    if long and mobile and card.region == "fringe":
+        return replace(card, profile="flat")
+    if card.region == "drape" and card.width < 0.020:
+        return replace(card, profile="flat")
+    if fine or (mobile and card.region in ("nape", "temple", "base", "drape", "earline", "seam", "under")):
+        return replace(card, profile="flat")
+    return card
+
+
+def _minimum(card, mobile, long):
+    """Whole rows reserved before dividing the remaining curvature budget."""
+    if card.region == "brush":
+        return 20 if mobile else 31
+    if card.region == "earline":
+        return 11 if mobile else 14
+    if card.region == "occipital":
+        return 10
+    if card.region == "seam":
+        return 27 if _crest_strip(card) else 10
+    if long and card.region == "fringe":
+        return 4 if card.lane < 4 else 6
+    if card.region == "front_loc":
+        return 14
+    if card.region == "loc":
+        return 11 if card.profile == "tube" else 7
+    if card.region == "frame":
+        return 10
+    if card.region in ("part", "frame", "drape", "feather"):
+        return 8
+    if card.region in ("base", "nape") and card.lane == 0:
+        return 6
+    if card.region in ("inner", "hairline"):
+        return 5
+    if card.profile == "tube":
+        return 6
+    return 3
+
+
+def hierarchical_clumps(locks, scalp, budget, *, mobile=False, seed=31603):
+    """Reserve the complete perimeter before simplifying interior fill and allocating rows."""
+    rng = np.random.default_rng(seed)
+    groups = [list(_subclumps(lock, i, scalp, rng)) for i, lock in enumerate(locks)]
+    cards = []
+    costs = []
+    long = any(group[0].region in ("drape", "loc") for group in groups)
+    counts = {}
+    focus = {
+        "brush": 0,
+        "temple": 0.57,
+        "ear": 0.52,
+        "earline": 0.3,
+        "nape": 0.55,
+        "occipital": 0.3,
+        "hairline": 0.54,
+        "inner": 0.62,
+        "base": 0.77,
+        "seam": 0.9,
+        "part": 1.65,
+        "frame": 2.74,
+        "feather": 1.48,
+        "fringe": 1.18,
+        "drape": 1.03,
+        "knot": 1.45,
+        "curl": 1.45,
+        "loc": 1.34,
+        "front_loc": 2.25,
+    }
+    for group in groups:
+        for card in group:
+            family = (card.region, card.profile, card.layer, card.lane if card.region == "fly" else 0)
+            index = counts.get(family, 0)
+            counts[family] = index + 1
+            if mobile and not _mobile_keep(card, index, long):
+                continue
+            card = _profile(card, mobile, long)
+            cards.append(card)
+            delta = np.diff(card.points, axis=0)
+            length = np.linalg.norm(delta, axis=1).sum()
+            bend = np.linalg.norm(np.diff(unit(delta), axis=0), axis=1).sum()
+            importance = (length + 0.026 * bend) ** 0.87
+            if card.region == "curl" and card.profile == "tube":
+                importance *= 1.46
+            costs.append(importance * focus.get(card.region, 1.0) * (1.0 if card.lane <= 2 else 0.83))
+    cost = np.asarray(costs)
+    step = np.array([card.triangles_per_span for card in cards])
+    lower = np.array([_minimum(card, mobile, long) for card in cards])
+    if not len(cards) or lower @ step > budget or not cost.any():
+        raise ValueError(f"Insufficient triangle budget for the authored guides ({lower @ step} > {budget})")
+    exact = (budget - lower @ step) * cost / (cost @ step)
+    segments = lower + np.floor(exact).astype(int)
+    spare = budget - segments @ step
+    # Largest remainder, respecting the distinct span costs of wisps,
+    # cambered strips, three-sided curls and the rounder loc profiles.
+    while spare >= step.min():
+        priority = np.where(step <= spare, lower + exact - segments, -np.inf)
+        i = priority.argmax()
+        segments[i] += 1
+        spare -= step[i]
+    return [_sample_card(card, n, scalp, long=long) for card, n in zip(cards, segments, strict=True)]
 
 
 # Exactly four and two little-endian GPU words respectively. Offsets count
