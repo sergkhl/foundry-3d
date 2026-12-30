@@ -31,12 +31,17 @@ from avatar_motion_rig.control_rig import (
 )
 
 
-def _import(path, *, rootless=False, roll=0.0):
+def _import(path, *, rootless=False, roll=0.0, jawless=False):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     assert "FINISHED" in bpy.ops.import_scene.gltf(filepath=str(path))
     arm = next(o for o in bpy.context.scene.objects if o.type == "ARMATURE")
     assert set(CORE_BONES) <= set(arm.data.bones.keys())
-    assert len([b for b in arm.data.bones if b.name.endswith("Twist")]) == 4
+    # The reference bind carries the four arm rolls. The 64-joint
+    # canonical bind adds both upper and lower leg rolls on each side.
+    arm_rolls = {f"{side}{part}ArmTwist" for side in ("left", "right") for part in ("Upper", "Lower")}
+    leg_rolls = {f"{side}{part}LegTwist" for side in ("left", "right") for part in ("Upper", "Lower")}
+    twists = {b.name for b in arm.data.bones if b.name.endswith("Twist")}
+    assert twists in (arm_rolls, arm_rolls | leg_rolls)
     bpy.context.view_layer.objects.active = arm
     arm.select_set(True)
     bpy.ops.object.mode_set(mode="EDIT")
@@ -45,6 +50,10 @@ def _import(path, *, rootless=False, roll=0.0):
     spring.parent = bones["head"]
     spring.head = spring.parent.tail
     spring.tail = spring.head + spring.parent.vector * 0.5
+    # Select the 55-bone core for the core-only wire-format scenarios.
+    # The canonical asset also supports a 56th animation channel (jaw).
+    if (jawless or rootless) and "jaw" in bones:
+        bones.remove(bones["jaw"])
     if rootless:
         # Model a 52-joint rootless canonical VRM-Core rig with rolled bind bones.
         for remove in ("root", "leftEye", "rightEye"):
@@ -122,7 +131,7 @@ def _check_wire_fk(glb, clip, arm, reference):
 
 
 def wave(path, tmp, out):
-    arm = _import(path)
+    arm = _import(path, jawless=True)
     rig = ControlRig.attach(arm)
     assert rig.def_bones == CORE_BONES
     assert set(HAND_SHAPES) == {
@@ -260,7 +269,7 @@ def rootless(path, tmp):
 
 def sparse(path, tmp):
     """A jaw-less avatar can play a one-frame subset with only implicit root motion."""
-    arm = _import(path)
+    arm = _import(path, jawless=True)
     height = arm.data.bones["hips"].head_local.z
     clip = AvatarClip(
         clip_name="pose",

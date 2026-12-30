@@ -6,7 +6,8 @@ import {
 import schema from '../../../../contracts/avatar-recipe.schema.json' with { type: 'json' };
 import {
   BODY_BONE_BOUNDS, CANONICAL_AVATAR_ARCHETYPE, CANONICAL_HAIRSTYLE_IDS, CANONICAL_TRAIT_IDS,
-  DEFAULT_AVATAR_RECIPE, DEFAULT_BODY_BONES, DEFAULT_PROPORTIONS, PROPORTION_BOUNDS, isCanonicalHairstyleId,
+  DEFAULT_AVATAR_RECIPE, DEFAULT_BODY_BONES, DEFAULT_PROPORTIONS, MODULAR_BODY_TRAIT_IDS,
+  MODULAR_TRAIT_IDS, PROPORTION_BOUNDS, isCanonicalHairstyleId,
   parseAvatarRecipe, parseAvatarRecipeOrDefault, sanitizeBodyBones, sanitizeProportions,
   type AvatarRecipe,
 } from '../avatarRecipe.ts';
@@ -14,7 +15,7 @@ import { createAvatarMaterial } from '../avatarMaterialTsl.ts';
 import { AvatarHairMaterial } from '../hairMaterialTsl.ts';
 import { AvatarProportionSolver } from '../proportionSolver.ts';
 import {
-  AvatarTraitApplier, commitBakeTraits, parseTraitBasis, serializeTraitBasis,
+  AvatarTraitApplier, CANONICAL_F3DT_SOCKETS, commitBakeTraits, parseTraitBasis, serializeTraitBasis,
   type AvatarTraitBasis, type AvatarTraitEntry,
 } from '../traitBasis.ts';
 import { VrmCoreSolver } from '../vrmCoreSolver.ts';
@@ -856,4 +857,169 @@ describe('F3DT body-volume separation and single-owner relocation state machine'
     body.geometry.dispose();
     headMesh.geometry.dispose();
   });
+
+  it.each(['protagonist-masculine', 'protagonist-feminine'] as const)(
+    'separates modular-19 build volume from skeletal scaling and preserves < 1e-5 preview vs post-commit parity across all 7 sockets, 3 facial joints, and Cel ellipsoid (%s)',
+    assetId => {
+      const { scene, skeleton, bone, head, forehead, baseHeightM } = rig();
+      const jaw = Object.assign(new Bone(), { name: 'jaw' });
+      jaw.position.set(0, -0.025, 0.045);
+      head.add(jaw);
+
+      const socketHead = Object.assign(new Group(), { name: 'Socket_Head' });
+      socketHead.position.set(0, 0.01, 0);
+      const socketHeadTop = Object.assign(new Group(), { name: 'Socket_HeadTop' });
+      socketHeadTop.position.set(0, 0.21, 0);
+      const socketEyeBridge = Object.assign(new Group(), { name: 'Socket_EyeBridge' });
+      socketEyeBridge.position.set(0, 0.065, 0.089);
+      head.add(socketHead, socketHeadTop, socketEyeBridge);
+
+      const socketChest = Object.assign(new Group(), { name: 'Socket_Chest' });
+      socketChest.position.set(0, 0.085, 0.125);
+      const socketBack = Object.assign(new Group(), { name: 'Socket_Back' });
+      socketBack.position.set(0, 0.085, -0.102);
+      const socketWaist = Object.assign(new Group(), { name: 'Socket_Waist' });
+      socketWaist.position.set(0, 0.075, 0);
+      bone('upperChest').add(socketChest, socketBack);
+      bone('hips').add(socketWaist);
+      scene.updateMatrixWorld(true);
+
+      const allSockets: Record<(typeof CANONICAL_F3DT_SOCKETS)[number], Object3D> = {
+        Socket_Head: socketHead,
+        Socket_HeadTop: socketHeadTop,
+        Socket_Forehead: forehead,
+        Socket_EyeBridge: socketEyeBridge,
+        Socket_Chest: socketChest,
+        Socket_Back: socketBack,
+        Socket_Waist: socketWaist,
+      };
+
+      const fullSkeleton = new Skeleton([...skeleton.bones, jaw]);
+      const originalInverses = fullSkeleton.boneInverses;
+      const savedInverses = originalInverses.map(m => m.clone());
+      const body = makeSimpleMesh('Body', fullSkeleton);
+      const headMesh = makeSimpleMesh('Head', fullSkeleton);
+      scene.add(body, headMesh);
+
+      const modularTraits: AvatarTraitEntry[] = MODULAR_TRAIT_IDS.map((name, idx): AvatarTraitEntry => ({
+        name,
+        scope: idx < MODULAR_BODY_TRAIT_IDS.length ? 'body' : 'face',
+        meshes: name === 'build'
+          ? { Body: { count: 1, scale: 0.025, indices: new Uint32Array([0]), deltas: new Float32Array([0.016, 0, 0.012]) } }
+          : name === 'faceArchetype_heroic'
+            ? { Head: { count: 1, scale: 0.015, indices: new Uint32Array([0]), deltas: new Float32Array([0.008, -0.003, 0.006]) } }
+            : {},
+        jointDeltas: name === 'eyeBrow_defined'
+          ? { leftEye: [0.003, 0.004, 0.002], rightEye: [-0.003, 0.004, 0.002] }
+          : name === 'jawChin_strong'
+            ? { jaw: [0, -0.005, 0.003] }
+            : {},
+        socketDeltas: name === 'build'
+          ? { Socket_Chest: [0, 0.004, 0.01], Socket_Back: [0, 0.002, -0.008], Socket_Waist: [0, -0.002, 0.006] }
+          : name === 'faceArchetype_heroic'
+            ? {
+              Socket_Head: [0, 0.003, 0.001],
+              Socket_HeadTop: [0, 0.005, 0],
+              Socket_Forehead: [0, 0.004, 0.003],
+              Socket_EyeBridge: [0, 0.002, 0.002],
+            }
+            : {},
+      }));
+      const basis = parseTraitBasis(serializeTraitBasis({
+        version: 1,
+        assetId,
+        tier: 'desktop',
+        quantization: 'float32',
+        meshes: { Body: { vertexCount: 3 }, Head: { vertexCount: 3 } },
+        traits: modularTraits,
+      }));
+      expect(basis.basisKind).toBe('modular-19');
+
+      const baseFaceCenter = new Vector3(0, 1.61, 0.01);
+      const baseFaceRadii = new Vector3(0.09, 0.12, 0.1);
+      const headMat = createAvatarMaterial({ mode: 'cel', faceCenter: baseFaceCenter, faceRadii: baseFaceRadii });
+      const solver = new AvatarProportionSolver(scene, {
+        baseHeightM,
+        skeleton: fullSkeleton,
+        traitBasis: basis,
+        headMaterials: [headMat],
+        baseFaceCenter,
+        baseFaceRadii,
+      });
+      expect(solver.isTraitBasisActive).toBe(true);
+
+      // Verify zero muscle/weight skeletal double-dipping on modular-19 bases.
+      solver.apply({ heightM: baseHeightM, muscle: 0, weight: 0 });
+      const lowChestX = scale(bone('upperChest')).x;
+      solver.apply({ heightM: baseHeightM, muscle: 1, weight: 1 });
+      expect(scale(bone('upperChest')).x).toBeCloseTo(lowChestX, 9);
+
+      const recipe: AvatarRecipe = {
+        ...DEFAULT_AVATAR_RECIPE,
+        bodyType: assetId === 'protagonist-feminine' ? 'feminine' : 'masculine',
+        heroAssetId: assetId,
+        proportions: {
+          ...DEFAULT_AVATAR_RECIPE.proportions,
+          heightM: 1.85,
+          build01: 0.9,
+          age01: 0.5,
+          muscle: 0.9,
+          weight: 0.9,
+        },
+        faceFeatures: {
+          faceArchetype: 'heroic',
+          eyeBrowVariant: 'defined',
+          noseVariant: 'broad',
+          jawChinVariant: 'strong',
+          lipVariant: 'full',
+        },
+      };
+
+      const applier = new AvatarTraitApplier(basis, { Body: body, Head: headMesh });
+      const preview = applier.applyPreview(recipe);
+      solver.apply(recipe, { traitResult: preview });
+
+      const previewWorld = {
+        leftEye: world(bone('leftEye')),
+        rightEye: world(bone('rightEye')),
+        jaw: world(jaw),
+        sockets: Object.fromEntries(CANONICAL_F3DT_SOCKETS.map(k => [k, world(allSockets[k])])),
+        faceCenter: headMat.uFaceCenter.value.clone(),
+        faceRadii: headMat.uFaceRadii.value.clone(),
+        eyeInverse: fullSkeleton.boneInverses[fullSkeleton.bones.indexOf(bone('leftEye'))]!.clone(),
+      };
+
+      // Commit directly from the AvatarRecipe: must match preview with < 1e-5 parity and zero double-relocation!
+      commitBakeTraits({ Body: body, Head: headMesh }, fullSkeleton, basis, recipe);
+      expect(solver.hasCommittedTraitRelocation).toBe(true);
+      expect(originalInverses).toEqual(savedInverses);
+
+      expect(world(bone('leftEye')).distanceTo(previewWorld.leftEye)).toBeLessThan(1e-5);
+      expect(world(bone('rightEye')).distanceTo(previewWorld.rightEye)).toBeLessThan(1e-5);
+      expect(world(jaw).distanceTo(previewWorld.jaw)).toBeLessThan(1e-5);
+      for (const sock of CANONICAL_F3DT_SOCKETS) {
+        expect(world(allSockets[sock]).distanceTo(previewWorld.sockets[sock]!)).toBeLessThan(1e-5);
+      }
+      expect(headMat.uFaceCenter.value.distanceTo(previewWorld.faceCenter)).toBeLessThan(1e-5);
+      expect(headMat.uFaceRadii.value.distanceTo(previewWorld.faceRadii)).toBeLessThan(1e-5);
+      expect(fullSkeleton.boneInverses[fullSkeleton.bones.indexOf(bone('leftEye'))]!.equals(previewWorld.eyeInverse)).toBe(true);
+
+      // Re-applying recipe after commit keeps identical < 1e-5 parity.
+      solver.apply(recipe);
+      for (const sock of CANONICAL_F3DT_SOCKETS) {
+        expect(world(allSockets[sock]).distanceTo(previewWorld.sockets[sock]!)).toBeLessThan(1e-5);
+      }
+
+      // Full reset clears committed modular trait relocation cleanly.
+      solver.reset({ clearCommittedTraits: true });
+      expect(solver.hasCommittedTraitRelocation).toBe(false);
+      expect(fullSkeleton.boneInverses).toBe(originalInverses);
+      expect(headMat.uFaceCenter.value).toEqual(baseFaceCenter);
+
+      applier.dispose();
+      body.geometry.dispose();
+      headMesh.geometry.dispose();
+      headMat.dispose();
+    },
+  );
 });

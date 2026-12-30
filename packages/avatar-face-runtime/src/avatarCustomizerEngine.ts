@@ -7,7 +7,10 @@ import {
   AvatarMaterial, createAvatarMaterial, type AvatarMaterialOptions, type AvatarSlotFactors, type AvatarTintMode,
 } from './avatarMaterialTsl.ts';
 import { AvatarHairMaterial, createAvatarHairMaterial, type AvatarHairMaterialOptions } from './hairMaterialTsl.ts';
-import { traitWeightsFromProportions, type AvatarProportions, type AvatarTraitId } from './avatarRecipe.ts';
+import {
+  traitWeightsForBasis,
+  type AvatarFaceFeatures, type AvatarProportions, type ModularTraitRecipeInput,
+} from './avatarRecipe.ts';
 import { type CageProjector, type TriangleIndices } from './cage.ts';
 import { fitGarmentRestPose, type RestPoseTransforms } from './garmentRestPose.ts';
 import { packCompressedArrayTexture } from './compressedLayers.ts';
@@ -54,12 +57,16 @@ export interface AvatarBakeOptions {
   /** Suit palette and surface overrides apply to the merged body. Explicit cel
    * and ellipsoid settings also style plain PBR heads. Custom head graphs are retained. */
   material?: Omit<AvatarMaterialOptions, 'slots' | 'liveRegions' | keyof AvatarTextureLayers>;
-  /** Optional 14-trait binary basis (F3DT) baked permanently into neutral Body/Head vertices on Commit. */
+  /** Optional F3DT binary trait basis (legacy-14 or modular-19) baked permanently into neutral Body/Head vertices on Commit. */
   traitBasis?: AvatarTraitBasis;
-  /** Explicit signed [-1, 1] weights for any subset of the 14 traits (takes precedence over `proportions`). */
+  /** Explicit trait weights (takes precedence over `recipe`, `proportions`, and `faceFeatures`). */
   traitWeights?: TraitWeightsInput;
-  /** Optional AvatarProportions converted to 14-trait weights when `traitBasis` is supplied without `traitWeights`. */
+  /** Optional full or partial AvatarRecipe automatically mapped to legacy-14 or modular-19 weights for `traitBasis`. */
+  recipe?: ModularTraitRecipeInput;
+  /** Optional AvatarProportions converted to trait weights when `traitBasis` is supplied without `traitWeights` or `recipe`. */
   proportions?: Partial<AvatarProportions>;
+  /** Optional curated AvatarFaceFeatures paired with `proportions` for modular-19 trait bases. */
+  faceFeatures?: Partial<AvatarFaceFeatures>;
   /** Relocate neutral bone/socket positions and clone/update skeleton.boneInverses when baking traits (default: true). */
   relocateTraitBones?: boolean;
   /** Optional single-owner relocation controller (e.g. AvatarProportionSolver) synchronized on Commit Bake. */
@@ -313,10 +320,20 @@ export function bakeAvatar(input: AvatarBakeInput): BakedAvatar {
     const head = splitHead(input.head, skeleton);
 
     let traitBake: TraitCommitBakeResult | undefined;
-    const resolvedTraitWeights: Readonly<Partial<Record<AvatarTraitId, number>>> | undefined =
-      input.traitBasis
-        ? (input.traitWeights ?? (input.proportions ? traitWeightsFromProportions(input.proportions) : {}))
-        : undefined;
+    const resolvedTraitWeights: TraitWeightsInput | undefined = input.traitBasis
+      ? (
+        input.traitWeights ?? (
+          input.recipe
+            ? traitWeightsForBasis(input.recipe, input.traitBasis.byName.keys())
+            : (input.proportions || input.faceFeatures)
+              ? traitWeightsForBasis(
+                { proportions: input.proportions, faceFeatures: input.faceFeatures },
+                input.traitBasis.byName.keys(),
+              )
+              : {}
+        )
+      )
+      : undefined;
 
     if (input.traitBasis && resolvedTraitWeights) {
       const traitBody = body.mesh.clone(false);

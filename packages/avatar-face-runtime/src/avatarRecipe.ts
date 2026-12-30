@@ -13,6 +13,14 @@ export const CANONICAL_BODY_TYPES = Object.freeze(['masculine', 'feminine'] as c
 export type AvatarBodyType = (typeof CANONICAL_BODY_TYPES)[number];
 export const DEFAULT_BODY_TYPE: AvatarBodyType = 'masculine';
 
+export const DEFAULT_LEGACY_BASE_ASSET_ID = 'protagonist-human' as const;
+export const CANONICAL_MODULAR_BASE_ASSET_IDS = Object.freeze({
+  masculine: 'protagonist-masculine',
+  feminine: 'protagonist-feminine',
+} as const);
+export type CanonicalModularBaseAssetId =
+  (typeof CANONICAL_MODULAR_BASE_ASSET_IDS)[AvatarBodyType];
+
 export const CANONICAL_FACE_ARCHETYPES = Object.freeze([
   'balanced',
   'angular',
@@ -129,6 +137,51 @@ const CANONICAL_TRAIT_SET: ReadonlySet<string> = new Set(CANONICAL_TRAIT_IDS);
 
 export function isCanonicalTraitId(value: unknown): value is AvatarTraitId {
   return typeof value === 'string' && CANONICAL_TRAIT_SET.has(value);
+}
+
+export const MODULAR_BODY_TRAIT_IDS = Object.freeze([
+  'build',
+  'age',
+] as const);
+
+export const MODULAR_FACE_TRAIT_IDS = Object.freeze([
+  'faceArchetype_angular',
+  'faceArchetype_soft',
+  'faceArchetype_sculpted',
+  'faceArchetype_heroic',
+  'faceArchetype_delicate',
+  'eyeBrow_arched',
+  'eyeBrow_hooded',
+  'eyeBrow_defined',
+  'nose_aquiline',
+  'nose_button',
+  'nose_broad',
+  'jawChin_square',
+  'jawChin_tapered',
+  'jawChin_strong',
+  'lip_full',
+  'lip_defined',
+  'lip_subtle',
+] as const);
+
+export const MODULAR_TRAIT_IDS = Object.freeze([
+  ...MODULAR_BODY_TRAIT_IDS,
+  ...MODULAR_FACE_TRAIT_IDS,
+] as const);
+
+export type ModularAvatarBodyTraitId = (typeof MODULAR_BODY_TRAIT_IDS)[number];
+export type ModularAvatarFaceTraitId = (typeof MODULAR_FACE_TRAIT_IDS)[number];
+export type ModularAvatarTraitId = (typeof MODULAR_TRAIT_IDS)[number];
+export type AnyAvatarTraitId = AvatarTraitId | ModularAvatarTraitId;
+
+const MODULAR_TRAIT_SET: ReadonlySet<string> = new Set(MODULAR_TRAIT_IDS);
+
+export function isModularTraitId(value: unknown): value is ModularAvatarTraitId {
+  return typeof value === 'string' && MODULAR_TRAIT_SET.has(value);
+}
+
+export function isAnyTraitId(value: unknown): value is AnyAvatarTraitId {
+  return isCanonicalTraitId(value) || isModularTraitId(value);
 }
 
 const CANONICAL_HAIRSTYLE_SET: ReadonlySet<string> = new Set(CANONICAL_HAIRSTYLE_IDS);
@@ -525,6 +578,129 @@ function piecewiseUnitTraitWeight(value: number): number {
   const raw = value >= 0.45 ? (value - 0.45) / 0.55 : (value - 0.45) / 0.45;
   const clamped = Math.max(-1, Math.min(1, raw));
   return clamped === 0 ? 0 : clamped;
+}
+
+export interface ResolveBaseAssetOptions {
+  /**
+   * Controls modular base resolution when `recipe.heroAssetId` is omitted or set to the
+   * legacy default (`protagonist-human`):
+   * - `undefined` (default): explicit `bodyType` (`masculine` | `feminine`) resolves to
+   *   `protagonist-masculine` / `protagonist-feminine`, while omitted `bodyType` falls
+   *   back to `protagonist-human` for full backward compatibility.
+   * - `true`: even recipes without an explicit `bodyType` resolve to the default modular
+   *   base (`protagonist-masculine`).
+   * - `false`: recipes without an explicit non-default `heroAssetId` stay on
+   *   `protagonist-human`.
+   */
+  preferModularBases?: boolean;
+}
+
+/**
+ * Resolve the canonical base asset ID for an AvatarRecipe.
+ *
+ * Precedence:
+ * 1. An explicit non-default `recipe.heroAssetId` (any non-empty ID other than
+ *    `protagonist-human`, e.g. `protagonist-feminine` or a custom hero ID) is returned as-is.
+ * 2. When `preferModularBases !== false`, an explicit `bodyType` maps `feminine` ->
+ *    `protagonist-feminine` and `masculine` -> `protagonist-masculine`.
+ * 3. When `bodyType` is omitted, `preferModularBases: true` selects the default modular base
+ *    (`protagonist-masculine`); otherwise this falls back to `protagonist-human`.
+ */
+export function resolveBaseAssetIdForRecipe(
+  recipe: Pick<AvatarRecipe, 'heroAssetId' | 'bodyType'> = {},
+  options: ResolveBaseAssetOptions = {},
+): string {
+  const explicitHero = typeof recipe.heroAssetId === 'string' ? recipe.heroAssetId.trim() : '';
+  if (explicitHero.length > 0 && explicitHero !== DEFAULT_LEGACY_BASE_ASSET_ID) {
+    return explicitHero;
+  }
+  if (options.preferModularBases === false) {
+    return DEFAULT_LEGACY_BASE_ASSET_ID;
+  }
+  if (recipe.bodyType === 'feminine') {
+    return CANONICAL_MODULAR_BASE_ASSET_IDS.feminine;
+  }
+  if (recipe.bodyType === 'masculine') {
+    return CANONICAL_MODULAR_BASE_ASSET_IDS.masculine;
+  }
+  if (options.preferModularBases === true) {
+    return CANONICAL_MODULAR_BASE_ASSET_IDS[DEFAULT_BODY_TYPE];
+  }
+  return DEFAULT_LEGACY_BASE_ASSET_ID;
+}
+
+export interface ModularTraitRecipeInput {
+  readonly proportions?: Partial<AvatarProportions>;
+  readonly faceFeatures?: Partial<AvatarFaceFeatures>;
+}
+
+/**
+ * Convert AvatarRecipe proportions and curated faceFeatures into weights for all
+ * 19 pre-authored modular sculpt traits:
+ * - `build` in [-1, 1]: `build01` (or fallback `(muscle + weight) * 0.5`) piecewise-linear centered at 0.45.
+ * - `age` in [0, 1]: `age01` (or fallback `(age - 0.15) / 0.70` clamped to [0, 1]).
+ * - 17 curated face variants: one-hot `1` for each selected non-default variant, `0` for all others
+ *   (default variants `balanced` / `neutral` / `straight` map to all `0`).
+ */
+export function modularTraitWeightsFromRecipe(
+  recipe: ModularTraitRecipeInput = {},
+): Record<ModularAvatarTraitId, number> {
+  const rawProps = isRecord(recipe.proportions) ? recipe.proportions : undefined;
+  const p = sanitizeProportions(rawProps);
+  const hasBuild01 = typeof rawProps?.build01 === 'number' && Number.isFinite(rawProps.build01);
+  const build01 = hasBuild01
+    ? bounded(rawProps.build01, PROPORTION_BOUNDS.build01, DEFAULT_PROPORTIONS.build01)
+    : (p.muscle + p.weight) * 0.5;
+  const build = piecewiseUnitTraitWeight(build01);
+
+  const hasAge01 = typeof rawProps?.age01 === 'number' && Number.isFinite(rawProps.age01);
+  const hasAge = typeof rawProps?.age === 'number' && Number.isFinite(rawProps.age);
+  const rawAge = hasAge01
+    ? bounded(rawProps.age01, PROPORTION_BOUNDS.age01, DEFAULT_PROPORTIONS.age01)
+    : hasAge
+      ? Math.max(0, Math.min(1, (p.age - 0.15) / 0.70))
+      : DEFAULT_PROPORTIONS.age01;
+  const age = rawAge === 0 ? 0 : rawAge;
+
+  const features = sanitizeFaceFeatures(recipe.faceFeatures);
+
+  return {
+    build,
+    age,
+    faceArchetype_angular: features.faceArchetype === 'angular' ? 1 : 0,
+    faceArchetype_soft: features.faceArchetype === 'soft' ? 1 : 0,
+    faceArchetype_sculpted: features.faceArchetype === 'sculpted' ? 1 : 0,
+    faceArchetype_heroic: features.faceArchetype === 'heroic' ? 1 : 0,
+    faceArchetype_delicate: features.faceArchetype === 'delicate' ? 1 : 0,
+    eyeBrow_arched: features.eyeBrowVariant === 'arched' ? 1 : 0,
+    eyeBrow_hooded: features.eyeBrowVariant === 'hooded' ? 1 : 0,
+    eyeBrow_defined: features.eyeBrowVariant === 'defined' ? 1 : 0,
+    nose_aquiline: features.noseVariant === 'aquiline' ? 1 : 0,
+    nose_button: features.noseVariant === 'button' ? 1 : 0,
+    nose_broad: features.noseVariant === 'broad' ? 1 : 0,
+    jawChin_square: features.jawChinVariant === 'square' ? 1 : 0,
+    jawChin_tapered: features.jawChinVariant === 'tapered' ? 1 : 0,
+    jawChin_strong: features.jawChinVariant === 'strong' ? 1 : 0,
+    lip_full: features.lipVariant === 'full' ? 1 : 0,
+    lip_defined: features.lipVariant === 'defined' ? 1 : 0,
+    lip_subtle: features.lipVariant === 'subtle' ? 1 : 0,
+  };
+}
+
+/**
+ * Automatically resolve either legacy 14-trait weights or modular 19-trait weights
+ * for a recipe based on the trait names defined by a loaded F3DT basis.
+ */
+export function traitWeightsForBasis(
+  recipe: ModularTraitRecipeInput,
+  basisTraitNames: Iterable<string>,
+): Record<AvatarTraitId, number> | Record<ModularAvatarTraitId, number> {
+  for (const name of basisTraitNames) {
+    if (isModularTraitId(name)) {
+      return modularTraitWeightsFromRecipe(recipe);
+    }
+  }
+  return traitWeightsFromProportions(recipe.proportions);
 }
 
 /**

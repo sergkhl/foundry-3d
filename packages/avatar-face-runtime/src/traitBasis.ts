@@ -3,13 +3,26 @@ import {
   type InterleavedBufferAttribute, type Object3D, type Skeleton,
 } from 'three/webgpu';
 import {
-  BODY_TRAIT_IDS, CANONICAL_TRAIT_IDS, isCanonicalTraitId, type AvatarTraitId,
+  BODY_TRAIT_IDS, CANONICAL_TRAIT_IDS, MODULAR_BODY_TRAIT_IDS, MODULAR_TRAIT_IDS,
+  isCanonicalTraitId, isModularTraitId, modularTraitWeightsFromRecipe, traitWeightsFromProportions,
+  type AnyAvatarTraitId, type ModularTraitRecipeInput,
 } from './avatarRecipe.ts';
 import type { AvatarMaterial } from './avatarMaterialTsl.ts';
 
 /** ASCII 'F','3','D','T' as little-endian uint32. */
 export const TRAIT_BASIS_MAGIC = 0x54443346;
 export const TRAIT_BASIS_VERSION = 1;
+export const CANONICAL_F3DT_ASSET_ID_RE = /^[a-z0-9][a-z0-9-]*$/;
+export const CANONICAL_F3DT_SOCKETS = Object.freeze([
+  'Socket_Head',
+  'Socket_HeadTop',
+  'Socket_Forehead',
+  'Socket_EyeBridge',
+  'Socket_Chest',
+  'Socket_Back',
+  'Socket_Waist',
+] as const);
+export type CanonicalF3dtSocketName = (typeof CANONICAL_F3DT_SOCKETS)[number];
 /** Safe default Euclidean displacement norm caps preventing stacked multi-trait "monster" distortions. */
 export const DEFAULT_MAX_BODY_DISPLACEMENT_M = 0.085;
 export const DEFAULT_MAX_FACE_DISPLACEMENT_M = 0.032;
@@ -18,11 +31,22 @@ const HEADER_PREFIX_BYTES = 16;
 const SEAM_WELD_EPS = 1e-5;
 const SEAM_CELL_SCALE = 1 / SEAM_WELD_EPS;
 const HARD_EDGE_DOT = 0.999;
-const BODY_TRAIT_COUNT = BODY_TRAIT_IDS.length;
+const ZERO_DELTA_VEC3: readonly [number, number, number] = Object.freeze([0, 0, 0] as const);
 const SQRT3 = Math.sqrt(3);
 const IDENTITY_MATRIX = new Matrix4();
 const RELOCATABLE_NODE_RE = /^(?:Socket_.*|leftEye|rightEye|jaw|oralCavity|upperTeeth|lowerTeeth|tongue)$/i;
 
+const MODULAR_EXCLUSIVE_GROUPS: readonly (readonly number[])[] = Object.freeze(
+  (['faceArchetype_', 'eyeBrow_', 'nose_', 'jawChin_', 'lip_'] as const).map(prefix => {
+    const indices: number[] = [];
+    for (let i = 0; i < MODULAR_TRAIT_IDS.length; i++) {
+      if (MODULAR_TRAIT_IDS[i]!.startsWith(prefix)) indices.push(i);
+    }
+    return Object.freeze(indices);
+  }),
+);
+
+export type TraitBasisKind = 'legacy-14' | 'modular-19';
 export type TraitBasisTier = 'desktop' | 'mobile';
 export type TraitBasisQuantization = 'int16_scale' | 'float32';
 export type TraitScope = 'body' | 'face';
@@ -35,7 +59,7 @@ export interface TraitBasisMeshHeaderEntry {
 }
 
 export interface TraitBasisTraitHeader {
-  name: AvatarTraitId;
+  name: AnyAvatarTraitId;
   scope: TraitScope;
   meshes: Record<string, TraitBasisMeshHeaderEntry>;
   jointDeltas?: Record<string, [number, number, number]>;
@@ -45,6 +69,7 @@ export interface TraitBasisTraitHeader {
 export interface TraitBasisHeader {
   version: 1;
   assetId: string;
+  basisKind?: TraitBasisKind;
   tier: TraitBasisTier;
   quantization: TraitBasisQuantization;
   meshes: Record<string, { vertexCount: number }>;
@@ -59,7 +84,7 @@ export interface TraitMeshDelta {
 }
 
 export interface AvatarTraitEntry {
-  readonly name: AvatarTraitId;
+  readonly name: AnyAvatarTraitId;
   readonly scope: TraitScope;
   readonly meshes: Readonly<Record<string, TraitMeshDelta>>;
   readonly jointDeltas: Readonly<Record<string, readonly [number, number, number]>>;
@@ -69,14 +94,16 @@ export interface AvatarTraitEntry {
 export interface AvatarTraitBasis {
   readonly version: 1;
   readonly assetId: string;
+  readonly basisKind: TraitBasisKind;
   readonly tier: TraitBasisTier;
   readonly quantization: TraitBasisQuantization;
   readonly meshes: Readonly<Record<string, { readonly vertexCount: number }>>;
   readonly traits: readonly AvatarTraitEntry[];
-  readonly byName: ReadonlyMap<AvatarTraitId, AvatarTraitEntry>;
+  readonly byName: ReadonlyMap<AnyAvatarTraitId, AvatarTraitEntry>;
 }
 
-export type TraitWeightsInput = Readonly<Partial<Record<AvatarTraitId, number>>>;
+export type TraitWeightsInput = Readonly<Partial<Record<AnyAvatarTraitId, number>>>;
+export type TraitWeightsOrRecipeInput = TraitWeightsInput | ModularTraitRecipeInput;
 export type TraitTarget = SkinnedMesh | BufferGeometry;
 export type TraitMeshTargets = Readonly<Record<string, TraitTarget>> | readonly SkinnedMesh[];
 
@@ -209,9 +236,23 @@ function parseDeltaMap(
   return out;
 }
 
+function parseSocketDeltaMap(
+  raw: unknown,
+  label: string,
+): Record<string, readonly [number, number, number]> {
+  const out = parseDeltaMap(raw, label);
+  // Normalize all 7 canonical sockets (backward-compatible with 4-socket legacy files).
+  for (const socketName of CANONICAL_F3DT_SOCKETS) {
+    if (!(socketName in out)) {
+      out[socketName] = ZERO_DELTA_VEC3;
+    }
+  }
+  return out;
+}
+
 /**
- * Parse a compact binary F3DT 14-trait basis buffer with strict magic, version,
- * header, bounds, index-range, and finite-value validation.
+ * Parse a compact binary F3DT trait basis buffer (legacy 14-trait or modular 19-trait)
+ * with strict magic, version, assetId, header, bounds, index-range, and finite-value validation.
  */
 export function parseTraitBasis(buffer: ArrayBuffer | Uint8Array): AvatarTraitBasis {
   const bytes = asBytes(buffer);
@@ -251,8 +292,11 @@ export function parseTraitBasis(buffer: ArrayBuffer | Uint8Array): AvatarTraitBa
   }
   if (!isRecord(header)) throw new TypeError('Expected F3DT JSON header object');
   if (header.version !== 1) throw new Error(`F3DT JSON version mismatch: ${String(header.version)}`);
-  if (typeof header.assetId !== 'string' || header.assetId.length === 0) {
-    throw new TypeError('F3DT header requires non-empty assetId');
+  if (typeof header.assetId !== 'string' || !CANONICAL_F3DT_ASSET_ID_RE.test(header.assetId)) {
+    throw new TypeError(`Invalid F3DT assetId "${String(header.assetId)}"`);
+  }
+  if (header.basisKind !== undefined && header.basisKind !== 'legacy-14' && header.basisKind !== 'modular-19') {
+    throw new TypeError(`Invalid F3DT basisKind: ${String(header.basisKind)}`);
   }
   if (header.tier !== 'desktop' && header.tier !== 'mobile') {
     throw new TypeError(`Invalid F3DT tier: ${String(header.tier)}`);
@@ -274,45 +318,55 @@ export function parseTraitBasis(buffer: ArrayBuffer | Uint8Array): AvatarTraitBa
   const quantization: TraitBasisQuantization = header.quantization;
   const deltaElementBytes = quantization === 'int16_scale' ? 2 : 4;
   const traits: AvatarTraitEntry[] = [];
-  const byName = new Map<AvatarTraitId, AvatarTraitEntry>();
+  const byName = new Map<AnyAvatarTraitId, AvatarTraitEntry>();
+  let hasLegacyTrait = false;
+  let hasModularTrait = false;
 
   for (let t = 0; t < header.traits.length; t++) {
     const rawTrait = header.traits[t];
     if (!isRecord(rawTrait)) throw new TypeError(`Invalid F3DT trait entry at index ${t}`);
-    if (!isCanonicalTraitId(rawTrait.name)) {
+    const isLegacy = isCanonicalTraitId(rawTrait.name);
+    const isModular = isModularTraitId(rawTrait.name);
+    if (!isLegacy && !isModular) {
       throw new Error(`Unknown F3DT trait name "${String(rawTrait.name)}"`);
     }
-    if (byName.has(rawTrait.name)) {
-      throw new Error(`Duplicate F3DT trait "${rawTrait.name}"`);
+    if (isLegacy) hasLegacyTrait = true;
+    if (isModular) hasModularTrait = true;
+    if (hasLegacyTrait && hasModularTrait) {
+      throw new Error('F3DT header cannot mix legacy-14 and modular-19 traits');
+    }
+    const traitName = rawTrait.name as AnyAvatarTraitId;
+    if (byName.has(traitName)) {
+      throw new Error(`Duplicate F3DT trait "${traitName}"`);
     }
     if (rawTrait.scope !== 'body' && rawTrait.scope !== 'face') {
-      throw new TypeError(`Invalid scope for trait "${rawTrait.name}": ${String(rawTrait.scope)}`);
+      throw new TypeError(`Invalid scope for trait "${traitName}": ${String(rawTrait.scope)}`);
     }
     if (!isRecord(rawTrait.meshes)) {
-      throw new TypeError(`Trait "${rawTrait.name}" requires meshes map`);
+      throw new TypeError(`Trait "${traitName}" requires meshes map`);
     }
 
     const meshDeltas: Record<string, TraitMeshDelta> = {};
     for (const [meshName, rawEntry] of Object.entries(rawTrait.meshes)) {
       const meshMeta = meshes[meshName];
       if (!meshMeta) {
-        throw new Error(`Trait "${rawTrait.name}" references undeclared mesh "${meshName}"`);
+        throw new Error(`Trait "${traitName}" references undeclared mesh "${meshName}"`);
       }
       if (!isRecord(rawEntry)) {
-        throw new TypeError(`Invalid mesh delta entry "${rawTrait.name}.${meshName}"`);
+        throw new TypeError(`Invalid mesh delta entry "${traitName}.${meshName}"`);
       }
       const { scale, count, indicesByteOffset, deltasByteOffset } = rawEntry;
       if (typeof scale !== 'number' || !Number.isFinite(scale) || scale < 0) {
-        throw new RangeError(`Invalid scale for "${rawTrait.name}.${meshName}"`);
+        throw new RangeError(`Invalid scale for "${traitName}.${meshName}"`);
       }
       if (typeof count !== 'number' || !Number.isInteger(count) || count < 0 || count > meshMeta.vertexCount) {
-        throw new RangeError(`Invalid vertex count for "${rawTrait.name}.${meshName}"`);
+        throw new RangeError(`Invalid vertex count for "${traitName}.${meshName}"`);
       }
       if (
         typeof indicesByteOffset !== 'number' || !Number.isInteger(indicesByteOffset) || indicesByteOffset < 0 ||
         typeof deltasByteOffset !== 'number' || !Number.isInteger(deltasByteOffset) || deltasByteOffset < 0
       ) {
-        throw new RangeError(`Invalid payload byte offset for "${rawTrait.name}.${meshName}"`);
+        throw new RangeError(`Invalid payload byte offset for "${traitName}.${meshName}"`);
       }
       if (count === 0) {
         meshDeltas[meshName] = {
@@ -325,15 +379,15 @@ export function parseTraitBasis(buffer: ArrayBuffer | Uint8Array): AvatarTraitBa
       }
 
       if ((indicesByteOffset & 3) !== 0) {
-        throw new RangeError(`Unaligned indicesByteOffset for "${rawTrait.name}.${meshName}"`);
+        throw new RangeError(`Unaligned indicesByteOffset for "${traitName}.${meshName}"`);
       }
       if ((deltasByteOffset % deltaElementBytes) !== 0) {
-        throw new RangeError(`Unaligned deltasByteOffset for "${rawTrait.name}.${meshName}"`);
+        throw new RangeError(`Unaligned deltasByteOffset for "${traitName}.${meshName}"`);
       }
       const indicesBytes = count * 4;
       const deltasBytes = count * 3 * deltaElementBytes;
       if (indicesByteOffset + indicesBytes > payloadBytes || deltasByteOffset + deltasBytes > payloadBytes) {
-        throw new RangeError(`Payload slice out of bounds for "${rawTrait.name}.${meshName}"`);
+        throw new RangeError(`Payload slice out of bounds for "${traitName}.${meshName}"`);
       }
 
       const indices = new Uint32Array(count);
@@ -346,7 +400,7 @@ export function parseTraitBasis(buffer: ArrayBuffer | Uint8Array): AvatarTraitBa
         const vIdx = view.getUint32(idxBase + i * 4, true);
         if (vIdx >= vertexLimit) {
           throw new RangeError(
-            `Vertex index ${vIdx} out of bounds [0..${vertexLimit - 1}] in "${rawTrait.name}.${meshName}"`,
+            `Vertex index ${vIdx} out of bounds [0..${vertexLimit - 1}] in "${traitName}.${meshName}"`,
           );
         }
         indices[i] = vIdx;
@@ -358,7 +412,7 @@ export function parseTraitBasis(buffer: ArrayBuffer | Uint8Array): AvatarTraitBa
           const q = view.getInt16(delBase + i * 2, true);
           const v = q * factor;
           if (!Number.isFinite(v)) {
-            throw new RangeError(`Non-finite decoded delta in "${rawTrait.name}.${meshName}"`);
+            throw new RangeError(`Non-finite decoded delta in "${traitName}.${meshName}"`);
           }
           deltas[i] = v;
         }
@@ -366,7 +420,7 @@ export function parseTraitBasis(buffer: ArrayBuffer | Uint8Array): AvatarTraitBa
         for (let i = 0; i < count * 3; i++) {
           const v = view.getFloat32(delBase + i * 4, true);
           if (!Number.isFinite(v)) {
-            throw new RangeError(`Non-finite float32 delta in "${rawTrait.name}.${meshName}"`);
+            throw new RangeError(`Non-finite float32 delta in "${traitName}.${meshName}"`);
           }
           deltas[i] = v;
         }
@@ -376,19 +430,26 @@ export function parseTraitBasis(buffer: ArrayBuffer | Uint8Array): AvatarTraitBa
     }
 
     const entry: AvatarTraitEntry = {
-      name: rawTrait.name,
+      name: traitName,
       scope: rawTrait.scope,
       meshes: meshDeltas,
-      jointDeltas: parseDeltaMap(rawTrait.jointDeltas, `${rawTrait.name}.jointDeltas`),
-      socketDeltas: parseDeltaMap(rawTrait.socketDeltas, `${rawTrait.name}.socketDeltas`),
+      jointDeltas: parseDeltaMap(rawTrait.jointDeltas, `${traitName}.jointDeltas`),
+      socketDeltas: parseSocketDeltaMap(rawTrait.socketDeltas, `${traitName}.socketDeltas`),
     };
     traits.push(entry);
     byName.set(entry.name, entry);
   }
 
+  const inferredKind: TraitBasisKind = hasModularTrait ? 'modular-19' : 'legacy-14';
+  const basisKind: TraitBasisKind = header.basisKind ?? inferredKind;
+  if (header.basisKind && traits.length > 0 && header.basisKind !== inferredKind) {
+    throw new Error(`F3DT header basisKind "${header.basisKind}" conflicts with traits (${inferredKind})`);
+  }
+
   return {
     version: 1,
     assetId: header.assetId,
+    basisKind,
     tier: header.tier,
     quantization,
     meshes,
@@ -402,20 +463,33 @@ function align4(n: number): number {
 }
 
 /**
- * Serialize an AvatarTraitBasis into the compact binary F3DT format (roundtrip-compatible
- * with parseTraitBasis and Python offline basis writers).
+ * Serialize an AvatarTraitBasis (legacy-14 or modular-19) into the compact binary F3DT format
+ * (roundtrip-compatible with parseTraitBasis and Python offline basis writers).
  */
-export function serializeTraitBasis(basis: Omit<AvatarTraitBasis, 'byName'>): Uint8Array {
+export function serializeTraitBasis(
+  basis: Omit<AvatarTraitBasis, 'byName' | 'basisKind'> & { readonly basisKind?: TraitBasisKind },
+): Uint8Array {
   if (basis.version !== 1) throw new Error(`Unsupported F3DT version: ${String(basis.version)}`);
-  if (!basis.assetId) throw new TypeError('F3DT assetId must be non-empty');
+  if (typeof basis.assetId !== 'string' || !CANONICAL_F3DT_ASSET_ID_RE.test(basis.assetId)) {
+    throw new TypeError(`Invalid F3DT assetId "${String(basis.assetId)}"`);
+  }
   const quantization = basis.quantization;
   const payloadParts: Uint8Array[] = [];
   let payloadCursor = 0;
+  let hasLegacyTrait = false;
+  let hasModularTrait = false;
 
   const headerTraits: TraitBasisTraitHeader[] = [];
   for (const trait of basis.traits) {
-    if (!isCanonicalTraitId(trait.name)) {
+    const isLegacy = isCanonicalTraitId(trait.name);
+    const isModular = isModularTraitId(trait.name);
+    if (!isLegacy && !isModular) {
       throw new Error(`Unknown F3DT trait name "${String(trait.name)}"`);
+    }
+    if (isLegacy) hasLegacyTrait = true;
+    if (isModular) hasModularTrait = true;
+    if (hasLegacyTrait && hasModularTrait) {
+      throw new Error('F3DT basis cannot mix legacy-14 and modular-19 traits');
     }
     const headerMeshes: Record<string, TraitBasisMeshHeaderEntry> = {};
     for (const [meshName, entry] of Object.entries(trait.meshes)) {
@@ -498,6 +572,11 @@ export function serializeTraitBasis(basis: Omit<AvatarTraitBasis, 'byName'>): Ui
       );
     }
     headerTraits.push(headerTrait);
+  }
+
+  const inferredKind: TraitBasisKind = hasModularTrait ? 'modular-19' : 'legacy-14';
+  if (basis.basisKind && headerTraits.length > 0 && basis.basisKind !== inferredKind) {
+    throw new Error(`F3DT basisKind "${basis.basisKind}" conflicts with traits (${inferredKind})`);
   }
 
   const headerObj: TraitBasisHeader = {
@@ -724,26 +803,77 @@ function clampWeightSubvector(weights: Float64Array, start: number, end: number,
   }
 }
 
-function resolveWeights(input: TraitWeightsInput, clamp?: ResolvedClampConfig): Float64Array {
-  const weights = new Float64Array(CANONICAL_TRAIT_IDS.length);
-  for (let i = 0; i < CANONICAL_TRAIT_IDS.length; i++) {
-    const name = CANONICAL_TRAIT_IDS[i]!;
+function traitIdsForBasisKind(kind: TraitBasisKind): readonly AnyAvatarTraitId[] {
+  return kind === 'modular-19' ? MODULAR_TRAIT_IDS : CANONICAL_TRAIT_IDS;
+}
+
+function bodyTraitCountForBasisKind(kind: TraitBasisKind): number {
+  return kind === 'modular-19' ? MODULAR_BODY_TRAIT_IDS.length : BODY_TRAIT_IDS.length;
+}
+
+function isTraitRecipeInput(input: TraitWeightsOrRecipeInput): input is ModularTraitRecipeInput {
+  if (!isRecord(input)) return false;
+  const rec = input as Record<string, unknown>;
+  return (
+    (rec.proportions !== undefined && isRecord(rec.proportions)) ||
+    (rec.faceFeatures !== undefined && isRecord(rec.faceFeatures))
+  );
+}
+
+function resolveWeightsInput(basis: AvatarTraitBasis, input: TraitWeightsOrRecipeInput): TraitWeightsInput {
+  if (isTraitRecipeInput(input)) {
+    return basis.basisKind === 'modular-19'
+      ? modularTraitWeightsFromRecipe(input)
+      : traitWeightsFromProportions(input.proportions);
+  }
+  return input;
+}
+
+function resolveWeights(
+  basis: AvatarTraitBasis,
+  rawInput: TraitWeightsOrRecipeInput,
+  clamp?: ResolvedClampConfig,
+): Float64Array {
+  const input = resolveWeightsInput(basis, rawInput);
+  const traitIds = traitIdsForBasisKind(basis.basisKind);
+  const isModular = basis.basisKind === 'modular-19';
+  const weights = new Float64Array(traitIds.length);
+  for (let i = 0; i < traitIds.length; i++) {
+    const name = traitIds[i]!;
     const raw = input[name];
     if (raw === undefined) continue;
     if (typeof raw !== 'number' || !Number.isFinite(raw)) {
       throw new RangeError(`Invalid trait weight for "${name}"`);
     }
-    weights[i] = Math.max(-1, Math.min(1, raw));
+    // Modular bases allow signed [-1, 1] only for `build`; `age` and curated face sculpt picks
+    // are bounded to [0, 1] so negative inversion cannot generate monster geometry.
+    const minVal = isModular && name !== 'build' ? 0 : -1;
+    weights[i] = Math.max(minVal, Math.min(1, raw));
+  }
+  if (isModular) {
+    // Normalize mutually exclusive modular face feature groups when raw multi-pick weights exceed 1.
+    for (const group of MODULAR_EXCLUSIVE_GROUPS) {
+      let sum = 0;
+      for (let k = 0; k < group.length; k++) sum += weights[group[k]!]!;
+      if (sum > 1) {
+        const inv = 1 / sum;
+        for (let k = 0; k < group.length; k++) {
+          const idx = group[k]!;
+          weights[idx] = weights[idx]! * inv;
+        }
+      }
+    }
   }
   if (clamp) {
-    clampWeightSubvector(weights, 0, BODY_TRAIT_COUNT, clamp.maxBodyWeightNorm);
-    clampWeightSubvector(weights, BODY_TRAIT_COUNT, CANONICAL_TRAIT_IDS.length, clamp.maxFaceWeightNorm);
+    const bodyCount = bodyTraitCountForBasisKind(basis.basisKind);
+    clampWeightSubvector(weights, 0, bodyCount, clamp.maxBodyWeightNorm);
+    clampWeightSubvector(weights, bodyCount, traitIds.length, clamp.maxFaceWeightNorm);
   }
   return weights;
 }
 
 /** Return true when the trait basis supplies non-empty mesh deltas for the given trait ID. */
-export function basisHandlesTrait(basis: AvatarTraitBasis, traitId: AvatarTraitId): boolean {
+export function basisHandlesTrait(basis: AvatarTraitBasis, traitId: AnyAvatarTraitId): boolean {
   const entry = basis.byName.get(traitId);
   if (!entry) return false;
   for (const meshDelta of Object.values(entry.meshes)) {
@@ -752,9 +882,11 @@ export function basisHandlesTrait(basis: AvatarTraitBasis, traitId: AvatarTraitI
   return false;
 }
 
-/** Return true when the trait basis owns vertex-space body volume for muscle or weight. */
+/** Return true when the trait basis owns vertex-space body volume (legacy muscle/weight or modular build). */
 export function basisHandlesBodyVolume(basis: AvatarTraitBasis): boolean {
-  return basisHandlesTrait(basis, 'muscle') || basisHandlesTrait(basis, 'weight');
+  return basisHandlesTrait(basis, 'muscle')
+    || basisHandlesTrait(basis, 'weight')
+    || basisHandlesTrait(basis, 'build');
 }
 
 function clampDeltaMapNorm(map: Map<string, [number, number, number]>, maxNormM: number): void {
@@ -785,6 +917,7 @@ function accumulateJointAndSocketDeltas(
   const jointPositionDeltas = new Map<string, [number, number, number]>();
 
   const add = (map: Map<string, [number, number, number]>, key: string, d: readonly [number, number, number], w: number) => {
+    if (d[0] === 0 && d[1] === 0 && d[2] === 0) return;
     const existing = map.get(key);
     if (existing) {
       existing[0] += d[0] * w;
@@ -795,10 +928,11 @@ function accumulateJointAndSocketDeltas(
     }
   };
 
-  for (let i = 0; i < CANONICAL_TRAIT_IDS.length; i++) {
+  const traitIds = traitIdsForBasisKind(basis.basisKind);
+  for (let i = 0; i < traitIds.length; i++) {
     const w = weights[i]!;
     if (w === 0) continue;
-    const trait = basis.byName.get(CANONICAL_TRAIT_IDS[i]!);
+    const trait = basis.byName.get(traitIds[i]!);
     if (!trait) continue;
     for (const [joint, d] of Object.entries(trait.jointDeltas)) {
       add(jointDeltas, joint, d, w);
@@ -1013,11 +1147,12 @@ function applyMeshTraitDeltasAndNormals(ctx: MeshTraitApplyContext): {
   posArr.set(restPositions);
   touched.fill(0);
 
+  const traitIds = traitIdsForBasisKind(basis.basisKind);
   let affectedVertices = 0;
-  for (let t = 0; t < CANONICAL_TRAIT_IDS.length; t++) {
+  for (let t = 0; t < traitIds.length; t++) {
     const w = weights[t]!;
     if (w === 0) continue;
-    const trait = basis.byName.get(CANONICAL_TRAIT_IDS[t]!);
+    const trait = basis.byName.get(traitIds[t]!);
     const meshDelta = trait?.meshes[meshKey];
     if (!meshDelta || meshDelta.count === 0) continue;
     const { count, indices, deltas } = meshDelta;
@@ -1407,13 +1542,17 @@ export class AvatarTraitApplier {
   }
 
   /**
-   * Apply signed [-1, 1] weights for any subset of the 14 canonical traits into
-   * the live preview buffers and return relocated joint/socket and face ellipsoid deltas.
+   * Apply trait weights or an AvatarRecipe (automatically resolved for legacy-14 or
+   * modular-19 bases) into the live preview buffers and return relocated joint/socket
+   * and face ellipsoid deltas.
    */
-  applyPreview(weightsInput: TraitWeightsInput, clampOverride?: TraitDisplacementClampOptions): TraitApplyResult {
+  applyPreview(
+    weightsInput: TraitWeightsOrRecipeInput,
+    clampOverride?: TraitDisplacementClampOptions,
+  ): TraitApplyResult {
     if (this.disposed) throw new Error('AvatarTraitApplier has been disposed');
     const clamp = clampOverride ? resolveClampConfig(clampOverride) : this.defaultClamp;
-    const weights = resolveWeights(weightsInput, clamp);
+    const weights = resolveWeights(this.basis, weightsInput, clamp);
     const { jointDeltas, socketDeltas, jointPositionDeltas } = accumulateJointAndSocketDeltas(
       this.basis, weights, clamp.maxJointDeltaM,
     );
@@ -1534,11 +1673,11 @@ export class AvatarTraitApplier {
   }
 }
 
-/** One-shot helper applying live preview trait deltas without mutating source buffers. */
+/** One-shot helper applying live preview trait deltas (from weights or an AvatarRecipe) without mutating source buffers. */
 export function applyTraitsPreview(
   targets: TraitMeshTargets,
   basis: AvatarTraitBasis,
-  weights: TraitWeightsInput,
+  weights: TraitWeightsOrRecipeInput,
   options?: AvatarTraitApplierOptions,
 ): TraitApplyResult & { applier: AvatarTraitApplier } {
   const applier = new AvatarTraitApplier(basis, targets, options);
@@ -1554,24 +1693,25 @@ function findRigRoot(skeleton: Skeleton, explicitRoot?: Object3D): Object3D | nu
 }
 
 /**
- * Deterministic CPU Commit Bake for all 14 static traits:
+ * Deterministic CPU Commit Bake for legacy-14 or modular-19 static traits:
  * 1. Permanently bakes weighted sparse trait deltas into neutral Body and Head positions
  *    on cloned/owned geometries (leaving 0 trait morph targets; split-Head ARKit-52 stays intact).
  *    Uses the exact same delta accumulation, coupled displacement clamping, and seam-continuous
  *    normal recomputation path as AvatarTraitApplier.applyPreview().
- * 2. Relocates neutral transforms for leftEye, rightEye, jaw, and any affected bones/sockets
- *    from captured rest bind poses ONCE (delegating to the registered single-owner
- *    AvatarProportionSolver when present so preview -> commit -> apply/reset never double-shifts).
+ * 2. Relocates neutral transforms for leftEye, rightEye, jaw, and all affected bones/sockets
+ *    (including Socket_Head*, Socket_Chest, Socket_Back, Socket_Waist) from captured rest bind
+ *    poses ONCE (delegating to the registered single-owner AvatarProportionSolver when present
+ *    so preview -> commit -> apply/reset never double-shifts).
  */
 export function commitBakeTraits(
   meshes: TraitMeshTargets,
   skeleton: Skeleton | null | undefined,
   basis: AvatarTraitBasis,
-  weightsInput: TraitWeightsInput,
+  weightsInput: TraitWeightsOrRecipeInput,
   options: CommitBakeTraitsOptions = {},
 ): TraitCommitBakeResult {
   const clamp = resolveClampConfig(options.clamp);
-  const weights = resolveWeights(weightsInput, clamp);
+  const weights = resolveWeights(basis, weightsInput, clamp);
   const matched = matchTargets(basis, meshes);
   const { jointDeltas, socketDeltas, jointPositionDeltas } = accumulateJointAndSocketDeltas(
     basis, weights, clamp.maxJointDeltaM,

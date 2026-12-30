@@ -1,9 +1,12 @@
 import { Bone, Matrix4, Object3D, Quaternion, Skeleton, SkinnedMesh, Vector3 } from 'three/webgpu';
 import type { AvatarMaterial } from './avatarMaterialTsl.ts';
-import { DEFAULT_PROPORTIONS, sanitizeProportions, type AvatarBodyBones, type AvatarProportions } from './avatarRecipe.ts';
+import {
+  DEFAULT_PROPORTIONS, sanitizeProportions,
+  type AvatarBodyBones, type AvatarProportions, type AvatarRecipe,
+} from './avatarRecipe.ts';
 import type { AvatarHairMaterial } from './hairMaterialTsl.ts';
 import {
-  ZERO_FACE_ELLIPSOID_DELTA, basisHandlesTrait, captureAvatarFaceEllipsoidRest,
+  ZERO_FACE_ELLIPSOID_DELTA, basisHandlesBodyVolume, basisHandlesTrait, captureAvatarFaceEllipsoidRest,
   computeRelocatedBoneInverses, registerTraitRelocationOwner, syncAvatarFaceEllipsoid,
   updateRigRelocationState,
   type AvatarTraitBasis, type FaceEllipsoidDelta, type TraitApplyResult,
@@ -386,13 +389,11 @@ export class AvatarProportionSolver implements TraitRelocationOwner {
     this.crownOffset = this.baseHeightM - (worldY(head) - this.restSoleY);
   }
 
-  /** True when F3DT vertex deltas own body volume (suppressing skeletal muscle/weight double-dipping). */
+  /** True when F3DT vertex deltas own body volume (legacy muscle/weight or modular build), suppressing skeletal double-dipping. */
   get isTraitBasisActive(): boolean {
     if (this.explicitTraitBasisActive !== undefined) return this.explicitTraitBasisActive;
     if (this.committedHandlesBodyVolume) return true;
-    return Boolean(
-      this.traitBasis && (basisHandlesTrait(this.traitBasis, 'muscle') || basisHandlesTrait(this.traitBasis, 'weight')),
-    );
+    return Boolean(this.traitBasis && basisHandlesBodyVolume(this.traitBasis));
   }
 
   /** True after commitBakeTraits / commitTraitRelocation has locked trait relocations onto this rig. */
@@ -547,7 +548,19 @@ export class AvatarProportionSolver implements TraitRelocationOwner {
     this.reset({ clearCommittedTraits: true });
   }
 
-  apply(proportions: Partial<AvatarProportions>, options: ProportionApplyOptions = {}): ProportionSolveResult {
+  apply(
+    proportionsOrRecipe: Partial<AvatarProportions> | Pick<AvatarRecipe, 'proportions'>,
+    options: ProportionApplyOptions = {},
+  ): ProportionSolveResult {
+    const proportions: Partial<AvatarProportions> = (
+      typeof proportionsOrRecipe === 'object' &&
+      proportionsOrRecipe !== null &&
+      'proportions' in proportionsOrRecipe &&
+      typeof proportionsOrRecipe.proportions === 'object' &&
+      proportionsOrRecipe.proportions !== null
+    )
+      ? proportionsOrRecipe.proportions
+      : proportionsOrRecipe as Partial<AvatarProportions>;
     const explicitDeltas = options.jointPositionDeltas ?? options.traitResult?.jointPositionDeltas;
     const activeDeltas = explicitDeltas !== undefined
       ? explicitDeltas
@@ -565,16 +578,19 @@ export class AvatarProportionSolver implements TraitRelocationOwner {
     const activeBasis = options.traitBasis ?? this.traitBasis;
     const bodyVolumeFromResult = options.traitResult?.handlesBodyVolume;
     const explicitActive = options.traitBasisActive ?? this.explicitTraitBasisActive;
+    const buildOwnedByF3dt = Boolean(activeBasis && basisHandlesTrait(activeBasis, 'build'));
     const muscleOwnedByF3dt = explicitActive !== undefined
       ? explicitActive
       : Boolean(
         bodyVolumeFromResult || this.committedHandlesBodyVolume
+        || buildOwnedByF3dt
         || (activeBasis && basisHandlesTrait(activeBasis, 'muscle')),
       );
     const weightOwnedByF3dt = explicitActive !== undefined
       ? explicitActive
       : Boolean(
         bodyVolumeFromResult || this.committedHandlesBodyVolume
+        || buildOwnedByF3dt
         || (activeBasis && basisHandlesTrait(activeBasis, 'weight')),
       );
 

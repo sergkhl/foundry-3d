@@ -58,11 +58,55 @@ export const CANONICAL_STATIC_TRAITS = [
   ...CANONICAL_STATIC_FACE_TRAITS,
 ];
 
+export const MODULAR_BODY_TRAITS = ['build', 'age'];
+
+export const MODULAR_FACE_TRAITS = [
+  'faceArchetype_angular',
+  'faceArchetype_soft',
+  'faceArchetype_sculpted',
+  'faceArchetype_heroic',
+  'faceArchetype_delicate',
+  'eyeBrow_arched',
+  'eyeBrow_hooded',
+  'eyeBrow_defined',
+  'nose_aquiline',
+  'nose_button',
+  'nose_broad',
+  'jawChin_square',
+  'jawChin_tapered',
+  'jawChin_strong',
+  'lip_full',
+  'lip_defined',
+  'lip_subtle',
+];
+
+export const MODULAR_STATIC_TRAITS = [
+  ...MODULAR_BODY_TRAITS,
+  ...MODULAR_FACE_TRAITS,
+];
+
+export const MODULAR_BASE_ASSET_IDS = [
+  'protagonist-masculine',
+  'protagonist-feminine',
+];
+
+const MODULAR_BASE_MAX_SKIN_JOINTS = 64;
+const CANONICAL_F3DT_ASSET_ID_RE = /^[a-z0-9][a-z0-9-]*$/;
+const HEAD_NORMAL_MIN_STD_255 = 6;
+const HEAD_NORMAL_MIN_STD_01 = HEAD_NORMAL_MIN_STD_255 / 255;
+
 const REQUIRED_LANDMARK_SOCKETS = [
   'Socket_Head',
   'Socket_HeadTop',
   'Socket_Forehead',
   'Socket_EyeBridge',
+];
+
+const REQUIRED_MODULAR_LANDMARK_SOCKETS = [
+  ...REQUIRED_LANDMARK_SOCKETS,
+  'Socket_Chest',
+  'Socket_Back',
+  'Socket_Waist',
 ];
 
 const REQUIRED_LANDMARK_JOINTS = ['head', 'leftEye', 'rightEye', 'jaw'];
@@ -122,15 +166,28 @@ function findManifests(dir, results = []) {
   return results.sort();
 }
 
-export function validateLandmarksDoc(doc, label = 'landmarks.json') {
+export function validateLandmarksDoc(doc, label = 'landmarks.json', options = {}) {
   assert(isRecord(doc), `${label}: expected JSON object`);
   assert(doc.schemaVersion === '1.0.0', `${label}: expected schemaVersion === "1.0.0"`);
   assert(
     doc.coordinateSystem === 'gltf_yup_plusz_forward',
     `${label}: expected coordinateSystem === "gltf_yup_plusz_forward"`,
   );
+  if (options.expectedAssetId && doc.assetId !== undefined) {
+    assert(
+      doc.assetId === options.expectedAssetId,
+      `${label}: assetId "${String(doc.assetId)}" must match "${options.expectedAssetId}"`,
+    );
+  }
+  const requireTorsoSockets = Boolean(
+    options.requireTorsoSockets ||
+      (typeof doc.assetId === 'string' && MODULAR_BASE_ASSET_IDS.includes(doc.assetId)),
+  );
+  const requiredSockets = requireTorsoSockets
+    ? REQUIRED_MODULAR_LANDMARK_SOCKETS
+    : REQUIRED_LANDMARK_SOCKETS;
   assert(isRecord(doc.sockets), `${label}: expected sockets object`);
-  for (const socketName of REQUIRED_LANDMARK_SOCKETS) {
+  for (const socketName of requiredSockets) {
     assert(
       socketName in doc.sockets && isLandmarkEntry(doc.sockets[socketName]),
       `${label}: sockets must include valid landmark "${socketName}"`,
@@ -265,7 +322,39 @@ function collectHeaderByteRanges(node, path, ranges, label) {
   }
 }
 
-export function validateTraitBasisBuffer(buf, label = 'trait_basis.bin') {
+export function detectTraitBasisKind(header, label = 'trait_basis.bin') {
+  assert(isRecord(header), `${label}: F3DT JSON header must be an object`);
+  const traitNames = collectTraitNamesFromHeader(header);
+  const hasLegacy = CANONICAL_STATIC_TRAITS.some((name) => traitNames.has(name));
+  const hasModular = MODULAR_STATIC_TRAITS.some((name) => traitNames.has(name));
+  assert(
+    !(hasLegacy && hasModular),
+    `${label}: F3DT header cannot mix legacy 14-trait and modular 19-trait sets`,
+  );
+
+  const expected = hasModular ? MODULAR_STATIC_TRAITS : CANONICAL_STATIC_TRAITS;
+  const expectedSet = new Set(expected);
+  const basisKind = hasModular ? 'modular-19' : 'legacy-14';
+  const missingTraits = expected.filter((name) => !traitNames.has(name));
+  assert(
+    missingTraits.length === 0,
+    `${label}: F3DT header missing ${basisKind} traits: ${missingTraits.join(', ')}`,
+  );
+  const unknownTraits = [...traitNames].filter((name) => !expectedSet.has(name));
+  assert(
+    unknownTraits.length === 0,
+    `${label}: F3DT header contains unknown ${basisKind} traits: ${unknownTraits.join(', ')}`,
+  );
+  if (header.basisKind !== undefined) {
+    assert(
+      header.basisKind === basisKind,
+      `${label}: F3DT header basisKind "${String(header.basisKind)}" conflicts with detected "${basisKind}"`,
+    );
+  }
+  return basisKind;
+}
+
+export function validateTraitBasisBuffer(buf, label = 'trait_basis.bin', options = {}) {
   assert(Buffer.isBuffer(buf) || buf instanceof Uint8Array, `${label}: expected binary buffer`);
   const bytes = Buffer.isBuffer(buf) ? buf : Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength);
   assert(bytes.byteLength >= 16, `${label}: F3DT file too short (${bytes.byteLength} bytes)`);
@@ -291,12 +380,47 @@ export function validateTraitBasisBuffer(buf, label = 'trait_basis.bin') {
   }
   assert(isRecord(header), `${label}: F3DT JSON header must be an object`);
 
-  const traitNames = collectTraitNamesFromHeader(header);
-  const missingTraits = CANONICAL_STATIC_TRAITS.filter((name) => !traitNames.has(name));
-  assert(
-    missingTraits.length === 0,
-    `${label}: F3DT header missing canonical static traits: ${missingTraits.join(', ')}`,
-  );
+  if (header.assetId !== undefined) {
+    assert(
+      typeof header.assetId === 'string' && CANONICAL_F3DT_ASSET_ID_RE.test(header.assetId),
+      `${label}: invalid F3DT header assetId "${String(header.assetId)}"`,
+    );
+    if (options.expectedAssetId) {
+      assert(
+        header.assetId === options.expectedAssetId,
+        `${label}: F3DT header assetId "${header.assetId}" must match "${options.expectedAssetId}"`,
+      );
+    }
+  } else if (options.expectedAssetId) {
+    throw new Error(`${label}: F3DT header missing required assetId "${options.expectedAssetId}"`);
+  }
+
+  const basisKind = detectTraitBasisKind(header, label);
+  if (options.expectedBasisKind) {
+    assert(
+      basisKind === options.expectedBasisKind,
+      `${label}: expected ${options.expectedBasisKind} F3DT basis, got ${basisKind}`,
+    );
+  }
+
+  if (Array.isArray(header.traits)) {
+    for (const trait of header.traits) {
+      if (!isRecord(trait)) continue;
+      for (const mapKey of ['jointDeltas', 'socketDeltas']) {
+        if (trait[mapKey] === undefined) continue;
+        assert(
+          isRecord(trait[mapKey]),
+          `${label}: trait "${String(trait.name)}".${mapKey} must be an object`,
+        );
+        for (const [k, v] of Object.entries(trait[mapKey])) {
+          assert(
+            isVec3(v),
+            `${label}: trait "${String(trait.name)}".${mapKey}.${k} must be a finite [x, y, z] vector`,
+          );
+        }
+      }
+    }
+  }
 
   const ranges = [];
   collectHeaderByteRanges(header, '$', ranges, label);
@@ -570,12 +694,179 @@ export function extractGlbMeshVertexCounts(gltf, label = 'model.glb') {
   return counts;
 }
 
+function validateHeadNormalStdMetrics(sources, label) {
+  for (const src of sources) {
+    if (!isRecord(src)) continue;
+    if (src.headNormalStd255 !== undefined) {
+      assert(
+        isFiniteNumber(src.headNormalStd255) && src.headNormalStd255 >= HEAD_NORMAL_MIN_STD_255,
+        `${label}: headNormalStd255 (${String(src.headNormalStd255)}) must be >= ${HEAD_NORMAL_MIN_STD_255} (non-flat head_nrm detail)`,
+      );
+    }
+    if (src.headNormalStd01 !== undefined) {
+      assert(
+        isFiniteNumber(src.headNormalStd01) && src.headNormalStd01 >= HEAD_NORMAL_MIN_STD_01,
+        `${label}: headNormalStd01 (${String(src.headNormalStd01)}) must be >= ${HEAD_NORMAL_MIN_STD_01.toFixed(5)} (6/255 non-flat head_nrm detail)`,
+      );
+    }
+    for (const key of ['headNormalStd', 'head_nrm_std']) {
+      if (src[key] !== undefined) {
+        assert(
+          isFiniteNumber(src[key]) && src[key] >= HEAD_NORMAL_MIN_STD_01,
+          `${label}: ${key} (${String(src[key])}) must be >= ${HEAD_NORMAL_MIN_STD_01.toFixed(5)} (non-flat head_nrm detail)`,
+        );
+      }
+    }
+  }
+}
+
+export function validateModularBaseGlb(gltf, label = 'base.glb', options = {}) {
+  assert(isRecord(gltf), `${label}: glTF JSON must be an object`);
+  const { hasKhrCharacter, springBoneLimitCount } = validateGltfKhrCharacterAndLimits(gltf, label);
+  assert(hasKhrCharacter, `${label}: modular base GLB must declare KHR_character extension`);
+
+  const nodes = Array.isArray(gltf.nodes) ? gltf.nodes : [];
+  const skins = Array.isArray(gltf.skins) ? gltf.skins : [];
+  assert(skins.length > 0, `${label}: modular base GLB must declare at least one skin`);
+  const uniqueJoints = new Set();
+  for (let si = 0; si < skins.length; si++) {
+    const joints = Array.isArray(skins[si]?.joints) ? skins[si].joints : [];
+    assert(joints.length > 0, `${label}: skin[${si}] must declare non-empty joints`);
+    assert(
+      joints.length <= MODULAR_BASE_MAX_SKIN_JOINTS,
+      `${label}: skin[${si}] joint count ${joints.length} exceeds modular base limit ${MODULAR_BASE_MAX_SKIN_JOINTS}`,
+    );
+    for (const jIdx of joints) {
+      assert(
+        typeof jIdx === 'number' && Number.isInteger(jIdx) && jIdx >= 0 && jIdx < nodes.length,
+        `${label}: skin[${si}] contains out-of-range joint node index ${String(jIdx)}`,
+      );
+      uniqueJoints.add(jIdx);
+    }
+  }
+  assert(
+    uniqueJoints.size <= MODULAR_BASE_MAX_SKIN_JOINTS,
+    `${label}: total unique base skin joints ${uniqueJoints.size} exceeds modular base limit ${MODULAR_BASE_MAX_SKIN_JOINTS}`,
+  );
+
+  const meshes = Array.isArray(gltf.meshes) ? gltf.meshes : [];
+  const materials = Array.isArray(gltf.materials) ? gltf.materials : [];
+  const textures = Array.isArray(gltf.textures) ? gltf.textures : [];
+  const images = Array.isArray(gltf.images) ? gltf.images : [];
+  const bufferViews = Array.isArray(gltf.bufferViews) ? gltf.bufferViews : null;
+
+  const counts = extractGlbMeshVertexCounts(gltf, label);
+  const headMesh = meshes.find((m) => isRecord(m) && m.name === 'Head');
+  assert(headMesh, `${label}: modular base GLB is missing required "Head" mesh`);
+  const bodyMesh = meshes.find((m) => isRecord(m) && m.name === 'Body');
+  assert(bodyMesh, `${label}: modular base GLB is missing required "Body" mesh`);
+
+  const headVertices = counts.Head ?? 0;
+  const bodyVertices = counts.Body ?? 0;
+  assert(
+    headVertices > 0 && headVertices <= SPLIT_HEAD_MAX_VERTS,
+    `${label}: Head vertex count ${headVertices} must be in [1, ${SPLIT_HEAD_MAX_VERTS}]`,
+  );
+
+  const headPrims = Array.isArray(headMesh.primitives) ? headMesh.primitives : [];
+  assert(headPrims.length > 0, `${label}: Head mesh must have at least one primitive`);
+  const requireHeadNormal = options.requireHeadNormal ?? options.tier !== 'mobile';
+  let hasHeadNormalMap = false;
+
+  for (let pi = 0; pi < headPrims.length; pi++) {
+    const prim = headPrims[pi];
+    const targets = Array.isArray(prim?.targets) ? prim.targets : [];
+    assert(
+      targets.length === SPLIT_HEAD_MORPH_COUNT,
+      `${label}: Head.primitives[${pi}] must declare ${SPLIT_HEAD_MORPH_COUNT} ARKit morph targets, found ${targets.length}`,
+    );
+    for (let ti = 0; ti < targets.length; ti++) {
+      const attrs = isRecord(targets[ti]) ? Object.keys(targets[ti]) : [];
+      assert(
+        attrs.length === 1 && attrs[0] === 'POSITION',
+        `${label}: Head.primitives[${pi}].targets[${ti}] must be POSITION-only, found [${attrs.join(', ')}]`,
+      );
+    }
+
+    const matIdx = prim?.material;
+    const headMat =
+      typeof matIdx === 'number' && Number.isInteger(matIdx) && matIdx >= 0 && matIdx < materials.length
+        ? materials[matIdx]
+        : null;
+    if (requireHeadNormal || isRecord(headMat?.normalTexture)) {
+      assert(
+        isRecord(headMat) && isRecord(headMat.normalTexture),
+        `${label}: Head.primitives[${pi}] material is missing required head_nrm normalTexture`,
+      );
+      const texIdx = headMat.normalTexture.index;
+      assert(
+        typeof texIdx === 'number' && Number.isInteger(texIdx) && texIdx >= 0 && texIdx < textures.length,
+        `${label}: Head.primitives[${pi}] normalTexture.index (${String(texIdx)}) is invalid`,
+      );
+      if (headMat.normalTexture.scale !== undefined) {
+        assert(
+          isFiniteNumber(headMat.normalTexture.scale) && headMat.normalTexture.scale > 0,
+          `${label}: Head.primitives[${pi}] normalTexture.scale must be > 0`,
+        );
+      }
+      const tex = textures[texIdx];
+      const imgIdx =
+        typeof tex?.source === 'number'
+          ? tex.source
+          : typeof tex?.extensions?.KHR_texture_basisu?.source === 'number'
+            ? tex.extensions.KHR_texture_basisu.source
+            : -1;
+      assert(
+        Number.isInteger(imgIdx) && imgIdx >= 0 && imgIdx < images.length,
+        `${label}: Head.primitives[${pi}] head_nrm texture[${texIdx}] does not reference a valid image`,
+      );
+      const img = images[imgIdx];
+      if (bufferViews && img?.bufferView !== undefined) {
+        const bv = bufferViews[img.bufferView];
+        assert(
+          isRecord(bv) && isFiniteNumber(bv.byteLength) && bv.byteLength > 0,
+          `${label}: Head.primitives[${pi}] head_nrm image bufferView[${String(img.bufferView)}] must be non-empty`,
+        );
+      }
+      validateHeadNormalStdMetrics([headMat.extras, img?.extras], label);
+      hasHeadNormalMap = true;
+    }
+  }
+
+  const bodyPrims = Array.isArray(bodyMesh.primitives) ? bodyMesh.primitives : [];
+  assert(bodyPrims.length > 0, `${label}: Body mesh must have at least one primitive`);
+  for (let pi = 0; pi < bodyPrims.length; pi++) {
+    const prim = bodyPrims[pi];
+    const targets = Array.isArray(prim?.targets) ? prim.targets : [];
+    assert(
+      targets.length === 0,
+      `${label}: Body.primitives[${pi}] must have 0 morph targets, found ${targets.length}`,
+    );
+    assert(
+      isRecord(prim?.attributes) && typeof prim.attributes._REGION_ID === 'number',
+      `${label}: Body.primitives[${pi}] is missing required "_REGION_ID" 32-region bitmask attribute`,
+    );
+  }
+
+  validateHeadNormalStdMetrics([gltf.extras, options.metadata], label);
+
+  return {
+    hasKhrCharacter,
+    springBoneLimitCount,
+    uniqueSkinJoints: uniqueJoints.size,
+    headVertices,
+    bodyVertices,
+    hasHeadNormalMap,
+  };
+}
+
 export function extractF3dtMeshVertexCounts(header, label = 'trait_basis.bin') {
   assert(isRecord(header), `${label}: F3DT header must be an object`);
   const counts = {};
   if (isRecord(header.meshes)) {
     for (const [meshName, info] of Object.entries(header.meshes)) {
       if (isRecord(info) && typeof info.vertexCount === 'number' && Number.isInteger(info.vertexCount)) {
+        assert(info.vertexCount > 0, `${label}: F3DT mesh "${meshName}" vertexCount must be positive`);
         counts[meshName] = info.vertexCount;
       }
     }
@@ -587,6 +878,7 @@ export function extractF3dtMeshVertexCounts(header, label = 'trait_basis.bin') {
         typeof info.vertexCount === 'number' &&
         Number.isInteger(info.vertexCount)
       ) {
+        assert(info.vertexCount > 0, `${label}: F3DT mesh "${info.name}" vertexCount must be positive`);
         counts[info.name] = info.vertexCount;
       }
     }
@@ -600,6 +892,8 @@ export function validateBaseVertexCountParity({
   f3dtByTier = {},
   scalpCapGlb = null,
   label = 'base',
+  expectedAssetId = undefined,
+  expectedBasisKind = undefined,
 }) {
   const glbCountsByTier = {};
   for (const [tier, gltf] of Object.entries(glbByTier)) {
@@ -610,7 +904,39 @@ export function validateBaseVertexCountParity({
   const f3dtCountsByTier = {};
   for (const [tier, header] of Object.entries(f3dtByTier)) {
     if (header) {
+      if (expectedAssetId && typeof header.assetId === 'string') {
+        assert(
+          header.assetId === expectedAssetId,
+          `${label} (${tier} F3DT): assetId "${header.assetId}" !== expected "${expectedAssetId}"`,
+        );
+      }
+      if (expectedBasisKind && header.traits !== undefined) {
+        const detectedKind = detectTraitBasisKind(header, `${label} (${tier} F3DT)`);
+        assert(
+          detectedKind === expectedBasisKind,
+          `${label} (${tier} F3DT): expected ${expectedBasisKind}, got ${detectedKind}`,
+        );
+      }
       f3dtCountsByTier[tier] = extractF3dtMeshVertexCounts(header, `${label} (${tier} F3DT)`);
+    }
+  }
+
+  if (isRecord(landmarks)) {
+    if (expectedAssetId && typeof landmarks.assetId === 'string') {
+      assert(
+        landmarks.assetId === expectedAssetId,
+        `${label}: landmarks.assetId "${landmarks.assetId}" !== expected "${expectedAssetId}"`,
+      );
+    }
+    if (typeof landmarks.assetId === 'string') {
+      for (const [tier, header] of Object.entries(f3dtByTier)) {
+        if (isRecord(header) && typeof header.assetId === 'string') {
+          assert(
+            header.assetId === landmarks.assetId,
+            `${label}: ${tier} F3DT assetId "${header.assetId}" !== landmarks.assetId "${landmarks.assetId}"`,
+          );
+        }
+      }
     }
   }
 
@@ -1596,13 +1922,24 @@ export function runContractsCheck() {
     assert(key === entry.id, `Catalog key "${key}" does not match entry.id "${entry.id}"`);
     assert(!key.endsWith('-v1'), `Catalog asset ID "${key}" must not have a legacy "-v1" suffix`);
 
+    const isModularBase = entry.category === 'base' && MODULAR_BASE_ASSET_IDS.includes(key);
     if (entry.category === 'base') {
       baseParityContexts.set(key, {
         landmarks: null,
         glbByTier: {},
         f3dtByTier: {},
         scalpCapGlb: null,
+        isModularBase,
       });
+      if (isModularBase && isRecord(entry.metadata) && entry.metadata.skinJoints !== undefined) {
+        assert(
+          typeof entry.metadata.skinJoints === 'number' &&
+            Number.isInteger(entry.metadata.skinJoints) &&
+            entry.metadata.skinJoints > 0 &&
+            entry.metadata.skinJoints <= MODULAR_BASE_MAX_SKIN_JOINTS,
+          `assets-library/catalog.json (${key}): metadata.skinJoints (${String(entry.metadata.skinJoints)}) must be <= ${MODULAR_BASE_MAX_SKIN_JOINTS}`,
+        );
+      }
     }
 
     if (key === 'forehead-goggles') {
@@ -1650,16 +1987,23 @@ export function runContractsCheck() {
         const baseParity = baseParityContexts.get(key);
         if (file.role === 'landmarks_json' || file.path.endsWith('/landmarks.json')) {
           const landmarksDoc = readJson(absPath);
-          validateLandmarksDoc(landmarksDoc, relLabel);
+          validateLandmarksDoc(landmarksDoc, relLabel, {
+            requireTorsoSockets: isModularBase,
+            expectedAssetId: isModularBase ? key : undefined,
+          });
           if (baseParity) baseParity.landmarks = landmarksDoc;
-          console.log('OK', relLabel, '(landmarks_json)');
+          console.log('OK', relLabel, isModularBase ? '(landmarks_json, 7 sockets)' : '(landmarks_json)');
         } else if (file.role === 'trait_basis_bin') {
-          const f3dtHeader = validateTraitBasisBuffer(readFileSync(absPath), relLabel);
+          const f3dtHeader = validateTraitBasisBuffer(readFileSync(absPath), relLabel, {
+            expectedAssetId: key,
+            ...(isModularBase ? { expectedBasisKind: 'modular-19' } : {}),
+          });
+          const basisKind = detectTraitBasisKind(f3dtHeader, relLabel);
           if (baseParity) {
             const tier = file.tier ?? f3dtHeader.tier ?? 'shared';
             baseParity.f3dtByTier[tier] = f3dtHeader;
           }
-          console.log('OK', relLabel, '(trait_basis_bin F3DT)');
+          console.log('OK', relLabel, `(trait_basis_bin F3DT ${basisKind})`);
         } else if (entry.category === 'base' && file.role === 'scalp_cap_glb') {
           const gltf = readGlbJsonChunk(absPath);
           if (baseParity) baseParity.scalpCapGlb = gltf;
@@ -1669,13 +2013,25 @@ export function runContractsCheck() {
             const tier = file.tier ?? 'shared';
             baseParity.glbByTier[tier] = gltf;
           }
-          const { hasKhrCharacter, springBoneLimitCount } = validateGltfKhrCharacterAndLimits(gltf, relLabel);
-          if (hasKhrCharacter || springBoneLimitCount > 0) {
+          if (isModularBase) {
+            const modularStats = validateModularBaseGlb(gltf, relLabel, {
+              tier: file.tier ?? 'desktop',
+              metadata: entry.metadata,
+            });
             console.log(
               'OK',
               relLabel,
-              `(KHR_character=${hasKhrCharacter}, springBoneLimits=${springBoneLimitCount})`,
+              `(modular base: KHR_character=${modularStats.hasKhrCharacter}, joints=${modularStats.uniqueSkinJoints}, head_nrm=${modularStats.hasHeadNormalMap})`,
             );
+          } else {
+            const { hasKhrCharacter, springBoneLimitCount } = validateGltfKhrCharacterAndLimits(gltf, relLabel);
+            if (hasKhrCharacter || springBoneLimitCount > 0) {
+              console.log(
+                'OK',
+                relLabel,
+                `(KHR_character=${hasKhrCharacter}, springBoneLimits=${springBoneLimitCount})`,
+              );
+            }
           }
         } else if (
           key === 'forehead-goggles' &&
@@ -1834,8 +2190,12 @@ export function runContractsCheck() {
     validateBaseVertexCountParity({
       ...ctx,
       label: `assets-library/bases/${baseId}`,
+      expectedAssetId: baseId,
+      expectedBasisKind: ctx.isModularBase ? 'modular-19' : undefined,
     });
-    console.log(`OK assets-library/bases/${baseId} (landmarks/GLB/F3DT vertex-count parity)`);
+    console.log(
+      `OK assets-library/bases/${baseId} (landmarks/GLB/F3DT vertex-count parity${ctx.isModularBase ? ', modular-19' : ''})`,
+    );
   }
 }
 

@@ -9,6 +9,7 @@ paths or Blender vertex identifiers are stored in this format.
 from __future__ import annotations
 
 import json
+import re
 import struct
 from dataclasses import dataclass, field
 from itertools import combinations, product
@@ -32,11 +33,59 @@ FACE_TRAITS = (
     "lipFullness",
 )
 TRAIT_NAMES = BODY_TRAITS + FACE_TRAITS
+MODULAR_BODY_TRAITS = ("build", "age")
+MODULAR_FACE_TRAITS = (
+    "faceArchetype_angular",
+    "faceArchetype_soft",
+    "faceArchetype_sculpted",
+    "faceArchetype_heroic",
+    "faceArchetype_delicate",
+    "eyeBrow_arched",
+    "eyeBrow_hooded",
+    "eyeBrow_defined",
+    "nose_aquiline",
+    "nose_button",
+    "nose_broad",
+    "jawChin_square",
+    "jawChin_tapered",
+    "jawChin_strong",
+    "lip_full",
+    "lip_defined",
+    "lip_subtle",
+)
+MODULAR_TRAIT_NAMES = MODULAR_BODY_TRAITS + MODULAR_FACE_TRAITS
 JOINTS = ("leftEye", "rightEye", "jaw")
 SOCKETS = ("Socket_Head", "Socket_HeadTop", "Socket_Forehead", "Socket_EyeBridge")
+ALL_SOCKETS = (
+    "Socket_Head",
+    "Socket_HeadTop",
+    "Socket_Forehead",
+    "Socket_EyeBridge",
+    "Socket_Chest",
+    "Socket_Back",
+    "Socket_Waist",
+)
 MESHES = ("Body", "Head")
 PREFIX = struct.Struct("<4sIII")
 ASSET_ID = "protagonist-human"
+ASSET_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+
+
+def _validate_asset_id(asset_id: str) -> str:
+    if not isinstance(asset_id, str) or not ASSET_ID_RE.match(asset_id):
+        raise ValueError(f"Invalid asset_id {asset_id!r}; expected ^[a-z0-9][a-z0-9-]*$")
+    return asset_id
+
+
+def _select_trait_order(names) -> tuple[str, ...]:
+    key_set = set(names)
+    if key_set == set(TRAIT_NAMES):
+        return TRAIT_NAMES
+    if key_set == set(MODULAR_TRAIT_NAMES):
+        return MODULAR_TRAIT_NAMES
+    raise ValueError(
+        f"Expected either the 14 legacy traits or the 19 modular traits (got {len(key_set)})"
+    )
 
 
 @dataclass
@@ -52,13 +101,18 @@ class Trait:
 class TraitBasis:
     tier: str
     traits: dict[str, Trait]
+    asset_id: str = ASSET_ID
+
+    def __post_init__(self):
+        _validate_asset_id(self.asset_id)
 
     def apply(self, mesh, neutral, values):
         """Evaluate at commit time in canonical order using float32 positions."""
         out = vertices(neutral, mesh, np.float32).copy()
-        if mesh not in MESHES or set(values) - set(TRAIT_NAMES):
+        trait_order = _select_trait_order(self.traits)
+        if mesh not in MESHES or set(values) - set(trait_order):
             raise ValueError("Unknown mesh or trait")
-        for name in TRAIT_NAMES:
+        for name in trait_order:
             value = float(values.get(name, 0))
             if not -1 <= value <= 1:
                 raise ValueError(f"{name} must be in [-1, 1]")
@@ -83,19 +137,42 @@ def _offsets(values, names, *, complete=False):
 
 
 def _scope(name):
-    return "body" if name in BODY_TRAITS else "face"
+    return "body" if name in BODY_TRAITS or name in MODULAR_BODY_TRAITS else "face"
 
 
 def _check_meshes(name, meshes):
-    required = "Body" if name in BODY_TRAITS else "Head"
-    if not isinstance(meshes, dict) or required not in meshes or set(meshes) - set(MESHES):
+    if not isinstance(meshes, dict) or not meshes or set(meshes) - set(MESHES):
         raise ValueError(f"Invalid mesh table for {name}")
+    if name == "age":
+        # Modular age may sculpt Body, Head, or both Body and Head.
+        return
+    required = "Body" if name in BODY_TRAITS or name in MODULAR_BODY_TRAITS else "Head"
+    if required not in meshes:
+        raise ValueError(f"Invalid mesh table for {name}")
+
+
+def _socket_offsets(values, *, complete=False):
+    if complete:
+        if isinstance(values, dict) and set(values) == set(SOCKETS):
+            return _offsets(values, SOCKETS, complete=True)
+        if isinstance(values, dict) and set(values) == set(ALL_SOCKETS):
+            return _offsets(values, ALL_SOCKETS, complete=True)
+        raise ValueError(f"Expected offsets for {SOCKETS} or {ALL_SOCKETS}")
+    return _offsets(values, ALL_SOCKETS, complete=False)
 
 
 def encode_trait_basis(basis: TraitBasis) -> bytes:
     """Pack little-endian int16 XYZ triplets with one scale per trait and mesh."""
-    if basis.tier not in ("desktop", "mobile") or set(basis.traits) != set(TRAIT_NAMES):
-        raise ValueError("Expected a desktop or mobile basis with all 14 canonical traits")
+    _validate_asset_id(basis.asset_id)
+    if basis.tier not in ("desktop", "mobile"):
+        raise ValueError("Expected a desktop or mobile basis")
+    trait_order = _select_trait_order(basis.traits)
+    is_modular = trait_order == MODULAR_TRAIT_NAMES
+    torso_sockets = set(ALL_SOCKETS) - set(SOCKETS)
+    uses_all_sockets = is_modular or any(
+        bool(set(trait.socket_deltas) & torso_sockets) for trait in basis.traits.values()
+    )
+    socket_names = ALL_SOCKETS if uses_all_sockets else SOCKETS
     payload = bytearray()
     counts, records = {}, []
 
@@ -105,7 +182,7 @@ def encode_trait_basis(basis: TraitBasis) -> bytes:
         payload.extend(bytes(-len(payload) % 4))
         return offset
 
-    for name in TRAIT_NAMES:
+    for name in trait_order:
         trait = basis.traits[name]
         _check_meshes(name, trait.meshes)
         meshes = {}
@@ -132,12 +209,12 @@ def encode_trait_basis(basis: TraitBasis) -> bytes:
                 "scope": _scope(name),
                 "meshes": meshes,
                 "jointDeltas": _offsets(trait.joint_deltas, JOINTS),
-                "socketDeltas": _offsets(trait.socket_deltas, SOCKETS),
+                "socketDeltas": _offsets(trait.socket_deltas, socket_names),
             }
         )
     header = {
         "version": 1,
-        "assetId": ASSET_ID,
+        "assetId": basis.asset_id,
         "tier": basis.tier,
         "quantization": "int16_scale",
         "meshes": {k: {"vertexCount": counts[k]} for k in MESHES},
@@ -178,11 +255,13 @@ def read_trait_basis(source: str | Path | bytes, *, expected_counts=None) -> Tra
         raise ValueError("Invalid JSON padding")
     header = json.loads(raw.decode("utf-8"), object_pairs_hook=_json_object)
     payload = memoryview(data)[start:]
+    asset_id = header.get("assetId") if isinstance(header, dict) else None
     if (
         not isinstance(header, dict)
         or type(header.get("version")) is not int
         or header["version"] != 1
-        or header.get("assetId") != ASSET_ID
+        or not isinstance(asset_id, str)
+        or not ASSET_ID_RE.match(asset_id)
         or header.get("tier") not in ("desktop", "mobile")
         or header.get("quantization") != "int16_scale"
     ):
@@ -197,10 +276,20 @@ def read_trait_basis(source: str | Path | bytes, *, expected_counts=None) -> Tra
     counts = {k: _positive(v.get("vertexCount")) for k, v in meta.items()}
     if expected_counts is not None and counts != expected_counts:
         raise ValueError("F3DT vertex counts differ from the supplied geometry")
-    if not isinstance(entries, list) or len(entries) != len(TRAIT_NAMES):
-        raise ValueError("Expected the 14 canonical traits")
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("Expected either the 14 legacy traits or the 19 modular traits")
+    entry_names = [r.get("name") for r in entries if isinstance(r, dict)]
+    if len(entry_names) != len(entries):
+        raise ValueError("Invalid trait record in F3DT header")
+    if tuple(entry_names) == TRAIT_NAMES:
+        expected_order = TRAIT_NAMES
+    elif tuple(entry_names) == MODULAR_TRAIT_NAMES:
+        expected_order = MODULAR_TRAIT_NAMES
+    else:
+        raise ValueError("Expected the 14 legacy traits or 19 modular traits in canonical order")
     spans = []
     staged = {}
+    expected_socket_keys = None
 
     def stream(offset, dtype, size):
         if type(offset) is not int or offset < 0 or offset % 4:
@@ -212,7 +301,7 @@ def read_trait_basis(source: str | Path | bytes, *, expected_counts=None) -> Tra
         spans.append((offset, padded))
         return np.frombuffer(payload, dtype=dtype, count=size, offset=offset)
 
-    for name, record in zip(TRAIT_NAMES, entries, strict=True):
+    for name, record in zip(expected_order, entries, strict=True):
         if not isinstance(record, dict) or record.get("name") != name or record.get("scope") != _scope(name):
             raise ValueError(f"Expected canonical trait {name} in order")
         _check_meshes(name, record.get("meshes"))
@@ -232,10 +321,15 @@ def read_trait_basis(source: str | Path | bytes, *, expected_counts=None) -> Tra
             if ids[-1] >= counts[key] or np.any(ids[1:] <= ids[:-1]) or np.any(q == -32768):
                 raise ValueError("Invalid sparse index order, range or signed quantization")
             meshes[key] = (ids, q, scale)
+        sockets = _socket_offsets(record.get("socketDeltas"), complete=True)
+        if expected_socket_keys is None:
+            expected_socket_keys = set(sockets)
+        elif set(sockets) != expected_socket_keys:
+            raise ValueError("Inconsistent socketDelta key sets across traits")
         staged[name] = (
             meshes,
             _offsets(record.get("jointDeltas"), JOINTS, complete=True),
-            _offsets(record.get("socketDeltas"), SOCKETS, complete=True),
+            sockets,
         )
     end = 0
     for a, b in sorted(spans):
@@ -254,7 +348,7 @@ def read_trait_basis(source: str | Path | bytes, *, expected_counts=None) -> Tra
             arrays[key] = np.zeros((counts[key], 3), np.float32)
             arrays[key][ids] = q * (scale / 32767.0)
         result[name] = Trait(arrays, joints, sockets)
-    return TraitBasis(header["tier"], result)
+    return TraitBasis(header["tier"], result, asset_id=asset_id)
 
 
 def assert_welded_seam(basis, body, head, seam_pairs):

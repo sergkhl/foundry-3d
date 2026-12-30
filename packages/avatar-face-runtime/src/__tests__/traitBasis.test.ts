@@ -1,15 +1,19 @@
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
-  Bone, BufferGeometry, Float32BufferAttribute, Group, Matrix4, PlaneGeometry, Quaternion, Skeleton, SkinnedMesh,
+  Bone, BufferGeometry, Float32BufferAttribute, Group, Matrix4, PlaneGeometry, Skeleton, SkinnedMesh,
   Uint16BufferAttribute, Vector3,
 } from 'three/webgpu';
 import {
-  ARKIT_COUNT, ARKIT_NAMES, AvatarProportionSolver, AvatarTraitApplier, BODY_TRAIT_IDS, CANONICAL_TRAIT_IDS,
-  CageProjector, DEFAULT_AVATAR_RECIPE, DEFAULT_MAX_BODY_DISPLACEMENT_M, DEFAULT_MAX_FACE_DISPLACEMENT_M,
-  DEFAULT_MAX_JOINT_DELTA_M, DEFAULT_PROPORTIONS, FACE_TRAIT_IDS, PROPORTION_BOUNDS,
+  ARKIT_COUNT, ARKIT_NAMES, AvatarProportionSolver, AvatarTraitApplier, BODY_TRAIT_IDS,
+  CANONICAL_F3DT_SOCKETS, CANONICAL_TRAIT_IDS, CageProjector, DEFAULT_AVATAR_RECIPE,
+  DEFAULT_MAX_BODY_DISPLACEMENT_M, DEFAULT_MAX_FACE_DISPLACEMENT_M, DEFAULT_MAX_JOINT_DELTA_M,
+  DEFAULT_PROPORTIONS, FACE_TRAIT_IDS, MODULAR_BODY_TRAIT_IDS, MODULAR_TRAIT_IDS, PROPORTION_BOUNDS,
   TRAIT_BASIS_MAGIC, applyTraitsPreview, bakeAvatar, commitBakeTraits, isCanonicalTraitId,
-  parseAvatarRecipe, parseTraitBasis, sanitizeProportions, serializeTraitBasis, traitWeightsFromProportions,
-  type AvatarTraitBasis, type AvatarTraitEntry,
+  modularTraitWeightsFromRecipe, parseAvatarRecipe, parseTraitBasis, sanitizeProportions,
+  serializeTraitBasis, traitWeightsFromProportions,
+  type AvatarRecipe, type AvatarTraitBasis, type AvatarTraitEntry,
 } from '../index.ts';
 
 function buildQuadGrid(name: string, withArkit = false, withSeam = false) {
@@ -616,5 +620,616 @@ describe('AvatarTraitApplier preview & CPU Commit Bake', () => {
     expect(jaw.position).toEqual(jawRest);
     expect(socketHead.position).toEqual(socketRest);
     expect(skeleton.boneInverses).toBe(originalInverses);
+  });
+});
+
+function makeModularRig() {
+  const rig = makeRig();
+  const upperChest = Object.assign(new Bone(), { name: 'upperChest' });
+  upperChest.position.set(0, 0.24, 0);
+  const spine = rig.bones.find(b => b.name === 'spine')!;
+  const hips = rig.bones.find(b => b.name === 'hips')!;
+  spine.remove(rig.head);
+  spine.add(upperChest);
+  upperChest.add(rig.head);
+
+  const socketHeadTop = Object.assign(new Group(), { name: 'Socket_HeadTop' });
+  socketHeadTop.position.set(0, 0.21, 0);
+  const socketForehead = Object.assign(new Group(), { name: 'Socket_Forehead' });
+  socketForehead.position.set(0, 0.11, 0.085);
+  const socketEyeBridge = Object.assign(new Group(), { name: 'Socket_EyeBridge' });
+  socketEyeBridge.position.set(0, 0.065, 0.088);
+  rig.head.add(socketHeadTop, socketForehead, socketEyeBridge);
+
+  const socketChest = Object.assign(new Group(), { name: 'Socket_Chest' });
+  socketChest.position.set(0, 0.085, 0.12);
+  const socketBack = Object.assign(new Group(), { name: 'Socket_Back' });
+  socketBack.position.set(0, 0.085, -0.105);
+  upperChest.add(socketChest, socketBack);
+
+  const socketWaist = Object.assign(new Group(), { name: 'Socket_Waist' });
+  socketWaist.position.set(0, 0.075, 0);
+  hips.add(socketWaist);
+
+  rig.scene.updateMatrixWorld(true);
+  const bones = [...rig.bones, upperChest];
+  const skeleton = new Skeleton(bones);
+  return {
+    ...rig,
+    bones,
+    skeleton,
+    upperChest,
+    sockets: {
+      Socket_Head: rig.socketHead,
+      Socket_HeadTop: socketHeadTop,
+      Socket_Forehead: socketForehead,
+      Socket_EyeBridge: socketEyeBridge,
+      Socket_Chest: socketChest,
+      Socket_Back: socketBack,
+      Socket_Waist: socketWaist,
+    },
+  };
+}
+
+function buildModularBasis(
+  assetId: 'protagonist-masculine' | 'protagonist-feminine',
+  bodyVerts: number,
+  headVerts: number,
+  quantization: 'int16_scale' | 'float32' = 'int16_scale',
+): AvatarTraitBasis {
+  const traits: AvatarTraitEntry[] = MODULAR_TRAIT_IDS.map((name, idx): AvatarTraitEntry => {
+    const scope = idx < MODULAR_BODY_TRAIT_IDS.length ? 'body' : 'face';
+    if (name === 'build') {
+      return {
+        name,
+        scope,
+        meshes: {
+          Body: {
+            count: 3,
+            scale: 0.04,
+            indices: new Uint32Array([0, 6, 12]),
+            deltas: new Float32Array([0.018, 0.004, 0.032, 0.022, 0, 0.028, 0.012, 0.006, 0.02]),
+          },
+          Head: {
+            count: 1,
+            scale: 0.01,
+            indices: new Uint32Array([2]),
+            deltas: new Float32Array([0.003, -0.001, 0.004]),
+          },
+        },
+        jointDeltas: { jaw: [0, -0.0015, 0.001] },
+        socketDeltas: {
+          Socket_Head: [0, 0.001, 0.0005],
+          Socket_HeadTop: [0, 0.002, 0],
+          Socket_Forehead: [0, 0.001, 0.0015],
+          Socket_EyeBridge: [0, 0.0005, 0.001],
+          Socket_Chest: [0, 0.003, 0.011],
+          Socket_Back: [0, 0.002, -0.009],
+          Socket_Waist: [0, -0.002, 0.007],
+        },
+      };
+    }
+    if (name === 'age') {
+      return {
+        name,
+        scope,
+        meshes: {
+          Body: {
+            count: 2,
+            scale: 0.02,
+            indices: new Uint32Array([1, 7]),
+            deltas: new Float32Array([0.004, -0.006, 0.008, 0.003, -0.004, 0.006]),
+          },
+          Head: {
+            count: 2,
+            scale: 0.01,
+            indices: new Uint32Array([3, 4]),
+            deltas: new Float32Array([0.001, -0.003, 0.002, -0.001, -0.002, 0.002]),
+          },
+        },
+        jointDeltas: { jaw: [0, -0.002, -0.001] },
+        socketDeltas: {
+          Socket_Chest: [0, -0.002, 0.003],
+          Socket_Back: [0, -0.001, -0.002],
+          Socket_Waist: [0, -0.001, 0.002],
+        },
+      };
+    }
+    if (name === 'faceArchetype_sculpted') {
+      return {
+        name,
+        scope,
+        meshes: {
+          Head: {
+            count: 2,
+            scale: 0.015,
+            indices: new Uint32Array([12, headVerts - 1]),
+            deltas: new Float32Array([0.006, 0.002, 0.005, 0.006, 0.002, 0.005]),
+          },
+        },
+        jointDeltas: {
+          leftEye: [0.002, 0.0015, 0.001],
+          rightEye: [-0.002, 0.0015, 0.001],
+          jaw: [0, -0.002, 0.002],
+        },
+        socketDeltas: {
+          Socket_Head: [0, 0.003, 0.001],
+          Socket_HeadTop: [0, 0.004, -0.001],
+          Socket_Forehead: [0, 0.003, 0.004],
+          Socket_EyeBridge: [0, 0.002, 0.003],
+        },
+      };
+    }
+    if (name === 'eyeBrow_arched') {
+      return {
+        name,
+        scope,
+        meshes: {
+          Head: {
+            count: 1,
+            scale: 0.01,
+            indices: new Uint32Array([5]),
+            deltas: new Float32Array([0, 0.005, 0.002]),
+          },
+        },
+        jointDeltas: {
+          leftEye: [0.001, 0.0025, 0.001],
+          rightEye: [-0.001, 0.0025, 0.001],
+        },
+        socketDeltas: {
+          Socket_Forehead: [0, 0.002, 0.0015],
+          Socket_EyeBridge: [0, 0.0015, 0.001],
+        },
+      };
+    }
+    if (name === 'jawChin_tapered') {
+      return {
+        name,
+        scope,
+        meshes: {
+          Head: {
+            count: 1,
+            scale: 0.01,
+            indices: new Uint32Array([8]),
+            deltas: new Float32Array([-0.004, -0.003, 0.002]),
+          },
+        },
+        jointDeltas: { jaw: [0, -0.003, 0.0015] },
+        socketDeltas: {},
+      };
+    }
+    return {
+      name,
+      scope,
+      meshes: {
+        Head: {
+          count: 1,
+          scale: 0.01,
+          indices: new Uint32Array([idx % headVerts]),
+          deltas: new Float32Array([0.001, -0.0015, 0.0025]),
+        },
+      },
+      jointDeltas: {},
+      socketDeltas: {},
+    };
+  });
+
+  const raw = serializeTraitBasis({
+    version: 1,
+    assetId,
+    tier: 'desktop',
+    quantization,
+    meshes: { Body: { vertexCount: bodyVerts }, Head: { vertexCount: headVerts } },
+    traits,
+  });
+  return parseTraitBasis(raw);
+}
+
+describe('Modular 19-trait F3DT bases (protagonist-masculine & protagonist-feminine)', () => {
+  it.each(['protagonist-masculine', 'protagonist-feminine'] as const)(
+    'roundtrips 19-trait modular F3DT binaries, defaults missing torso sockets on 4-socket files, and rejects invalid/mixed headers (%s)',
+    assetId => {
+      for (const quantization of ['int16_scale', 'float32'] as const) {
+        const basis = buildModularBasis(assetId, 25, 26, quantization);
+        const bytes = serializeTraitBasis(basis);
+        const decoded = parseTraitBasis(bytes);
+        expect(decoded.assetId).toBe(assetId);
+        expect(decoded.basisKind).toBe('modular-19');
+        expect(decoded.traits).toHaveLength(19);
+        expect(decoded.traits.map(t => t.name)).toEqual([...MODULAR_TRAIT_IDS]);
+
+        const buildTrait = decoded.byName.get('build')!;
+        for (const sock of CANONICAL_F3DT_SOCKETS) {
+          expect(buildTrait.socketDeltas[sock]).toBeDefined();
+        }
+        expect(buildTrait.socketDeltas.Socket_Chest).toEqual([0, 0.003, 0.011]);
+        expect(buildTrait.socketDeltas.Socket_Back).toEqual([0, 0.002, -0.009]);
+        expect(buildTrait.socketDeltas.Socket_Waist).toEqual([0, -0.002, 0.007]);
+
+        // Traits that omit torso sockets still expose [0, 0, 0] defaults for all 7 canonical sockets.
+        const archTrait = decoded.byName.get('eyeBrow_arched')!;
+        expect(archTrait.socketDeltas.Socket_Chest).toEqual([0, 0, 0]);
+        expect(archTrait.socketDeltas.Socket_Back).toEqual([0, 0, 0]);
+        expect(archTrait.socketDeltas.Socket_Waist).toEqual([0, 0, 0]);
+      }
+
+      // Legacy 14-trait binary defaults missing torso sockets to [0, 0, 0] and sets basisKind='legacy-14'.
+      const legacy = buildBasis(25, 26, 'float32');
+      expect(legacy.basisKind).toBe('legacy-14');
+      expect(legacy.byName.get('browHeight')?.socketDeltas.Socket_Chest).toEqual([0, 0, 0]);
+      expect(legacy.byName.get('browHeight')?.socketDeltas.Socket_Back).toEqual([0, 0, 0]);
+      expect(legacy.byName.get('browHeight')?.socketDeltas.Socket_Waist).toEqual([0, 0, 0]);
+
+      // Reject invalid assetId and mixed legacy+modular traits.
+      expect(() =>
+        serializeTraitBasis({
+          version: 1,
+          assetId: 'Invalid_Asset',
+          tier: 'desktop',
+          quantization: 'float32',
+          meshes: { Body: { vertexCount: 25 }, Head: { vertexCount: 26 } },
+          traits: [],
+        }),
+      ).toThrow(/assetId/);
+
+      const mixed = [
+        buildBasis(25, 26, 'float32').traits[0]!,
+        buildModularBasis(assetId, 25, 26, 'float32').traits[0]!,
+      ];
+      expect(() =>
+        serializeTraitBasis({
+          version: 1,
+          assetId,
+          tier: 'desktop',
+          quantization: 'float32',
+          meshes: { Body: { vertexCount: 25 }, Head: { vertexCount: 26 } },
+          traits: mixed,
+        }),
+      ).toThrow(/mix/);
+    },
+  );
+
+  it.each(['protagonist-masculine', 'protagonist-feminine'] as const)(
+    'evaluates AvatarRecipe seamlessly in preview and commitBakeTraits across all 7 sockets and 3 facial joints with < 1e-5 parity (%s)',
+    assetId => {
+      const { scene, skeleton, leftEye, rightEye, jaw, sockets } = makeModularRig();
+      const bodyGeo = buildQuadGrid('Body', false, false);
+      const headGeo = buildQuadGrid('Head', true, true);
+      const body = new SkinnedMesh(bodyGeo);
+      body.name = 'Body';
+      body.bind(skeleton, new Matrix4());
+      const head = new SkinnedMesh(headGeo);
+      head.name = 'Head';
+      head.bind(skeleton, new Matrix4());
+      scene.add(body, head);
+
+      const basis = buildModularBasis(
+        assetId,
+        bodyGeo.getAttribute('position').count,
+        headGeo.getAttribute('position').count,
+        'float32',
+      );
+      const recipe: AvatarRecipe = {
+        ...DEFAULT_AVATAR_RECIPE,
+        bodyType: assetId === 'protagonist-feminine' ? 'feminine' : 'masculine',
+        heroAssetId: assetId,
+        proportions: {
+          ...DEFAULT_AVATAR_RECIPE.proportions,
+          build01: 0.85,
+          age01: 0.6,
+        },
+        faceFeatures: {
+          faceArchetype: 'sculpted',
+          eyeBrowVariant: 'arched',
+          noseVariant: 'aquiline',
+          jawChinVariant: 'tapered',
+          lipVariant: 'defined',
+        },
+      };
+
+      const applier = new AvatarTraitApplier(basis, { Body: body, Head: head });
+      const previewFromRecipe = applier.applyPreview(recipe);
+      const previewBodyPos = (body.geometry.getAttribute('position').array as Float32Array).slice();
+      const previewHeadPos = (head.geometry.getAttribute('position').array as Float32Array).slice();
+      const previewHeadNorm = (head.geometry.getAttribute('normal').array as Float32Array).slice();
+
+      // Explicit modularTraitWeightsFromRecipe must produce bit-identical preview results.
+      const previewFromWeights = applier.applyPreview(modularTraitWeightsFromRecipe(recipe));
+      expect(previewFromRecipe.affectedVertices).toBe(previewFromWeights.affectedVertices);
+      expect(previewFromRecipe.handlesBodyVolume).toBe(true);
+      expect(Array.from(body.geometry.getAttribute('position').array as Float32Array)).toEqual(Array.from(previewBodyPos));
+      expect(Array.from(head.geometry.getAttribute('position').array as Float32Array)).toEqual(Array.from(previewHeadPos));
+
+      // All 7 canonical sockets and all 3 facial joints must have accumulated non-zero deltas.
+      for (const sock of CANONICAL_F3DT_SOCKETS) {
+        expect(previewFromRecipe.socketDeltas.has(sock)).toBe(true);
+      }
+      for (const joint of ['leftEye', 'rightEye', 'jaw'] as const) {
+        expect(previewFromRecipe.jointDeltas.has(joint)).toBe(true);
+      }
+
+      // Snapshot rest positions before standalone commitBakeTraits.
+      const restJoints = {
+        leftEye: leftEye.position.clone(),
+        rightEye: rightEye.position.clone(),
+        jaw: jaw.position.clone(),
+      };
+      const restSockets = Object.fromEntries(
+        CANONICAL_F3DT_SOCKETS.map(k => [k, sockets[k].position.clone()]),
+      );
+
+      // Commit directly using the AvatarRecipe on the preview meshes (no double-bake, no double-relocation).
+      const commit = commitBakeTraits({ Body: body, Head: head }, skeleton, basis, recipe);
+      expect(commit.postCommitTraitMorphCount).toBe(0);
+      expect(commit.handlesBodyVolume).toBe(true);
+      expect(head.geometry.morphAttributes.position).toHaveLength(ARKIT_COUNT);
+      expect(commit.faceEllipsoidDelta).toEqual(previewFromRecipe.faceEllipsoidDelta);
+
+      // Vertex positions and normals match preview within < 1e-6.
+      const commitBodyPos = body.geometry.getAttribute('position').array as Float32Array;
+      const commitHeadPos = head.geometry.getAttribute('position').array as Float32Array;
+      const commitHeadNorm = head.geometry.getAttribute('normal').array as Float32Array;
+      for (let i = 0; i < previewBodyPos.length; i++) {
+        expect(Math.abs(commitBodyPos[i]! - previewBodyPos[i]!)).toBeLessThan(1e-6);
+      }
+      for (let i = 0; i < previewHeadPos.length; i++) {
+        expect(Math.abs(commitHeadPos[i]! - previewHeadPos[i]!)).toBeLessThan(1e-6);
+        expect(Math.abs(commitHeadNorm[i]! - previewHeadNorm[i]!)).toBeLessThan(1e-6);
+      }
+
+      // Every joint and all 7 sockets moved by exact preview delta (zero drift).
+      for (const [name, node] of [['leftEye', leftEye], ['rightEye', rightEye], ['jaw', jaw]] as const) {
+        const d = previewFromRecipe.jointDeltas.get(name)!;
+        const expected = restJoints[name].clone().add(new Vector3(d[0], d[1], d[2]));
+        expect(node.position.distanceTo(expected)).toBeLessThan(1e-6);
+      }
+      for (const sock of CANONICAL_F3DT_SOCKETS) {
+        const d = previewFromRecipe.socketDeltas.get(sock)!;
+        const expected = restSockets[sock]!.clone().add(new Vector3(d[0], d[1], d[2]));
+        expect(sockets[sock].position.distanceTo(expected)).toBeLessThan(1e-6);
+      }
+
+      // Repeated commitBakeTraits is strictly idempotent (zero double-relocation).
+      commitBakeTraits({ Body: body, Head: head }, skeleton, basis, recipe);
+      for (const sock of CANONICAL_F3DT_SOCKETS) {
+        const d = previewFromRecipe.socketDeltas.get(sock)!;
+        const expected = restSockets[sock]!.clone().add(new Vector3(d[0], d[1], d[2]));
+        expect(sockets[sock].position.distanceTo(expected)).toBeLessThan(1e-6);
+      }
+
+      // One-shot applyTraitsPreview also accepts AvatarRecipe directly.
+      const oneShot = applyTraitsPreview({ Body: new SkinnedMesh(bodyGeo) }, basis, recipe);
+      expect(oneShot.handlesBodyVolume).toBe(true);
+      oneShot.applier.dispose();
+      applier.dispose();
+    },
+  );
+
+  it('enforces coupled anti-monster clamping on modular-19 bases (no negative sculpt inversion, exclusive group cap, L2 bounds)', () => {
+    const { scene, skeleton } = makeModularRig();
+    const bodyGeo = buildQuadGrid('Body', false, false);
+    const headGeo = buildQuadGrid('Head', true, false);
+    const body = new SkinnedMesh(bodyGeo);
+    body.name = 'Body';
+    body.bind(skeleton, new Matrix4());
+    const head = new SkinnedMesh(headGeo);
+    head.name = 'Head';
+    head.bind(skeleton, new Matrix4());
+    scene.add(body, head);
+
+    const traits: AvatarTraitEntry[] = MODULAR_TRAIT_IDS.map((name, idx): AvatarTraitEntry => ({
+      name,
+      scope: idx < 2 ? 'body' : 'face',
+      meshes: idx < 2
+        ? {
+          Body: { count: 1, scale: 0.08, indices: new Uint32Array([0]), deltas: new Float32Array([0.06, 0, 0.05]) },
+          Head: { count: 1, scale: 0.02, indices: new Uint32Array([0]), deltas: new Float32Array([0.012, 0.008, 0.01]) },
+        }
+        : {
+          Head: { count: 1, scale: 0.02, indices: new Uint32Array([0]), deltas: new Float32Array([0.015, 0.01, 0.012]) },
+        },
+      jointDeltas: idx >= 2 ? { leftEye: [0.01, 0.008, 0.008] } : {},
+      socketDeltas: idx < 2
+        ? { Socket_Chest: [0, 0.02, 0.02] }
+        : { Socket_Forehead: [0, 0.01, 0.01] },
+    }));
+    const basis = parseTraitBasis(serializeTraitBasis({
+      version: 1,
+      assetId: 'protagonist-masculine',
+      tier: 'desktop',
+      quantization: 'float32',
+      meshes: {
+        Body: { vertexCount: bodyGeo.getAttribute('position').count },
+        Head: { vertexCount: headGeo.getAttribute('position').count },
+      },
+      traits,
+    }));
+
+    const restBody0 = new Vector3().fromBufferAttribute(bodyGeo.getAttribute('position'), 0);
+    const restHead0 = new Vector3().fromBufferAttribute(headGeo.getAttribute('position'), 0);
+    const applier = new AvatarTraitApplier(basis, { Body: body, Head: head });
+
+    // Negative age / negative face feature weights clamp cleanly to 0 (no inverted monster geometry).
+    const negativeAttempt = applier.applyPreview({ age: -1, faceArchetype_angular: -1, nose_aquiline: -1 });
+    expect(negativeAttempt.affectedVertices).toBe(0);
+
+    // Stacking multiple mutually exclusive faceArchetype_* variants normalizes group sum to <= 1.
+    const singlePick = applier.applyPreview(
+      { faceArchetype_angular: 1 },
+      { maxFaceDisplacementM: Infinity, maxJointDeltaM: Infinity },
+    );
+    const stackedSameGroup = applier.applyPreview(
+      { faceArchetype_angular: 1, faceArchetype_soft: 1, faceArchetype_heroic: 1 },
+      { maxFaceDisplacementM: Infinity, maxJointDeltaM: Infinity },
+    );
+    expect(stackedSameGroup.jointDeltas.get('leftEye')![0]).toBeCloseTo(
+      singlePick.jointDeltas.get('leftEye')![0],
+      6,
+    );
+
+    // Coupled build + age + all 5 curated pickers clamp identically in preview and commit.
+    const extremeRecipe: AvatarRecipe = {
+      ...DEFAULT_AVATAR_RECIPE,
+      proportions: { ...DEFAULT_AVATAR_RECIPE.proportions, build01: 1, age01: 1 },
+      faceFeatures: {
+        faceArchetype: 'heroic',
+        eyeBrowVariant: 'defined',
+        noseVariant: 'broad',
+        jawChinVariant: 'strong',
+        lipVariant: 'full',
+      },
+    };
+    const preview = applier.applyPreview(extremeRecipe);
+    expect(preview.clampedVertices).toBe(2);
+    const previewBody0 = new Vector3().fromBufferAttribute(body.geometry.getAttribute('position'), 0);
+    const previewHead0 = new Vector3().fromBufferAttribute(head.geometry.getAttribute('position'), 0);
+    expect(previewBody0.distanceTo(restBody0)).toBeCloseTo(DEFAULT_MAX_BODY_DISPLACEMENT_M, 5);
+    expect(previewHead0.distanceTo(restHead0)).toBeCloseTo(DEFAULT_MAX_FACE_DISPLACEMENT_M, 5);
+    const chestDelta = preview.socketDeltas.get('Socket_Chest')!;
+    expect(Math.hypot(chestDelta[0], chestDelta[1], chestDelta[2])).toBeCloseTo(DEFAULT_MAX_JOINT_DELTA_M, 5);
+    const eyeDelta = preview.jointDeltas.get('leftEye')!;
+    expect(Math.hypot(eyeDelta[0], eyeDelta[1], eyeDelta[2])).toBeCloseTo(DEFAULT_MAX_JOINT_DELTA_M, 5);
+
+    const commit = commitBakeTraits({ Body: body, Head: head }, skeleton, basis, extremeRecipe);
+    const commitBody0 = new Vector3().fromBufferAttribute(body.geometry.getAttribute('position'), 0);
+    const commitHead0 = new Vector3().fromBufferAttribute(head.geometry.getAttribute('position'), 0);
+    expect(commitBody0.distanceTo(previewBody0)).toBeLessThan(1e-6);
+    expect(commitHead0.distanceTo(previewHead0)).toBeLessThan(1e-6);
+    expect(commit.socketDeltas.get('Socket_Chest')).toEqual(preview.socketDeltas.get('Socket_Chest'));
+    applier.dispose();
+  });
+
+  it('contracts/check-contracts.mjs validates modular-19 F3DT, 7-socket landmarks, <= 64 skin joints, KHR_character, head_nrm detail, and parity', async () => {
+    interface CheckContractsModularModule {
+      detectTraitBasisKind: (header: unknown, label?: string) => 'legacy-14' | 'modular-19';
+      validateTraitBasisBuffer: (
+        buf: Uint8Array,
+        label?: string,
+        options?: { expectedAssetId?: string; expectedBasisKind?: string },
+      ) => Record<string, unknown>;
+      validateLandmarksDoc: (
+        doc: unknown,
+        label?: string,
+        options?: { requireTorsoSockets?: boolean; expectedAssetId?: string },
+      ) => void;
+      validateModularBaseGlb: (
+        gltf: unknown,
+        label?: string,
+        options?: { tier?: string; requireHeadNormal?: boolean; metadata?: Record<string, unknown> },
+      ) => { hasKhrCharacter: boolean; uniqueSkinJoints: number; hasHeadNormalMap: boolean };
+      validateBaseVertexCountParity: (input: {
+        landmarks?: Record<string, unknown> | null;
+        glbByTier?: Record<string, unknown>;
+        f3dtByTier?: Record<string, unknown>;
+        label?: string;
+        expectedAssetId?: string;
+        expectedBasisKind?: string;
+      }) => Record<string, unknown>;
+    }
+
+    const repoRoot = resolve(import.meta.dirname, '../../../..');
+    const mod = (await import(
+      pathToFileURL(resolve(repoRoot, 'contracts/check-contracts.mjs')).href
+    )) as CheckContractsModularModule;
+
+    for (const assetId of ['protagonist-masculine', 'protagonist-feminine'] as const) {
+      const basis = buildModularBasis(assetId, 12000, 5200, 'int16_scale');
+      const f3dtBytes = serializeTraitBasis(basis);
+      const header = mod.validateTraitBasisBuffer(f3dtBytes, `${assetId}.bin`, {
+        expectedAssetId: assetId,
+        expectedBasisKind: 'modular-19',
+      });
+      expect(mod.detectTraitBasisKind(header)).toBe('modular-19');
+
+      // 7-socket modular landmarks.json
+      const landmarks = {
+        schemaVersion: '1.0.0',
+        assetId,
+        coordinateSystem: 'gltf_yup_plusz_forward',
+        headVertexCount: 5200,
+        bodyVertexCount: 12000,
+        sockets: Object.fromEntries(CANONICAL_F3DT_SOCKETS.map((s, i) => [s, { worldPosition: [0, 1 + i * 0.1, 0] }])),
+        joints: { head: [0, 1.55, 0], leftEye: [0.03, 1.61, 0.06], rightEye: [-0.03, 1.61, 0.06], jaw: [0, 1.53, 0.04] },
+        scalpCap: { boundsMin: [-0.08, 1.53, -0.1], boundsMax: [0.08, 1.74, 0.09] },
+        vertexCountsByTier: { desktop: { Head: 5200, Body: 12000 } },
+      };
+      expect(() => mod.validateLandmarksDoc(landmarks, `${assetId}/landmarks.json`, {
+        requireTorsoSockets: true,
+        expectedAssetId: assetId,
+      })).not.toThrow();
+
+      // Missing torso socket must be rejected for modular bases.
+      const missingWaist = structuredClone(landmarks);
+      delete (missingWaist.sockets as Record<string, unknown>).Socket_Waist;
+      expect(() => mod.validateLandmarksDoc(missingWaist, `${assetId}/landmarks.json`, {
+        requireTorsoSockets: true,
+      })).toThrow(/Socket_Waist/);
+
+      // Modular base GLB with <= 64 skin joints, KHR_character, 52 ARKit POSITION-only morphs, _REGION_ID, and head_nrm.
+      const makeModularGlb = (jointCount: number, withHeadNormal = true, withKhr = true) => ({
+        nodes: Array.from({ length: jointCount }, (_, i) => ({ name: i === 0 ? 'hips' : `joint_${i}` })),
+        skins: [{ name: 'ModularRig', joints: Array.from({ length: jointCount }, (_, i) => i) }],
+        accessors: [{ count: 5200 }, { count: 12000 }, { count: 12000 }],
+        bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: 4096 }],
+        images: [{ name: 'desktop_head_nrm', mimeType: 'image/ktx2', bufferView: 0 }],
+        textures: [{ extensions: { KHR_texture_basisu: { source: 0 } } }],
+        materials: [
+          { name: 'Face', ...(withHeadNormal ? { normalTexture: { index: 0, scale: 1 } } : {}) },
+          { name: 'Body' },
+        ],
+        meshes: [
+          {
+            name: 'Head',
+            primitives: [{
+              attributes: { POSITION: 0 },
+              material: 0,
+              targets: Array.from({ length: ARKIT_COUNT }, () => ({ POSITION: 0 })),
+            }],
+          },
+          {
+            name: 'Body',
+            primitives: [{ attributes: { POSITION: 1, _REGION_ID: 2 }, material: 1 }],
+          },
+        ],
+        extensionsUsed: withKhr ? ['KHR_texture_basisu', 'VRMC_vrm', 'KHR_character'] : ['KHR_texture_basisu', 'VRMC_vrm'],
+        extensions: {
+          VRMC_vrm: { humanoid: { humanBones: { hips: { node: 0 } } } },
+          ...(withKhr ? {
+            KHR_character: {
+              specVersion: '1.0',
+              skeleton: { root: 0, humanoid: { hips: 0 } },
+            },
+          } : {}),
+        },
+      });
+
+      const validGlb = makeModularGlb(60, true, true);
+      const stats = mod.validateModularBaseGlb(validGlb, `${assetId}_desktop.glb`, {
+        tier: 'desktop',
+        metadata: { headNormalStd255: 9.5 },
+      });
+      expect(stats.hasKhrCharacter).toBe(true);
+      expect(stats.uniqueSkinJoints).toBe(60);
+      expect(stats.hasHeadNormalMap).toBe(true);
+
+      // Parity check across landmarks + GLB + modular-19 F3DT passes cleanly.
+      expect(() => mod.validateBaseVertexCountParity({
+        landmarks,
+        glbByTier: { desktop: validGlb },
+        f3dtByTier: { desktop: header },
+        label: assetId,
+        expectedAssetId: assetId,
+        expectedBasisKind: 'modular-19',
+      })).not.toThrow();
+
+      // Negative checks: > 64 skin joints, missing KHR_character, missing head_nrm, flat headNormalStd255 < 6.
+      expect(() => mod.validateModularBaseGlb(makeModularGlb(65, true, true))).toThrow(/64/);
+      expect(() => mod.validateModularBaseGlb(makeModularGlb(60, true, false))).toThrow(/KHR_character/);
+      expect(() => mod.validateModularBaseGlb(makeModularGlb(60, false, true))).toThrow(/head_nrm/);
+      expect(() => mod.validateModularBaseGlb(validGlb, `${assetId}_desktop.glb`, {
+        tier: 'desktop',
+        metadata: { headNormalStd255: 0.95 },
+      })).toThrow(/headNormalStd255/);
+    }
   });
 });

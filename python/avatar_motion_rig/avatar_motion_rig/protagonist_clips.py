@@ -16,6 +16,7 @@ from .clip_npz import CORE_BONES, HUMANOID_BONES, AvatarClip, save_clip_npz
 from .locomotion import (
     _SIDES,
     _bake_motion,
+    _clavicle_lift,
     _ease,
     _FootTrack,
     _pose_arm,
@@ -110,7 +111,9 @@ def _arm(rig, letter, swing, spread, bend, inward, *, roll=0, drag=0, shrug=0):
         upper,
         forearm,
         hand=hand,
-        shrug_deg=shrug,
+        # Authored breath, recoil and asymmetry ride on top of the
+        # scapulohumeral rhythm. Both gaits use the same resting slope.
+        shrug_deg=_clavicle_lift(upper) + shrug * (1 - .84 * _ease((swing - 56) / 46)),
         humerus_roll_deg=twist,
         palm_roll_deg=roll - 0.65 * twist,
     )
@@ -181,10 +184,12 @@ def _stride(rig, name):
     def arms(i):
         for letter, _, sign in _SIDES:
             pulse = sign * math.cos(math.tau * (t[i] + (0.125 if run else -0.015)))
+            # Keep a loose runner's grip with space for the thumb when
+            # the index finger reaches maximum flexion on the upswing.
             rig.set_hand_shape(
                 letter,
                 "soft_clasp" if run else "relaxed",
-                scale=1.32 - 0.07 * pulse if run else 1.05 - 0.085 * pulse,
+                scale=1.05 - 0.06 * pulse if run else 1.05 - 0.085 * pulse,
             )
             bend = profile.elbow_bend_deg - (6 if run else 4) * pulse - 1.35 * sign * sway[i]
             swing = (-16 if run else -5) - profile.arm_swing_deg * pulse
@@ -307,7 +312,7 @@ def _idle(f, period, happy):
         bend + breath + 16 * lift,
         inward - 9 * lift - 3 * smile,
         roll + 4 * lift,
-        shrug + 1.75 * breath + 6 * lift,
+        shrug + 1.35 * breath + .65 * lift,
     )
     return _Pose(
         -0.002 + 0.0014 * breath - 0.032 * dip,

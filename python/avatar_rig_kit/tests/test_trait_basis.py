@@ -8,9 +8,13 @@ import numpy as np
 import pytest
 from avatar_rig_kit._face3d import ARKIT_NAMES
 from avatar_rig_kit.trait_basis import (
+    ALL_SOCKETS,
     BODY_TRAITS,
     FACE_TRAITS,
     JOINTS,
+    MODULAR_BODY_TRAITS,
+    MODULAR_FACE_TRAITS,
+    MODULAR_TRAIT_NAMES,
     SOCKETS,
     TRAIT_NAMES,
     Eye,
@@ -317,3 +321,107 @@ def test_teeth_clipping_and_malformed_selections_are_detected():
     weld[2] = 1
     with pytest.raises(ValueError, match="Diverging"):
         validate_extremes(basis, v, f, morphs, weld=weld, **groups)
+
+
+def modular_example(asset_id="protagonist-masculine", tier="desktop"):
+    records = {}
+    for idx, name in enumerate(reversed(MODULAR_TRAIT_NAMES)):
+        is_body = name in MODULAR_BODY_TRAITS
+        body_d = np.zeros((10, 3))
+        body_d[[1, 4, 7]] = [
+            [0.002, 0.001, -0.001],
+            [-0.003, 0.002, 0.001],
+            [0.001, -0.002, 0.003],
+        ]
+        head_d = np.zeros((14, 3))
+        head_d[[2, 5, 9]] = [
+            [0.001, 0.002, 0.0015],
+            [-0.001, -0.0015, 0.002],
+            [0.0, 0.001, -0.0025],
+        ]
+        if name == "age":
+            # Modular age sculpts BOTH Body and Head meshes simultaneously.
+            meshes = {"Body": body_d * 0.8, "Head": head_d * 0.9}
+        elif is_body:
+            meshes = {"Body": body_d}
+        else:
+            meshes = {"Head": head_d * (1.0 + 0.02 * idx)}
+        records[name] = Trait(meshes)
+    records["build"].socket_deltas["Socket_Chest"] = [0.0, 0.004, 0.009]
+    records["build"].socket_deltas["Socket_Back"] = [0.0, 0.003, -0.008]
+    records["build"].socket_deltas["Socket_Waist"] = [0.0, -0.002, 0.005]
+    records["age"].joint_deltas["jaw"] = [0.0, -0.0012, 0.0008]
+    records["eyeBrow_arched"].joint_deltas["leftEye"] = [0.0, 0.0005, 0.0]
+    records["nose_aquiline"].socket_deltas["Socket_EyeBridge"] = [0.0, 0.001, 0.003]
+    return TraitBasis(tier, records, asset_id=asset_id)
+
+
+@pytest.mark.parametrize("asset_id", ["protagonist-masculine", "protagonist-feminine"])
+@pytest.mark.parametrize("tier", ["desktop", "mobile"])
+def test_modular_19_trait_basis_roundtrip_and_7_sockets(asset_id, tier, tmp_path):
+    assert len(MODULAR_BODY_TRAITS) == 2
+    assert len(MODULAR_FACE_TRAITS) == 17
+    assert len(MODULAR_TRAIT_NAMES) == 19
+    assert len(ALL_SOCKETS) == 7
+
+    src = modular_example(asset_id=asset_id, tier=tier)
+    path = tmp_path / f"{asset_id}_{tier}.bin"
+    write_trait_basis(path, src)
+    raw = path.read_bytes()
+    assert raw == encode_trait_basis(src)
+
+    magic, version, header_len, reserved = struct.unpack_from("<4sIII", raw)
+    assert (magic, version, reserved, header_len % 4, len(raw) % 4) == (b"F3DT", 1, 0, 0, 0)
+    header = json.loads(raw[16 : 16 + header_len])
+    assert header["assetId"] == asset_id
+    assert header["tier"] == tier
+    assert header["meshes"] == {"Body": {"vertexCount": 10}, "Head": {"vertexCount": 14}}
+    assert tuple(t["name"] for t in header["traits"]) == MODULAR_TRAIT_NAMES
+    assert set(header["traits"][1]["meshes"]) == {"Body", "Head"}  # age affects both meshes
+    for record in header["traits"]:
+        assert set(record["jointDeltas"]) == set(JOINTS)
+        assert set(record["socketDeltas"]) == set(ALL_SOCKETS)
+
+    restored = read_trait_basis(path, expected_counts={"Body": 10, "Head": 14})
+    assert restored.asset_id == asset_id
+    assert restored.tier == tier
+    assert set(restored.traits) == set(MODULAR_TRAIT_NAMES)
+    assert restored.traits["build"].socket_deltas["Socket_Chest"] == [0.0, 0.004, 0.009]
+    assert restored.traits["build"].socket_deltas["Socket_Back"] == [0.0, 0.003, -0.008]
+    assert restored.traits["build"].socket_deltas["Socket_Waist"] == [0.0, -0.002, 0.005]
+    assert restored.traits["age"].joint_deltas["jaw"] == [0.0, -0.0012, 0.0008]
+    assert restored.traits["nose_aquiline"].socket_deltas["Socket_EyeBridge"] == [0.0, 0.001, 0.003]
+
+    # Verify apply works on both Body and Head, including age affecting both meshes together.
+    neutral_body = np.zeros((10, 3), dtype=np.float32)
+    neutral_head = np.zeros((14, 3), dtype=np.float32)
+    body_out = restored.apply("Body", neutral_body, {"build": 0.5, "age": 1.0})
+    expected_body = 0.5 * src.traits["build"].meshes["Body"] + src.traits["age"].meshes["Body"]
+    np.testing.assert_allclose(body_out, expected_body, rtol=0, atol=1e-6)
+
+    head_out = restored.apply("Head", neutral_head, {"age": 1.0, "faceArchetype_sculpted": 0.75})
+    expected_head = (
+        src.traits["age"].meshes["Head"] + 0.75 * src.traits["faceArchetype_sculpted"].meshes["Head"]
+    )
+    np.testing.assert_allclose(head_out, expected_head, rtol=0, atol=1e-6)
+
+
+def test_legacy_basis_supports_optional_torso_sockets_and_rejects_bad_asset_ids():
+    legacy = example("desktop")
+    legacy.traits["chestBuild"].socket_deltas["Socket_Chest"] = [0.0, 0.002, 0.011]
+    raw = encode_trait_basis(legacy)
+    restored = read_trait_basis(raw)
+    assert restored.asset_id == "protagonist-human"
+    assert set(restored.traits["chestBuild"].socket_deltas) == set(ALL_SOCKETS)
+    assert restored.traits["chestBuild"].socket_deltas["Socket_Chest"] == [0.0, 0.002, 0.011]
+
+    # Reject invalid asset_id values fail-closed.
+    for bad_id in ("", "Protagonist", "-leading", "bad_underscore", "bad/slash"):
+        with pytest.raises(ValueError, match="asset_id"):
+            TraitBasis("desktop", legacy.traits, asset_id=bad_id)
+
+    # Reject unknown trait names in apply() on modular basis.
+    mod = modular_example()
+    with pytest.raises(ValueError, match="Unknown mesh or trait"):
+        mod.apply("Body", np.zeros((10, 3)), {"muscle": 0.5})
+

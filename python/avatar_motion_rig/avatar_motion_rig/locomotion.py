@@ -100,6 +100,20 @@ def _ease(t):
     return t * t * (3 - 2 * t)
 
 
+def _clavicle_lift(upper):
+    """Clavicle angle in degrees from a root-space humerus direction.
+
+    A hanging arm depresses the acromion. Abduction and forward flexion
+    recruit the shoulder girdle progressively. Extension during the back
+    half of a stride should leave the shoulder low. Measure in Blender
+    axes before solving the local humerus rotation to preserve the IK arc.
+    """
+    x, y, z = upper
+    reach = math.hypot(x, min(y, 0.0))
+    elevation = math.degrees(math.atan2(reach, -z))
+    return -9.0 + 28.0 * _ease((elevation - 32.0) / 100.0)
+
+
 def _pose_arm(
     rig,
     letter,
@@ -112,7 +126,7 @@ def _pose_arm(
     arm_mode="fk",
     palm_roll_deg=0.0,
     humerus_roll_deg=0.0,
-    shrug_deg=0.0,
+    shrug_deg=None,
 ):
     """Fit root-space directions to the bind, with optional axial twist.
 
@@ -137,6 +151,8 @@ def _pose_arm(
     upper, lower = Vector(upper).normalized(), Vector(lower).normalized()
     if shoulder is None:
         turn = sign * (0.15 * upper.y + 0.035)
+        if shrug_deg is None:
+            shrug_deg = _clavicle_lift(upper)
         lift = Matrix.Rotation(-sign * math.radians(shrug_deg), 3, "Y")
         shoulder = chest @ Matrix.Rotation(turn, 3, "Z") @ lift @ clav
     local_clav = clav.rotation_difference(chest.transposed() @ Vector(shoulder)).to_matrix()
@@ -542,8 +558,10 @@ def bake_locomotion_cycle(
     lead = 0.5 * (stride * stance - 0.275) if run else 0.43 * stride * stance
     length = np.mean([sum(pair) for pair in rig.leg_lengths.values()])
     # Quaternion interpolation bows the leg below the line between planted
-    # keys. Reserve the chord sag of the two rotating links at playback rate.
-    margin = min(0.00945, (profile.speed_mps / fps) ** 2 / ((4 if run else 3) * length))
+    # keys. Near toe-off a run also rotates about the ball of the foot,
+    # shortening the effective curvature radius below the walk radius.
+    radius = (2.7 if run else 3.0) * length
+    margin = min(0.00945, (profile.speed_mps / fps) ** 2 / radius)
     forward, lift, roll, pitch, swing = _step(t, stance, stride, lead, profile)
     # In runs the reach solver derives the free ankle height from knee flexion.
     flex = None

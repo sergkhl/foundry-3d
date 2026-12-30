@@ -1,0 +1,165 @@
+{
+  "id": "protagonist-feminine",
+  "category": "base",
+  "version": "1.0.0",
+  "license": "CC-BY-4.0",
+  "visibility": "public",
+  "description": "Athletic feminine protagonist with a split ARKit-52 head, fitted scalp guide, 19 sculpt traits and seven motion clips.",
+  "source": "Foundry 3D / Blender canonical quad base",
+  "files": [
+    {
+      "role": "rest_pose_json",
+      "path": "bases/protagonist-feminine/rest_pose.json",
+      "sha256": "40dc0221da476ebc9e2dc6a6e4352a24b91073792792ede3e5373a069ff52ea3",
+      "sizeBytes": 46419,
+      "tier": "source"
+    },
+    {
+      "role": "face_config",
+      "path": "bases/protagonist-feminine/face3d.toml",
+      "sha256": "d1dd3cacf56a25d1edbcc1587c5df29c87b27d60ab5374859f7eb0e71a781e9b",
+      "sizeBytes": 4416,
+      "tier": "source"
+    },
+    {
+      "role": "runtime_glb",
+      "path": "bases/protagonist-feminine/protagonist_feminine_desktop.glb",
+      "sha256": "bfa9abbc789775c7f6d2d73259ddd528c486885e241485372d0c082a177b9c8b",
+      "sizeBytes": 6827212,
+      "tier": "desktop"
+    },
+    {
+      "role": "runtime_glb",
+      "path": "bases/protagonist-feminine/protagonist_feminine_mobile.glb",
+      "sha256": "160b98e16590ddc184489ebf9073df810aac61d100386d115493d910a06e5943",
+      "sizeBytes": 4262348,
+      "tier": "mobile"
+    },
+    {
+      "role": "scalp_cap_glb",
+      "path": "bases/protagonist-feminine/protagonist_feminine_scalp_cap.glb",
+      "sha256": "fc77e16f4a4c2c75208ba3e4d249debf84edc006dad4a52206ff3fcb8f34c261",
+      "sizeBytes": 35588,
+      "tier": "shared"
+    },
+    {
+      "role": "landmarks_json",
+      "path": "bases/protagonist-feminine/landmarks.json",
+      "sha256": "3b00aaa9bb164c9ac8315998d24de87c34705d36c70d1d44d5a9437e6d93e601",
+      "sizeBytes": 6910,
+      "tier": "shared"
+    },
+    {
+      "role": "trait_basis_bin",
+      "path": "bases/protagonist-feminine/protagonist_feminine_traits_desktop.bin",
+      "sha256": "3fc884aad6bd13b693db0132c4a3c224b200d4e04470512eadfae3d588e1c4f5",
+      "sizeBytes": 480396,
+      "tier": "desktop"
+    },
+    {
+      "role": "trait_basis_bin",
+      "path": "bases/protagonist-feminine/protagonist_feminine_traits_mobile.bin",
+      "sha256": "4bcd6f9db3543e5bf5a0060ad1c9549c2ed3caeae16128089975533626ff3f60",
+      "sizeBytes": 316132,
+      "tier": "mobile"
+    },
+    {
+      "role": "head_tint_ktx2",
+      "path": "bases/protagonist-feminine/protagonist_feminine_head_tint.ktx2",
+      "sha256": "408d63834227bd17669740ca7e3eb64a64d55ad9db6d0e948afc188774472668",
+      "sizeBytes": 28590,
+      "tier": "desktop"
+    },
+    {
+      "role": "head_tint_ktx2",
+      "path": "bases/protagonist-feminine/protagonist_feminine_head_tint_mobile.ktx2",
+      "sha256": "408d63834227bd17669740ca7e3eb64a64d55ad9db6d0e948afc188774472668",
+      "sizeBytes": 28590,
+      "tier": "mobile"
+    },
+    {
+      "role": "body_tint_ktx2",
+      "path": "bases/protagonist-feminine/protagonist_feminine_body_tint.ktx2",
+      "sha256": "b47e2d496e684dea658eb94e1ea95849750b6a63d6e12ab4abe57311ab64d808",
+      "sizeBytes": 38833,
+      "tier": "desktop"
+    },
+    {
+      "role": "body_tint_ktx2",
+      "path": "bases/protagonist-feminine/protagonist_feminine_body_tint_mobile.ktx2",
+      "sha256": "b47e2d496e684dea658eb94e1ea95849750b6a63d6e12ab4abe57311ab64d808",
+      "sizeBytes": 38833,
+      "tier": "mobile"
+    },
+    {
+      "role": "idle_npz",
+      "path": "bases/protagonist-feminine/clips/idle.npz",
+      "sha256": "d334a5c95953602e91ca427092d9f3a86bb75ad4d0b09198b53d2e6bc9234b1d",
+      "sizeBytes": 114991,
+      "tier": "shared"
+    },
+    {
+      "role": "walk_npz",
+      "path": "bases/protagonist-feminine/clips/walk.npz",
+      "sha256": "6478f9a37d7bd9008ca689f1dfd3e2ddb9c55412dc40eedb5bedc5536662bb4d",
+      "sizeBytes": 22406,
+      "tier": "shared"
+    },
+    {
+      "role": "run_npz",
+      "path": "bases/protagonist-feminine/clips/run.npz",
+      "sha256": "8ff4091303ade0cde94d6c714cd06853f1af7ffbc5181384229426a9edeb9c6a",
+      "sizeBytes": 58772,
+      "tier": "shared"
+    },
+    {
+      "role": "jump_npz",
+      "path": "bases/protagonist-feminine/clips/jump.npz",
+      "sha256": "19539769470521f2fb98e02c025379153d88f5bde462f5ff063c4ff2293db2d7",
+      "sizeBytes": 16460,
+      "tier": "shared"
+    },
+    {
+      "role": "fall_npz",
+      "path": "bases/protagonist-feminine/clips/fall.npz",
+      "sha256": "5db40cd5e0c8d669e5836c53c74e63c1de75a83293c9e487ea6daaf4f310a9aa",
+      "sizeBytes": 26878,
+      "tier": "shared"
+    },
+    {
+      "role": "land_npz",
+      "path": "bases/protagonist-feminine/clips/land.npz",
+      "sha256": "ba7ee3ea3b347740397b782775ac00ca9f5a2addef6f3edde3718c09ac035d64",
+      "sizeBytes": 18664,
+      "tier": "shared"
+    },
+    {
+      "role": "idle_happy_npz",
+      "path": "bases/protagonist-feminine/clips/idle_happy.npz",
+      "sha256": "17d1657bcc565a0e8af552b7335727965780512a5d8fb7da798ba8b8ee2a2e7c",
+      "sizeBytes": 100586,
+      "tier": "shared"
+    }
+  ],
+  "metadata": {
+    "archetype": "hero_tripo_p2",
+    "rig": "humanoid-rig-v1",
+    "expressions": "ARKit-52",
+    "motion": "avatar-clip-npz-v1",
+    "tintMode": "linear-luma",
+    "topology": "canonical-quad-v1",
+    "skinReferenceColor": "#e6be9e",
+    "regionCount": 32,
+    "traitBasis": "F3DT-v1",
+    "skinJoints": 64,
+    "modularTraits": true,
+    "traitCount": 19,
+    "traitSchema": "modular-19",
+    "headNormalStdU8": 10.283042669372746,
+    "headNormalStd255": 10.283042669372746,
+    "headNormalStdU8ByTier": {
+      "desktop": 10.283042669372746,
+      "mobile": 10.283042669372746
+    }
+  }
+}

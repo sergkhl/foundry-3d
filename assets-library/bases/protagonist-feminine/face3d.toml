@@ -1,0 +1,154 @@
+# Canonical quad source. Blender-local millimetres, +X left, -Y forward, +Z up.
+# Selectors resolve named anatomical groups on the shared rest mesh.
+version = 2
+
+[rig]
+eye_mode = "spherical_eyeball"
+lash_mode = "sculpted_rim"
+lip_seam = "sealed_recess"
+brow_mode = "surface_skin"
+shader_mode = "stylized-pbr"
+
+[head]
+midline = 2e-05
+bone = "head"
+floor = 1398.968775
+nose = [0.109938, -110.272556, 1534.789735]
+front_depth = [-18.977273, -60.727273]
+
+[parts]
+shell = {group = "SkinShell"}
+eyeball = {group = "Globe{side}", pair = true}
+sclera = {group = "Sclera{side}", pair = true}
+iris = {group = "Iris{side}", pair = true}
+upper_lid = {group = "UpperLid{side}", pair = true}
+lower_lid = {group = "LowerLid{side}", pair = true}
+lash = {group = "Lash{side}", pair = true}
+brow = {group = "Brow{side}", pair = true}
+crease = {group = "Crease{side}", pair = true}
+nostril = {group = "NostrilInterior"}
+upper_lip = {group = "UpperContact"}
+lower_lip = {group = "LowerContact"}
+cavity = {group = "MouthCavity"}
+upper_teeth = {group = "MaxillaryArch"}
+lower_teeth = {group = "MandibularArch"}
+tongue = {group = "Tongue"}
+
+[eye]
+pole = [33.372171, -83.082802, 1569.416001]
+pivot_mm = [33.372171, -63.440234, 1569.416001]
+radius_mm = 19.642568
+gaze_degrees = [15.0, 17.0, 10.8, 12.1]
+lid_drop_mm = -1.784756
+# Paired upper and lower central displacements. Positive follows up in +Z.
+lid_up_mm = [6.821049, 0.769291]
+lid_down_mm = [-2.43096, -1.764241]
+ivory = [221, 214, 208]
+upper_shade = [185, 180, 177]
+iris_radius = 6.585133
+pupil_radius = 3.323338
+working_space = "sRGB"
+bake_sclera = false
+
+[brow]
+inner = 10.911932
+outer = 52.377273
+ridge = [1584.237251, 10.247727]
+down = 4.554545
+pinch = 2.0875
+tension = 2.372159
+inner_up = 7.685795
+outer_up = 7.116477
+
+[mouth]
+corner = [24.659571, -86.563542, 1507.807183]
+# Initial insert tip, then rest and extended tip after lip fitting.
+tongue_tip = [0.0, -66.161969, 1500.676373]
+rest_tip_mm = [0.0, -66.161969, 1500.676373]
+extended_tip_mm = [0.0, -108.95521, 1497.250297]
+throat = [0.0, -18.654675, 1504.195568]
+throat_radius = 4.744318
+half_width = 24.659571
+line_z = 1506.818547
+line_y = -102.413659
+depth_bow = 11.860795
+bow = -2.277273
+recess_mm = 0.55983
+patch = [47.598281, 1481.237184, 1525.264456]
+widths = [0.0]
+depths = [0.0]
+heights = [0.502898]
+lower_setback = 0.664205
+jaw_drop = 17.980747
+jaw_lift = 5.673769
+jaw_corner = -3.415909
+chin_z = [1515.396275, 1490.72582]
+chin_x = [55.982955, 29.414773]
+chin_y = [-27.517045, -63.573864]
+chin_drop = 12.714773
+chin_back = 4.175
+jaw_slide = 6.167614
+jaw_forward = 4.934091
+shift = 6.2625
+smile = 8.017898
+frown = 4.554545
+stretch = 5.503409
+dimple = 2.751705
+press = 2.22983
+seal = 1.062727
+lower_down = 5.788068
+upper_up = 3.890341
+pucker = [7.30625, 8.35, 0.379545]
+funnel = [6.547159, 5.788068, 3.890341]
+# Aperture half-width, center Z, vertical radius, projection from origin,
+# depth bow in mm, and independent mandibular support for isolated keys.
+round_o = [10.373984, 1495.565025, 6.167614, 94.601705, 5.171307, 1.0]
+purse = [14.950742, 1503.345706, 0.62625, 96.072443, 8.112784, 0.245]
+tongue_clearance = [1.086449, 0.113864, 0.047443]
+tongue_reach = 41.75
+tongue_lift = 8.160227
+tongue_curl = 7.780682
+# Upper and lower pre-fit incisor margins, half-width of the dental arch.
+upper_incisor_mm = [0.0, -85.160511, 1506.115796]
+lower_incisor_mm = [0.0, -81.725625, 1503.633372]
+teeth_half_width = 18.318761
+
+[cheek]
+ala = [13.799205, -99.591692, 1531.088945]
+ala_size = [11.386364, 16.130682, 13.758523]
+pad = [41.175845, -76.953606, 1519.035904]
+size = [19.926136, 29.414773, 21.539205]
+puff = [8.255114, -7.021591, 0.835]
+squint = [0.948864, -1.992614, 3.795455]
+sneer = [0.853977, -1.328409, 3.321023]
+
+[clean]
+defect_inpaint = true
+stylized_porcelain_flatten = false
+clean_sclera = true
+clean_glasses_projection = false
+skin_metallic = 0.0
+metallic_tolerance = 0.0
+local_radius_px = 4
+normal_defect_thresh = 16.5
+roughness_defect_thresh = 0.33
+roughness_drop = 0.19
+forehead_lum_drop = 20.0
+defect_dilate_px = 1
+lip_protect_rings = 3
+nose_protect_mm = 6.0
+gutter_px = 2
+
+[clean.part_tints.brow]
+target_rgb = [68, 49, 39]
+contrast_gamma = 0.58
+roughness = 0.65
+metallic = 0.0
+gutter_px = 2
+
+[uv]
+# Blender UV coordinates on the dedicated Head atlas, before tier packing.
+face_bounds = [[0.23, 0.397], [0.77, 0.873]]
+left_iris = [0.092, 0.139]
+right_iris = [0.267, 0.139]
+oral_center = [0.473, 0.135]

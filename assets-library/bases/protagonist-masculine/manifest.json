@@ -1,0 +1,165 @@
+{
+  "id": "protagonist-masculine",
+  "category": "base",
+  "version": "1.0.0",
+  "license": "CC-BY-4.0",
+  "visibility": "public",
+  "description": "Athletic masculine protagonist with a split ARKit-52 head, fitted scalp guide, 19 sculpt traits and seven motion clips.",
+  "source": "Foundry 3D / Blender canonical quad base",
+  "files": [
+    {
+      "role": "rest_pose_json",
+      "path": "bases/protagonist-masculine/rest_pose.json",
+      "sha256": "0d851eade5ce227d300e90763c15df6c713fb3ec6b4126bf20b9fd46275f91f2",
+      "sizeBytes": 45322,
+      "tier": "source"
+    },
+    {
+      "role": "face_config",
+      "path": "bases/protagonist-masculine/face3d.toml",
+      "sha256": "11825f0b29a31f3ca89c7cbef7bbf9091e26c38447904c5d2fd4df4f5c501d19",
+      "sizeBytes": 4094,
+      "tier": "source"
+    },
+    {
+      "role": "runtime_glb",
+      "path": "bases/protagonist-masculine/protagonist_masculine_desktop.glb",
+      "sha256": "1a3a9a2b82fbbdd853b91e18afae1db08bb553315ddf6a0ba7ae7169cfbe174a",
+      "sizeBytes": 6902468,
+      "tier": "desktop"
+    },
+    {
+      "role": "runtime_glb",
+      "path": "bases/protagonist-masculine/protagonist_masculine_mobile.glb",
+      "sha256": "9377ff1eee879bee98e2512a29827d8f0caedf2d01b3336600f91c0690c9e672",
+      "sizeBytes": 4286176,
+      "tier": "mobile"
+    },
+    {
+      "role": "scalp_cap_glb",
+      "path": "bases/protagonist-masculine/protagonist_masculine_scalp_cap.glb",
+      "sha256": "b71ec18806fa12691b728249e735ab79cd01679cb4acebe31b4bb690f00b6984",
+      "sizeBytes": 36212,
+      "tier": "shared"
+    },
+    {
+      "role": "landmarks_json",
+      "path": "bases/protagonist-masculine/landmarks.json",
+      "sha256": "7d26ac65fca2fd034f3e0b1bad9ac5e30af9c0b32c9e1bba876bdab554b10d5b",
+      "sizeBytes": 6857,
+      "tier": "shared"
+    },
+    {
+      "role": "trait_basis_bin",
+      "path": "bases/protagonist-masculine/protagonist_masculine_traits_desktop.bin",
+      "sha256": "3b708e4ac1e2905cfba4a8b7ebb5ac175bc17f4c98c7459e1a101c37f497fc66",
+      "sizeBytes": 478400,
+      "tier": "desktop"
+    },
+    {
+      "role": "trait_basis_bin",
+      "path": "bases/protagonist-masculine/protagonist_masculine_traits_mobile.bin",
+      "sha256": "6d119e5ffb82b56c7eba18e0a1e5f60289fce3b5648a5b3054c95f445e314e18",
+      "sizeBytes": 315260,
+      "tier": "mobile"
+    },
+    {
+      "role": "head_tint_ktx2",
+      "path": "bases/protagonist-masculine/protagonist_masculine_head_tint.ktx2",
+      "sha256": "55083337badb98ba331a44eb25474e91890fde29f9191f325eda821f06443d34",
+      "sizeBytes": 28989,
+      "tier": "desktop"
+    },
+    {
+      "role": "head_tint_ktx2",
+      "path": "bases/protagonist-masculine/protagonist_masculine_head_tint_mobile.ktx2",
+      "sha256": "55083337badb98ba331a44eb25474e91890fde29f9191f325eda821f06443d34",
+      "sizeBytes": 28989,
+      "tier": "mobile"
+    },
+    {
+      "role": "body_tint_ktx2",
+      "path": "bases/protagonist-masculine/protagonist_masculine_body_tint.ktx2",
+      "sha256": "a07694c894bc330174ccdffd8a3d38e56a53827299559186a52674bc72c837b8",
+      "sizeBytes": 37413,
+      "tier": "desktop"
+    },
+    {
+      "role": "body_tint_ktx2",
+      "path": "bases/protagonist-masculine/protagonist_masculine_body_tint_mobile.ktx2",
+      "sha256": "a07694c894bc330174ccdffd8a3d38e56a53827299559186a52674bc72c837b8",
+      "sizeBytes": 37413,
+      "tier": "mobile"
+    },
+    {
+      "role": "idle_npz",
+      "path": "bases/protagonist-masculine/clips/idle.npz",
+      "sha256": "b08418f79fed5b806856adde46466d19702472a61ffc2fe4984ba430096f06ac",
+      "sizeBytes": 114969,
+      "tier": "shared"
+    },
+    {
+      "role": "walk_npz",
+      "path": "bases/protagonist-masculine/clips/walk.npz",
+      "sha256": "e32afcb537c2f663e19a6685be866baa76f06a9a79220a5eff8adcbb77ea6899",
+      "sizeBytes": 22448,
+      "tier": "shared"
+    },
+    {
+      "role": "run_npz",
+      "path": "bases/protagonist-masculine/clips/run.npz",
+      "sha256": "1bdcf5a12d6ddec1c71ea2987ea0db3187d060050d7ccef1b6d2bd6d3fbb32d5",
+      "sizeBytes": 58863,
+      "tier": "shared"
+    },
+    {
+      "role": "jump_npz",
+      "path": "bases/protagonist-masculine/clips/jump.npz",
+      "sha256": "c5406d3cde47fbcaf080705f58b21ac06b26fb89e954f1ac8ab5fb26aa0e08e5",
+      "sizeBytes": 16509,
+      "tier": "shared"
+    },
+    {
+      "role": "fall_npz",
+      "path": "bases/protagonist-masculine/clips/fall.npz",
+      "sha256": "6e0777f679246d41df0f2716cf86535e8141e1ff6af35d5d8592f6521cd6ca1f",
+      "sizeBytes": 26911,
+      "tier": "shared"
+    },
+    {
+      "role": "land_npz",
+      "path": "bases/protagonist-masculine/clips/land.npz",
+      "sha256": "dc151e3d723b0b68f4d7728b97996887c2f262c3238dd36235e2a7445c2b51f5",
+      "sizeBytes": 18733,
+      "tier": "shared"
+    },
+    {
+      "role": "idle_happy_npz",
+      "path": "bases/protagonist-masculine/clips/idle_happy.npz",
+      "sha256": "921d5577e9081d79c256aad6f9c047249efdd3fbc66779ed4e3c43e23683144b",
+      "sizeBytes": 100713,
+      "tier": "shared"
+    }
+  ],
+  "metadata": {
+    "archetype": "hero_tripo_p2",
+    "rig": "humanoid-rig-v1",
+    "expressions": "ARKit-52",
+    "motion": "avatar-clip-npz-v1",
+    "tintMode": "linear-luma",
+    "topology": "canonical-quad-v1",
+    "skinReferenceColor": "#e6be9e",
+    "regionCount": 32,
+    "traitBasis": "F3DT-v1",
+    "skinJoints": 64,
+    "modularTraits": true,
+    "traitCount": 19,
+    "traitSchema": "modular-19",
+    "headNormalStdU8": 11.207157093654304,
+    "headNormalStd255": 11.207157093654304,
+    "headNormalStdU8ByTier": {
+      "desktop": 11.207157093654304,
+      "mobile": 11.207157093654304
+    }
+  }
+}
