@@ -5,8 +5,9 @@ import {
 } from 'three/webgpu';
 import {
   ARKIT_COUNT, ARKIT_NAMES, AvatarProportionSolver, AvatarTraitApplier, BODY_TRAIT_IDS, CANONICAL_TRAIT_IDS,
-  CageProjector, DEFAULT_AVATAR_RECIPE, DEFAULT_PROPORTIONS, FACE_TRAIT_IDS, PROPORTION_BOUNDS,
-  TRAIT_BASIS_MAGIC, applyTraitsPreview, bakeAvatarToTwoDrawCalls, commitBakeTraits, isCanonicalTraitId,
+  CageProjector, DEFAULT_AVATAR_RECIPE, DEFAULT_MAX_BODY_DISPLACEMENT_M, DEFAULT_MAX_FACE_DISPLACEMENT_M,
+  DEFAULT_MAX_JOINT_DELTA_M, DEFAULT_PROPORTIONS, FACE_TRAIT_IDS, PROPORTION_BOUNDS,
+  TRAIT_BASIS_MAGIC, applyTraitsPreview, bakeAvatar, commitBakeTraits, isCanonicalTraitId,
   parseAvatarRecipe, parseTraitBasis, sanitizeProportions, serializeTraitBasis, traitWeightsFromProportions,
   type AvatarTraitBasis, type AvatarTraitEntry,
 } from '../index.ts';
@@ -424,7 +425,7 @@ describe('AvatarTraitApplier preview & CPU Commit Bake', () => {
     expect(skinnedPivot.distanceTo(newEyeWorld)).toBeLessThan(1e-6);
   });
 
-  it('integrates trait bake with bakeAvatarToTwoDrawCalls and projects garment cages against trait-deformed unpruned body before pruning', () => {
+  it('integrates trait bake with bakeAvatar and projects garment cages against trait-deformed unpruned body before pruning', () => {
     const { skeleton } = makeRig();
     const bodyGeo = buildQuadGrid('Body', false, false);
     const headGeo = buildQuadGrid('Head', true, false);
@@ -469,7 +470,7 @@ describe('AvatarTraitApplier preview & CPU Commit Bake', () => {
     // Prune body triangle 0 (the exact triangle the jacket is caged to!) while baking muscle = 1.0 (+0.04 Z on vertex 0).
     const bodyPart = { mesh: body };
     const jacketPart = { mesh: jacket, cage, deleteGroup: [0] };
-    const baked = bakeAvatarToTwoDrawCalls({
+    const baked = bakeAvatar({
       body: bodyPart,
       head,
       skeleton,
@@ -505,5 +506,115 @@ describe('AvatarTraitApplier preview & CPU Commit Bake', () => {
     expect(garmentGeo.getAttribute('position').getZ(0)).toBe(origJacketZ0);
 
     baked.dispose();
+  });
+
+  it('enforces coupled displacement norm clamping on stacked body/face/joint extremes identically in preview and commit', () => {
+    const { scene, skeleton } = makeRig();
+    const bodyGeo = buildQuadGrid('Body', false, false);
+    const headGeo = buildQuadGrid('Head', true, false);
+    const body = new SkinnedMesh(bodyGeo);
+    body.name = 'Body';
+    body.bind(skeleton, new Matrix4());
+    const head = new SkinnedMesh(headGeo);
+    head.name = 'Head';
+    head.bind(skeleton, new Matrix4());
+    scene.add(body, head);
+
+    // Build an adversarial basis where multiple body and face traits stack constructively on vertex 0 and leftEye.
+    const traits: AvatarTraitEntry[] = CANONICAL_TRAIT_IDS.map((name, idx): AvatarTraitEntry => ({
+      name,
+      scope: idx < 6 ? 'body' : 'face',
+      meshes: idx < 6
+        ? { Body: { count: 1, scale: 0.04, indices: new Uint32Array([0]), deltas: new Float32Array([0.03, 0, 0.025]) } }
+        : { Head: { count: 1, scale: 0.02, indices: new Uint32Array([0]), deltas: new Float32Array([0.012, 0.008, 0.01]) } },
+      jointDeltas: idx >= 6 ? { leftEye: [0.006, 0.005, 0.004] } : {},
+      socketDeltas: idx >= 6 ? { Socket_Head: [0, 0.007, 0.005] } : {},
+    }));
+    const basis = parseTraitBasis(serializeTraitBasis({
+      version: 1,
+      assetId: 'protagonist-human',
+      tier: 'desktop',
+      quantization: 'float32',
+      meshes: {
+        Body: { vertexCount: bodyGeo.getAttribute('position').count },
+        Head: { vertexCount: headGeo.getAttribute('position').count },
+      },
+      traits,
+    }));
+
+    const restBody0 = new Vector3().fromBufferAttribute(bodyGeo.getAttribute('position'), 0);
+    const restHead0 = new Vector3().fromBufferAttribute(headGeo.getAttribute('position'), 0);
+    const allMax: Record<string, number> = Object.fromEntries(CANONICAL_TRAIT_IDS.map(id => [id, 1]));
+
+    const applier = new AvatarTraitApplier(basis, { Body: body, Head: head });
+    const preview = applier.applyPreview(allMax);
+    expect(preview.clampedVertices).toBe(2);
+    const previewBody0 = new Vector3().fromBufferAttribute(body.geometry.getAttribute('position'), 0);
+    const previewHead0 = new Vector3().fromBufferAttribute(head.geometry.getAttribute('position'), 0);
+    expect(previewBody0.distanceTo(restBody0)).toBeCloseTo(DEFAULT_MAX_BODY_DISPLACEMENT_M, 5);
+    expect(previewHead0.distanceTo(restHead0)).toBeCloseTo(DEFAULT_MAX_FACE_DISPLACEMENT_M, 5);
+    const eyeDelta = preview.jointDeltas.get('leftEye')!;
+    expect(Math.hypot(eyeDelta[0], eyeDelta[1], eyeDelta[2])).toBeCloseTo(DEFAULT_MAX_JOINT_DELTA_M, 5);
+    const sockDelta = preview.socketDeltas.get('Socket_Head')!;
+    expect(Math.hypot(sockDelta[0], sockDelta[1], sockDelta[2])).toBeCloseTo(DEFAULT_MAX_JOINT_DELTA_M, 5);
+
+    // Commit directly on the preview meshes must match preview identically (zero double-bake / zero double-relocation).
+    const commit = commitBakeTraits({ Body: body, Head: head }, skeleton, basis, allMax);
+    expect(commit.clampedVertices).toBe(2);
+    const commitBody0 = new Vector3().fromBufferAttribute(body.geometry.getAttribute('position'), 0);
+    const commitHead0 = new Vector3().fromBufferAttribute(head.geometry.getAttribute('position'), 0);
+    expect(commitBody0.distanceTo(previewBody0)).toBeLessThan(1e-6);
+    expect(commitHead0.distanceTo(previewHead0)).toBeLessThan(1e-6);
+    expect(commit.faceEllipsoidDelta).toEqual(preview.faceEllipsoidDelta);
+
+    // Optional coupled weight-norm budget scales weights smoothly before clamping.
+    const budgeted = applier.applyPreview(allMax, { maxFaceWeightNorm: 1.0, maxBodyWeightNorm: 1.0 });
+    expect(budgeted.jointDeltas.get('leftEye')![0]).toBeLessThan(eyeDelta[0]);
+    applier.dispose();
+  });
+
+  it('prevents double-relocation across repeated standalone commitBakeTraits calls', () => {
+    const { scene, skeleton, leftEye, jaw, socketHead } = makeRig();
+    const originalInverses = skeleton.boneInverses;
+    const savedInverses = originalInverses.map(m => m.clone());
+    const bodyGeo = buildQuadGrid('Body', false, false);
+    const headGeo = buildQuadGrid('Head', true, false);
+    const body = new SkinnedMesh(bodyGeo);
+    body.name = 'Body';
+    body.bind(skeleton, new Matrix4());
+    const head = new SkinnedMesh(headGeo);
+    head.name = 'Head';
+    head.bind(skeleton, new Matrix4());
+    scene.add(body, head);
+
+    const basis = buildBasis(bodyGeo.getAttribute('position').count, headGeo.getAttribute('position').count, 'float32');
+    const eyeRest = leftEye.position.clone();
+    const jawRest = jaw.position.clone();
+    const socketRest = socketHead.position.clone();
+
+    const first = commitBakeTraits({ Body: body, Head: head }, skeleton, basis, { browHeight: 1, jawWidth: 0.5 });
+    const firstEye = leftEye.position.clone();
+    const firstJaw = jaw.position.clone();
+    const firstSocket = socketHead.position.clone();
+    const firstInverses = skeleton.boneInverses.map(m => m.clone());
+
+    // Calling commitBakeTraits a second time with identical weights must be strictly idempotent.
+    const second = commitBakeTraits({ Body: body, Head: head }, skeleton, basis, { browHeight: 1, jawWidth: 0.5 });
+    expect(leftEye.position.distanceTo(firstEye)).toBeLessThan(1e-7);
+    expect(jaw.position.distanceTo(firstJaw)).toBeLessThan(1e-7);
+    expect(socketHead.position.distanceTo(firstSocket)).toBeLessThan(1e-7);
+    expect(leftEye.position.distanceTo(eyeRest.clone().add(new Vector3(0.004, 0.005, 0.002)))).toBeLessThan(1e-6);
+    expect(jaw.position.distanceTo(jawRest.clone().add(new Vector3(0, -0.003, 0.002)))).toBeLessThan(1e-6);
+    expect(socketHead.position.distanceTo(socketRest.clone().add(new Vector3(0, 0.008, 0.003)))).toBeLessThan(1e-6);
+    expect(second.boneInverses).toEqual(firstInverses);
+    expect(first.boneInverses).toEqual(firstInverses);
+    expect(originalInverses).toEqual(savedInverses);
+
+    // Committing zero weights restores exact neutral positions and original boneInverses reference.
+    commitBakeTraits({ Body: body, Head: head }, skeleton, basis, {});
+    expect(leftEye.position).toEqual(eyeRest);
+    expect(jaw.position).toEqual(jawRest);
+    expect(socketHead.position).toEqual(socketRest);
+    expect(skeleton.boneInverses).toBe(originalInverses);
   });
 });

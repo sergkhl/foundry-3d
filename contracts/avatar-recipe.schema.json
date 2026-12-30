@@ -36,6 +36,18 @@
   "properties": {
     "schemaVersion": { "type": "string", "const": "1.0.0" },
     "displayName": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "bodyType": {
+      "type": "string",
+      "enum": ["masculine", "feminine"],
+      "default": "masculine",
+      "description": "Canonical anatomical base presentation."
+    },
+    "presetId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Optional curated full-character preset identifier."
+    },
     "baseArchetype": {
       "type": "string",
       "const": "hero_tripo_p2",
@@ -71,6 +83,8 @@
         "heightM": { "type": "number", "minimum": 1.45, "maximum": 2.0, "default": 1.74 },
         "gender": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 },
         "age": { "type": "number", "minimum": 0.15, "maximum": 0.85, "default": 0.32 },
+        "build01": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.45 },
+        "age01": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.25 },
         "muscle": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.45 },
         "weight": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.45 },
         "shoulderVolume": { "type": "number", "minimum": -1, "maximum": 1, "default": 0 },
@@ -103,6 +117,60 @@
         }
       }
     },
+    "faceFeatures": {
+      "type": "object",
+      "description": "Curated pre-authored modular face sculpt selections.",
+      "additionalProperties": false,
+      "properties": {
+        "faceArchetype": {
+          "type": "string",
+          "enum": ["balanced", "angular", "soft", "sculpted", "heroic", "delicate"],
+          "default": "balanced"
+        },
+        "eyeBrowVariant": {
+          "type": "string",
+          "enum": ["neutral", "arched", "hooded", "defined"],
+          "default": "neutral"
+        },
+        "noseVariant": {
+          "type": "string",
+          "enum": ["straight", "aquiline", "button", "broad"],
+          "default": "straight"
+        },
+        "jawChinVariant": {
+          "type": "string",
+          "enum": ["balanced", "square", "tapered", "strong"],
+          "default": "balanced"
+        },
+        "lipVariant": {
+          "type": "string",
+          "enum": ["balanced", "full", "defined", "subtle"],
+          "default": "balanced"
+        }
+      }
+    },
+    "skinDetails": {
+      "type": "object",
+      "description": "Complexion undertone, cosmetic tints, freckles, and facial mark/scar decal settings.",
+      "additionalProperties": false,
+      "properties": {
+        "undertone": {
+          "type": "string",
+          "enum": ["cool", "neutral", "warm"],
+          "default": "neutral"
+        },
+        "freckles": { "type": "number", "minimum": 0, "maximum": 1, "default": 0 },
+        "lipTintHex": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "lipTintStrength": { "type": "number", "minimum": 0, "maximum": 1, "default": 0 },
+        "eyeAccentStrength": { "type": "number", "minimum": 0, "maximum": 1, "default": 0 },
+        "blushStrength": { "type": "number", "minimum": 0, "maximum": 1, "default": 0 },
+        "facialMark": {
+          "type": "string",
+          "enum": ["none", "brow_scar", "cheek_scar", "nose_bridge_band"],
+          "default": "none"
+        }
+      }
+    },
     "palette": {
       "type": "object",
       "additionalProperties": false,
@@ -129,12 +197,17 @@
             "hair_swept_part",
             "hair_textured_crop",
             "hair_feathered_layers",
-            "hair_bound_knot"
+            "hair_bound_knot",
+            "hair_curly_crown",
+            "hair_coily_locs"
           ],
           "default": "hair_swept_part",
           "description": "Canonical hairstyle asset ID."
         },
         "undersuit": { "type": "string" },
+        "tops": { "type": ["string", "null"], "default": null },
+        "bottoms": { "type": ["string", "null"], "default": null },
+        "suit": { "type": ["string", "null"], "default": null },
         "outerwear": { "type": ["string", "null"], "default": null },
         "gloves": { "type": ["string", "null"], "default": null },
         "boots": { "type": "string" },

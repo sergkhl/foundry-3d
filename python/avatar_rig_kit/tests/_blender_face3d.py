@@ -357,27 +357,26 @@ def test_split(*, neck_z=None):
 
 
 def test_vrm_spheres(rest, config, folder, *, smooth):
-    """Add genuine dense eye globes and eye-only skin weights to a v1 base."""
+    """Add genuine dense eye globes and eye-only skin weights to a canonical VRM-Core base."""
     from avatar_rig_kit._face3d import CORE_BONES, load_config, open_base
     from avatar_rig_kit.face_rig3d import build, export
-    from avatar_rig_kit.normalize_humanoid_rig import MIXAMO_TO_VRM_CORE
 
     obj = open_base(rest)
     arm = obj.find_armature()
     cfg = load_config(config)
-    for bone in arm.data.bones:
-        bone.name = MIXAMO_TO_VRM_CORE[bone.name]
+    missing = set(CORE_BONES) - {"leftEye", "rightEye"} - set(arm.data.bones.keys())
+    assert not missing, f"Expected canonical VRM-Core armature, missing: {sorted(missing)}"
     assert "head" in obj.vertex_groups
     bpy.context.view_layer.objects.active = arm
     arm.select_set(True)
     bpy.ops.object.mode_set(mode="EDIT")
     for name, side in (("leftEye", 1), ("rightEye", -1)):
-        bone = arm.data.edit_bones.new(name)
+        bone = arm.data.edit_bones.get(name) or arm.data.edit_bones.new(name)
         bone.head = (0.045 * side, -0.166, 1.373)
         bone.tail = (0.045 * side, -0.181, 1.373)
         bone.parent = arm.data.edit_bones["head"]
     bpy.ops.object.mode_set(mode="OBJECT")
-    assert set(arm.data.bones.keys()) == CORE_BONES
+    assert CORE_BONES <= set(arm.data.bones.keys())
     bm = bmesh.new()
     bm.from_mesh(obj.data)
     original = len(bm.verts)

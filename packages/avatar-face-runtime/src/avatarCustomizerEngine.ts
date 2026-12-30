@@ -13,7 +13,9 @@ import { fitGarmentRestPose, type RestPoseTransforms } from './garmentRestPose.t
 import { packCompressedArrayTexture } from './compressedLayers.ts';
 import { bindShared, mergeBody, splitHead, validateSkeleton, type DeleteGroup } from './skinGeometry.ts';
 import {
-  commitBakeTraits, type AvatarTraitBasis, type TraitCommitBakeResult, type TraitWeightsInput,
+  clearSkeletonTraitRelocation, commitBakeTraits, syncAvatarFaceEllipsoid,
+  type AvatarTraitBasis, type TraitCommitBakeResult, type TraitDisplacementClampOptions,
+  type TraitRelocationOwner, type TraitWeightsInput,
 } from './traitBasis.ts';
 
 export * from './cage.ts';
@@ -60,6 +62,12 @@ export interface AvatarBakeOptions {
   proportions?: Partial<AvatarProportions>;
   /** Relocate neutral bone/socket positions and clone/update skeleton.boneInverses when baking traits (default: true). */
   relocateTraitBones?: boolean;
+  /** Optional single-owner relocation controller (e.g. AvatarProportionSolver) synchronized on Commit Bake. */
+  relocationOwner?: TraitRelocationOwner;
+  /** Optional coupled displacement / weight norm clamp overrides for F3DT trait baking. */
+  traitClamp?: TraitDisplacementClampOptions;
+  /** Optional scene/rig root used to locate Socket_* nodes outside skeleton.bones during trait relocation. */
+  root?: Object3D;
 }
 
 export interface AvatarBakeInput extends AvatarBakeOptions {
@@ -266,10 +274,11 @@ function previewGroup(body: SkinnedMesh, mask: number, originalIds?: TriangleInd
 }
 
 /**
- * Non-destructive bake. Render the returned group under the same rig root,
- * without the editor parts. Socket props and optional outline passes are separate.
+ * Non-destructive canonical commit bake supporting 2-draw opaque cel and 3-draw card hair
+ * contracts. Render the returned group under the same rig root without the editor parts.
+ * Socket props and optional outline passes are separate.
  */
-export function bakeAvatarToTwoDrawCalls(input: AvatarBakeInput): BakedAvatar {
+export function bakeAvatar(input: AvatarBakeInput): BakedAvatar {
   const tempGeometries: BufferGeometry[] = [];
   const body = asPart(input.body);
   if (body.tempGeometry) tempGeometries.push(body.tempGeometry);
@@ -316,7 +325,13 @@ export function bakeAvatarToTwoDrawCalls(input: AvatarBakeInput): BakedAvatar {
         skeleton,
         input.traitBasis,
         resolvedTraitWeights,
-        { cloneGeometries: true, relocateBones: input.relocateTraitBones ?? true },
+        {
+          cloneGeometries: true,
+          relocateBones: input.relocateTraitBones ?? true,
+          root: input.root,
+          relocationOwner: input.relocationOwner,
+          clamp: input.traitClamp,
+        },
       );
       if (traitBody.geometry !== body.mesh.geometry) {
         tempGeometries.push(traitBody.geometry);
@@ -419,6 +434,9 @@ export function bakeAvatarToTwoDrawCalls(input: AvatarBakeInput): BakedAvatar {
       });
       head.material = ownedHeadMaterial;
     }
+    if (traitBake && head.material instanceof AvatarMaterial) {
+      syncAvatarFaceEllipsoid(head.material, traitBake.faceEllipsoidDelta, faceCenter, faceRadii);
+    }
     material.vertexColors = geometry.hasAttribute('color');
     const bodyWearables = new SkinnedMesh(geometry, material);
     bodyWearables.name = 'Body_Wearables';
@@ -500,9 +518,6 @@ export function bakeAvatarToTwoDrawCalls(input: AvatarBakeInput): BakedAvatar {
   }
 }
 
-/** Canonical commit-bake alias supporting 2-draw opaque cel and 3-draw card hair contracts. */
-export const bakeAvatar = bakeAvatarToTwoDrawCalls;
-
 function sourceState(mesh: SkinnedMesh) {
   const { geometry, material, skeleton, bindMode, boundingBox, boundingSphere } = mesh;
   return { geometry, material, skeleton, bindMode, boundingBox, boundingSphere,
@@ -540,6 +555,7 @@ export class AvatarLiveRig {
   private manualMask = 0;
   private combinedMask = 0;
   private committed?: BakedAvatar;
+  private committedTraitRelocation = false;
 
   constructor(sharedSkeleton: Skeleton, root: Object3D = new Group()) {
     this.sharedSkeleton = sharedSkeleton;
@@ -690,9 +706,9 @@ export class AvatarLiveRig {
     const body = this.mounted.get('body'), head = this.mounted.get('head');
     if (!body || !head) throw new Error('Mount body and head before committing');
     const wearables = [...this.mounted.values()].filter(part => part !== body && part !== head);
-    const result = bakeAvatarToTwoDrawCalls({
+    const result = bakeAvatar({
       ...options, body, hideRegionMask: this.manualMask,
-      head: head.mesh, wearables, skeleton: this.sharedSkeleton,
+      head: head.mesh, wearables, skeleton: this.sharedSkeleton, root: options.root ?? this.root,
     });
     if (this.committed) this.committed.dispose();
     else for (const part of this.mounted.values()) {
@@ -700,6 +716,7 @@ export class AvatarLiveRig {
       part.mesh.visible = false;
     }
     this.committed = result;
+    this.committedTraitRelocation = Boolean(result.traitBake && (options.relocateTraitBones ?? true));
     this.root.add(result.group);
     return result;
   }
@@ -708,6 +725,10 @@ export class AvatarLiveRig {
     if (!this.committed) return;
     this.committed.dispose();
     this.committed = undefined;
+    if (this.committedTraitRelocation) {
+      this.committedTraitRelocation = false;
+      clearSkeletonTraitRelocation(this.sharedSkeleton, this.root);
+    }
     for (const { mesh, visible } of this.mounted.values()) mesh.visible = visible;
   }
 }

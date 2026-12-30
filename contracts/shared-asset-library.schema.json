@@ -16,6 +16,17 @@
       "format": "date-time",
       "description": "ISO 8601 UTC timestamp of the latest catalog update."
     },
+    "rootId": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$",
+      "description": "Optional canonical root identifier for multi-root scoped resolution (<rootId>:<assetId>)."
+    },
+    "visibility": {
+      "type": "string",
+      "enum": ["public", "private"],
+      "default": "public",
+      "description": "Catalog root visibility boundary. Private catalogs must never be published into public libraries."
+    },
     "assets": {
       "type": "object",
       "description": "Map of canonical assetId keys to AssetEntry definitions.",
@@ -59,6 +70,17 @@
         },
         "r2Prefix": {
           "type": "string"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public", "private"],
+          "default": "public",
+          "description": "Asset visibility boundary. Effective visibility is private if either the catalog root or the entry is private."
+        },
+        "rootId": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "description": "Optional canonical root identifier indicating the originating catalog root."
         },
         "files": {
           "type": "array",

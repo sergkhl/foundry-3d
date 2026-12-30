@@ -1,16 +1,26 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  assertPublicAssetEntry,
+  assertPublicCatalog,
   computeFileSha256,
   computeFileSha256Sync,
+  DEFAULT_PUBLIC_ROOT_ID,
+  isPrivateAssetEntry,
   loadAssetCatalog,
+  loadAssetRoots,
+  loadLayeredCatalog,
+  LOCAL_ASSETS_CONFIG_FILENAME,
+  parseScopedAssetId,
   resolveAssetEntry,
   resolveAssetFile,
   resolveFoundryAssetsDir,
+  resolveFoundryAssetsDirs,
+  resolveScopedAssetEntry,
   validateCatalogShape,
   verifyCatalogChecksums,
   type SharedAssetCatalog,
@@ -461,7 +471,26 @@ describe('contract schema sanity checks', () => {
       'hair_textured_crop',
       'hair_feathered_layers',
       'hair_bound_knot',
+      'hair_curly_crown',
+      'hair_coily_locs',
     ]);
+    expect(schema.properties.bodyType).toMatchObject({
+      type: 'string',
+      enum: ['masculine', 'feminine'],
+      default: 'masculine',
+    });
+    expect(schema.properties.wearables.properties.tops).toMatchObject({
+      type: ['string', 'null'],
+      default: null,
+    });
+    expect(schema.properties.wearables.properties.bottoms).toMatchObject({
+      type: ['string', 'null'],
+      default: null,
+    });
+    expect(schema.properties.wearables.properties.suit).toMatchObject({
+      type: ['string', 'null'],
+      default: null,
+    });
     expect(schema.properties.wearables.properties.visorOpacity).toMatchObject({
       type: 'number',
       minimum: 0.15,
@@ -513,6 +542,18 @@ describe('contract schema sanity checks', () => {
     expect(schema.additionalProperties).toBe(false);
     expect(schema.required).toEqual(['schemaVersion', 'updatedAt', 'assets']);
     expect(schema.properties.schemaVersion.const).toBe('1.0.0');
+    expect(schema.properties.rootId.pattern).toBe('^[a-z0-9][a-z0-9-]*$');
+    expect(schema.properties.visibility).toMatchObject({
+      type: 'string',
+      enum: ['public', 'private'],
+      default: 'public',
+    });
+    expect(schema.$defs.AssetEntry.properties.rootId.pattern).toBe('^[a-z0-9][a-z0-9-]*$');
+    expect(schema.$defs.AssetEntry.properties.visibility).toMatchObject({
+      type: 'string',
+      enum: ['public', 'private'],
+      default: 'public',
+    });
     expect(schema.$defs.AssetEntry.properties.category.enum).toEqual([
       'base',
       'wearable',
@@ -789,5 +830,402 @@ describe('contract schema sanity checks', () => {
     };
     noClearanceHair.meshes[0]!.extras = { targetNames: ['hatTuck'] };
     expect(() => mod.validateWave2WearableGlb('protagonist-hair', noClearanceHair)).toThrow(/foreheadOffsetM/);
+  });
+
+  it('contracts/check-contracts.mjs validates public privacy boundary and base landmarks/GLB/F3DT vertex-count parity', async () => {
+    interface CheckContractsParityModule {
+      validatePublicCatalogBoundary: (catalog: unknown, label?: string) => void;
+      validateBaseVertexCountParity: (input: {
+        landmarks?: Record<string, unknown> | null;
+        glbByTier?: Record<string, unknown>;
+        f3dtByTier?: Record<string, unknown>;
+        scalpCapGlb?: unknown;
+        label?: string;
+      }) => Record<string, unknown>;
+    }
+    const modUrl = pathToFileURL(resolve(REPO_ROOT, 'contracts/check-contracts.mjs')).href;
+    const mod = (await import(modUrl)) as CheckContractsParityModule;
+
+    expect(() =>
+      mod.validatePublicCatalogBoundary({
+        schemaVersion: '1.0.0',
+        visibility: 'private',
+        assets: {},
+      }),
+    ).toThrow(/visibility "private"/);
+
+    expect(() =>
+      mod.validatePublicCatalogBoundary({
+        schemaVersion: '1.0.0',
+        assets: {
+          'secret-asset': {
+            id: 'secret-asset',
+            visibility: 'private',
+            files: [],
+          },
+        },
+      }),
+    ).toThrow(/visibility "private"/);
+
+    expect(() =>
+      mod.validatePublicCatalogBoundary({
+        schemaVersion: '1.0.0',
+        assets: {
+          'demo-tutor': {
+            id: 'demo-tutor',
+            files: [{ path: 'tutors/demo-tutor/reference/raw.png' }],
+          },
+        },
+      }),
+    ).toThrow(/private path/);
+
+    const makeGlb = (headVerts: number, bodyVerts: number) => ({
+      accessors: [{ count: headVerts }, { count: bodyVerts }],
+      meshes: [
+        { name: 'Head', primitives: [{ attributes: { POSITION: 0 } }] },
+        { name: 'Body', primitives: [{ attributes: { POSITION: 1 } }] },
+      ],
+    });
+    const makeScalp = (verts: number) => ({
+      accessors: [{ count: verts }],
+      meshes: [{ name: 'Scalp_Cap', primitives: [{ attributes: { POSITION: 0 } }] }],
+    });
+    const makeF3dt = (headVerts: number, bodyVerts: number) => ({
+      meshes: { Head: { vertexCount: headVerts }, Body: { vertexCount: bodyVerts } },
+    });
+
+    const matchingLandmarks = {
+      headVertexCount: 5426,
+      bodyVertexCount: 13061,
+      scalpVertexCount: 3249,
+      vertexCountsByTier: {
+        desktop: { Head: 5426, Body: 13061 },
+        mobile: { Head: 5426, Body: 6535 },
+      },
+    };
+    expect(() =>
+      mod.validateBaseVertexCountParity({
+        landmarks: matchingLandmarks,
+        glbByTier: {
+          desktop: makeGlb(5426, 13061),
+          mobile: makeGlb(5426, 6535),
+        },
+        f3dtByTier: {
+          desktop: makeF3dt(5426, 13061),
+          mobile: makeF3dt(5426, 6535),
+        },
+        scalpCapGlb: makeScalp(3249),
+        label: 'protagonist-human',
+      }),
+    ).not.toThrow();
+
+    // Catch mobile 8445 vs 6535 landmarks drift
+    const driftedLandmarks = structuredClone(matchingLandmarks);
+    driftedLandmarks.vertexCountsByTier.mobile.Body = 8445;
+    expect(() =>
+      mod.validateBaseVertexCountParity({
+        landmarks: driftedLandmarks,
+        glbByTier: {
+          desktop: makeGlb(5426, 13061),
+          mobile: makeGlb(5426, 6535),
+        },
+        f3dtByTier: {
+          desktop: makeF3dt(5426, 13061),
+          mobile: makeF3dt(5426, 6535),
+        },
+        scalpCapGlb: makeScalp(3249),
+        label: 'protagonist-human',
+      }),
+    ).toThrow(/8445.*6535/);
+
+    // Catch F3DT vs GLB vertex-count mismatch
+    expect(() =>
+      mod.validateBaseVertexCountParity({
+        landmarks: matchingLandmarks,
+        glbByTier: { mobile: makeGlb(5426, 6535) },
+        f3dtByTier: { mobile: makeF3dt(5426, 8445) },
+        label: 'protagonist-human',
+      }),
+    ).toThrow(/GLB \(6535\) and F3DT \(8445\)/);
+  });
+});
+
+function buildRootCatalog(
+  rootDir: string,
+  options: {
+    rootId?: string;
+    visibility?: 'public' | 'private';
+    assets: Array<{
+      id: string;
+      payload: string;
+      visibility?: 'public' | 'private';
+      entryRootId?: string;
+    }>;
+  },
+): SharedAssetCatalog {
+  const assets: SharedAssetCatalog['assets'] = {};
+  for (const spec of options.assets) {
+    const file = writeFixtureFile(rootDir, `bases/${spec.id}/rig.glb`, spec.payload);
+    assets[spec.id] = {
+      id: spec.id,
+      category: 'base',
+      version: '1.0.0',
+      license: 'CC-BY-4.0',
+      description: `Fixture asset ${spec.id}`,
+      ...(spec.visibility ? { visibility: spec.visibility } : {}),
+      ...(spec.entryRootId ? { rootId: spec.entryRootId } : {}),
+      files: [
+        {
+          role: 'rig_glb',
+          path: `bases/${spec.id}/rig.glb`,
+          sha256: file.sha256,
+          sizeBytes: file.sizeBytes,
+          tier: 'desktop',
+        },
+      ],
+    };
+  }
+  const catalog: SharedAssetCatalog = {
+    schemaVersion: '1.0.0',
+    updatedAt: '2026-12-30T00:00:00Z',
+    ...(options.rootId ? { rootId: options.rootId } : {}),
+    ...(options.visibility ? { visibility: options.visibility } : {}),
+    assets,
+  };
+  writeFileSync(join(rootDir, 'catalog.json'), JSON.stringify(catalog, null, 2));
+  return catalog;
+}
+
+describe('multi-root layered asset registry and fail-closed privacy boundary', () => {
+  it('resolves ordered roots via explicit assetsDirs, FOUNDRY_ASSETS_DIRS, FOUNDRY_ASSETS_DIR, and .foundry-assets.local.json', () => {
+    const dirA = makeTempDir('foundry-root-a-');
+    const dirB = makeTempDir('foundry-root-b-');
+    const workspace = makeTempDir('foundry-workspace-');
+
+    expect(
+      resolveFoundryAssetsDirs({
+        assetsDirs: [dirA, dirB],
+        env: { FOUNDRY_ASSETS_DIRS: '/ignored/x:/ignored/y' },
+      }),
+    ).toEqual([resolve(dirA), resolve(dirB)]);
+
+    expect(
+      resolveFoundryAssetsDirs({
+        env: { FOUNDRY_ASSETS_DIRS: `${dirA}${delimiter}${dirB}${delimiter}` },
+      }),
+    ).toEqual([resolve(dirA), resolve(dirB)]);
+
+    expect(
+      resolveFoundryAssetsDirs({
+        env: { FOUNDRY_ASSETS_DIRS: `${dirA};${dirB}` },
+        delimiter: ';',
+      }),
+    ).toEqual([resolve(dirA), resolve(dirB)]);
+
+    expect(
+      resolveFoundryAssetsDirs({
+        env: { FOUNDRY_ASSETS_DIR: dirB },
+      }),
+    ).toEqual([resolve(dirB)]);
+
+    // .foundry-assets.local.json supports both { roots } and { dirs } formats
+    writeFileSync(
+      join(workspace, LOCAL_ASSETS_CONFIG_FILENAME),
+      JSON.stringify({
+        roots: [
+          { id: 'private-vault', path: dirA, visibility: 'private' },
+          { id: 'public-mirror', path: dirB, visibility: 'public' },
+        ],
+      }),
+    );
+    expect(resolveFoundryAssetsDirs({ env: {}, searchRoot: workspace })).toEqual([
+      resolve(dirA),
+      resolve(dirB),
+    ]);
+
+    writeFileSync(
+      join(workspace, LOCAL_ASSETS_CONFIG_FILENAME),
+      JSON.stringify({ dirs: [dirB, dirA], includeDefault: true }),
+    );
+    expect(resolveFoundryAssetsDirs({ env: {}, searchRoot: workspace })).toEqual([
+      resolve(dirB),
+      resolve(dirA),
+      resolve(REPO_ROOT, 'assets-library'),
+    ]);
+
+    // Default fallback when no env or local config exists
+    const cleanWorkspace = makeTempDir('foundry-clean-ws-');
+    expect(resolveFoundryAssetsDirs({ env: {}, searchRoot: cleanWorkspace })).toEqual([
+      resolve(REPO_ROOT, 'assets-library'),
+    ]);
+  });
+
+  it('supports layered precedence, <rootId>:<assetId> scoped lookup, and multi-root file resolution', () => {
+    const privateDir = makeTempDir('foundry-priv-');
+    const publicDir = makeTempDir('foundry-pub-');
+    const workspace = makeTempDir('foundry-ws-');
+
+    buildRootCatalog(privateDir, {
+      rootId: 'studio-vault',
+      visibility: 'private',
+      assets: [
+        { id: 'shared-hero', payload: 'private-override-payload' },
+        { id: 'vault-only', payload: 'vault-only-payload' },
+      ],
+    });
+    buildRootCatalog(publicDir, {
+      rootId: 'foundry-mirror',
+      visibility: 'public',
+      assets: [
+        { id: 'shared-hero', payload: 'public-base-payload' },
+        { id: 'public-only', payload: 'public-only-payload' },
+      ],
+    });
+
+    writeFileSync(
+      join(workspace, LOCAL_ASSETS_CONFIG_FILENAME),
+      JSON.stringify({
+        roots: [
+          { id: 'studio-vault', path: privateDir, visibility: 'private' },
+          { id: 'foundry-mirror', path: publicDir, visibility: 'public' },
+        ],
+      }),
+    );
+
+    const roots = loadAssetRoots({ env: {}, searchRoot: workspace });
+    expect(roots.map((r) => [r.rootId, r.visibility])).toEqual([
+      ['studio-vault', 'private'],
+      ['foundry-mirror', 'public'],
+    ]);
+
+    const layered = loadLayeredCatalog({ env: {}, searchRoot: workspace });
+    // Earlier root shadows later root for unscoped assetId
+    expect(layered.assets['shared-hero']?.rootId).toBe('studio-vault');
+    expect(layered.assets['shared-hero']?.visibility).toBe('private');
+    expect(layered.assets['public-only']?.rootId).toBe('foundry-mirror');
+    expect(layered.assets['public-only']?.visibility).toBe('public');
+    expect(layered.scopedAssets['foundry-mirror:shared-hero']?.visibility).toBe('public');
+
+    // Scoped vs unscoped resolution
+    const unscoped = resolveScopedAssetEntry('shared-hero', { env: {}, searchRoot: workspace });
+    expect(unscoped.scopedId).toBe('studio-vault:shared-hero');
+    const scopedPublic = resolveScopedAssetEntry('foundry-mirror:shared-hero', {
+      env: {},
+      searchRoot: workspace,
+    });
+    expect(scopedPublic.scopedId).toBe('foundry-mirror:shared-hero');
+    expect(resolveAssetEntry('foundry-mirror:shared-hero', { assetsDirs: [privateDir, publicDir] }).id).toBe(
+      'shared-hero',
+    );
+
+    // Multi-root resolveAssetFile with SHA-256 verification
+    const privateResolved = resolveAssetFile('shared-hero', 'rig_glb', {
+      assetsDirs: [privateDir, publicDir],
+    });
+    expect(readFileSync(privateResolved.absolutePath, 'utf8')).toBe('private-override-payload');
+    expect(privateResolved.rootId).toBe('studio-vault');
+    expect(privateResolved.visibility).toBe('private');
+
+    const publicResolved = resolveAssetFile('foundry-mirror:shared-hero', 'rig_glb', {
+      assetsDirs: [privateDir, publicDir],
+    });
+    expect(readFileSync(publicResolved.absolutePath, 'utf8')).toBe('public-base-payload');
+    expect(publicResolved.rootId).toBe('foundry-mirror');
+    expect(publicResolved.visibility).toBe('public');
+
+    expect(parseScopedAssetId('foundry-mirror:shared-hero')).toEqual({
+      rootId: 'foundry-mirror',
+      assetId: 'shared-hero',
+    });
+    expect(() => parseScopedAssetId('bad:too:many')).toThrow(/Invalid scoped asset reference/);
+    expect(() => parseScopedAssetId('BAD_ROOT:hero')).toThrow(/Invalid scoped asset reference/);
+
+    // Default workspace root carries foundry-public rootId and public visibility
+    const cleanWs = makeTempDir('foundry-default-ws-');
+    const defaultRoots = loadAssetRoots({ env: {}, searchRoot: cleanWs });
+    expect(defaultRoots).toHaveLength(1);
+    expect(defaultRoots[0]?.rootId).toBe(DEFAULT_PUBLIC_ROOT_ID);
+    expect(defaultRoots[0]?.visibility).toBe('public');
+  });
+
+  it('enforces fail-closed privacy boundary across private roots, private entries, and reference paths', () => {
+    const privateCatalogDir = makeTempDir('foundry-priv-cat-');
+    const configPrivateDir = makeTempDir('foundry-cfg-priv-');
+    const publicDir = makeTempDir('foundry-pub-cat-');
+    const mixedPublicDir = makeTempDir('foundry-mixed-pub-');
+
+    buildRootCatalog(privateCatalogDir, {
+      rootId: 'private-cat',
+      visibility: 'private',
+      assets: [{ id: 'secret-rig', payload: 'secret', visibility: 'public' }],
+    });
+    buildRootCatalog(configPrivateDir, {
+      rootId: 'config-private',
+      // Catalog itself omits visibility, but mount config marks it private
+      assets: [{ id: 'mounted-secret', payload: 'mounted-secret' }],
+    });
+    buildRootCatalog(publicDir, {
+      rootId: 'clean-public',
+      visibility: 'public',
+      assets: [{ id: 'open-rig', payload: 'open' }],
+    });
+    buildRootCatalog(mixedPublicDir, {
+      rootId: 'mixed-public',
+      visibility: 'public',
+      assets: [
+        { id: 'open-rig', payload: 'open', visibility: 'public' },
+        { id: 'private-entry', payload: 'hidden', visibility: 'private' },
+      ],
+    });
+
+    // Clean public catalog passes
+    const publicLayered = loadLayeredCatalog({ assetsDirs: [publicDir] });
+    expect(() => assertPublicCatalog(publicLayered)).not.toThrow();
+    expect(isPrivateAssetEntry(publicLayered.assets['open-rig']!)).toBe(false);
+    expect(() => assertPublicAssetEntry(publicLayered.assets['open-rig']!)).not.toThrow();
+
+    // Private catalog fails closed even if entry says visibility: "public"
+    const privateCatLayered = loadLayeredCatalog({ assetsDirs: [privateCatalogDir] });
+    expect(isPrivateAssetEntry(privateCatLayered.assets['secret-rig']!)).toBe(true);
+    expect(() => assertPublicAssetEntry(privateCatLayered.assets['secret-rig']!)).toThrow(/private/i);
+    expect(() => assertPublicCatalog(privateCatLayered)).toThrow(/private/i);
+
+    // Mount config marking a root private fails closed even when catalog omits visibility
+    const mountPrivateLayered = loadLayeredCatalog({
+      assetsDirs: [{ id: 'config-private', path: configPrivateDir, visibility: 'private' }],
+    });
+    expect(mountPrivateLayered.roots[0]?.visibility).toBe('private');
+    expect(isPrivateAssetEntry(mountPrivateLayered.assets['mounted-secret']!)).toBe(true);
+    expect(() => assertPublicCatalog(mountPrivateLayered)).toThrow(/private/i);
+
+    // Public catalog containing a single visibility: "private" entry fails closed
+    const mixedLayered = loadLayeredCatalog({ assetsDirs: [mixedPublicDir] });
+    expect(isPrivateAssetEntry(mixedLayered.assets['open-rig']!)).toBe(false);
+    expect(isPrivateAssetEntry(mixedLayered.assets['private-entry']!)).toBe(true);
+    expect(() => assertPublicAssetEntry(mixedLayered.assets['private-entry']!)).toThrow(/private/i);
+    expect(() => assertPublicCatalog(mixedLayered)).toThrow(/private/i);
+
+    // Mixed multi-root layered catalog (public + private) fails closed
+    const combined = loadLayeredCatalog({ assetsDirs: [publicDir, privateCatalogDir] });
+    expect(() => assertPublicCatalog(combined)).toThrow(/private/i);
+
+    // Unvalidated entry referencing tutors/<id>/reference/ fails closed
+    const refEntry = {
+      id: 'leak-tutor',
+      category: 'tutor' as const,
+      version: '1.0.0',
+      license: 'CC-BY-4.0',
+      description: 'Leaked reference test',
+      files: [
+        {
+          role: 'ref_img',
+          path: 'tutors/leak-tutor/reference/photo.jpg',
+          sha256: 'a'.repeat(64),
+          sizeBytes: 12,
+        },
+      ],
+    };
+    expect(isPrivateAssetEntry(refEntry)).toBe(true);
+    expect(() => assertPublicAssetEntry(refEntry)).toThrow(/reference/i);
   });
 });

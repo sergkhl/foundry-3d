@@ -17,6 +17,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ._gltf import ARRAY_BUFFER, hierarchy
+from .normalize_humanoid_rig import distribute_limb_twist_weights
 
 MAX_JOINTS = 96
 MAX_INFLUENCES = 4
@@ -285,43 +286,13 @@ def _topology(vertices, faces, pin_boundary, pins):
 
 def _twist_prior(vertices, w, skeleton):
     """Redistribute the segment's own mass only, tapering at bend hinges."""
-    names, pivots = skeleton.names, skeleton.rest[:, :3, 3]
-    prior = w.copy()
-    # Where the two thighs meet, hips + two thighs + two rolls would
-    # exceed the palette limit. Deferring both rolls there prevents the
-    # largest-four truncation from favouring one side of the midline.
-    shared = np.ones(len(vertices), bool)
-    for limb in ("leftUpperLeg", "rightUpperLeg"):
-        columns = [i for i, name in enumerate(names) if name in (limb, limb + "Twist")]
-        shared &= w[:, columns].sum(axis=1) > 0
-    for side in ("left", "right"):
-        for part, end in (
-            ("UpperArm", "LowerArm"),
-            ("LowerArm", "Hand"),
-            ("UpperLeg", "LowerLeg"),
-            ("LowerLeg", "Foot"),
-        ):
-            names3 = (side + part, side + part + "Twist", side + end)
-            if not all(name in names for name in names3):
-                continue
-            i, j, k = map(names.index, names3)
-            axis = pivots[k] - pivots[i]
-            if axis @ axis < 1e-14:
-                continue
-            t = np.clip((vertices - pivots[i]) @ axis / (axis @ axis), 0, 1)
-            mass = w[:, i] + w[:, j]
-            # Upper helpers inherit the source roll, then add half again.
-            # Lower helpers interpolate between the forearm/shin and hand/foot.
-            if part.startswith("Upper"):
-                fraction = 0.16 * np.sin(np.pi * t) ** 2
-                if part == "UpperLeg":
-                    fraction[shared] = 0
-            else:
-                u = np.clip((t - 0.10) / 0.66, 0, 1)
-                fraction = u * u * (3 - 2 * u)
-            prior[:, j] = mass * fraction
-            prior[:, i] = mass - prior[:, j]
-    return prior
+    return distribute_limb_twist_weights(
+        vertices,
+        w,
+        skeleton.names,
+        skeleton.rest[:, :3, 3],
+        hinge_taper=True,
+    )
 
 
 def _gram(vertices, ids, pairs):
@@ -350,108 +321,6 @@ def _simplex(values, support):
     return np.maximum(v - offset.max(axis=1, keepdims=True), 0)
 
 
-def _ramp(start, end, value):
-    t = np.clip((value - start) / (end - start), 0, 1)
-    return t * t * (3 - 2 * t)
-
-
-def _sparse(weights):
-    """Reduce a blended prior back to the four largest influences."""
-    remove = np.argsort(-weights, axis=1, kind="stable")[:, MAX_INFLUENCES:]
-    np.put_along_axis(weights, remove, 0, axis=1)
-    return weights / weights.sum(axis=1, keepdims=True)
-
-
-def _pelvis(weights, names, x, y):
-    """Blend both thighs into the common inner crease. Distances are in mm.
-
-    The two sides move in opposite directions in a stride. Give the pelvis
-    some of the motion there, interpolating the left/right fraction instead
-    of smoothing across the entire leg. Delay twist until the two limbs
-    separate so both hips can share the crease without a fifth influence.
-    """
-    left, right = "leftUpperLeg", "rightUpperLeg"
-    thighs = [names.index(left), names.index(right)]
-    twists = [names.index(left + "Twist"), names.index(right + "Twist")]
-    hip = names.index("hips")
-    a = np.abs(x)
-    inner = _ramp(965, 885, y) * _ramp(730, 803, y) * _ramp(36, 13.32, a)
-    mass = weights[:, thighs] + weights[:, twists]
-    fraction = np.divide(weights[:, twists], mass, out=np.zeros_like(mass), where=mass > 0)
-    total = mass.sum(axis=1)
-    share = 0.5 + 0.5 * np.sign(x) * _ramp(0, 36, a)
-    mass += (0.70 * inner)[:, None] * (total[:, None] * np.column_stack([share, 1 - share]) - mass)
-    goal = total + 0.24 * inner * (0.57 - total)
-    mass *= np.divide(goal, total, out=np.zeros_like(total), where=total > 0)[:, None]
-    weights[:, hip] = np.maximum(0, weights[:, hip] + total - mass.sum(axis=1))
-    fade = 1 - _ramp(58, 36, a) * _ramp(981, 965, y) * _ramp(707, 730, y)
-    weights[:, twists] = mass * fraction * (fade * _ramp(874, 713, y))[:, None]
-    weights[:, thighs] = mass - weights[:, twists]
-
-
-def _canonical_body(v, skeleton, initial, solved):
-    """Apply the section fit for the 1.76 m protagonist in its T-pose.
-
-    Proximal coefficients were fitted to the shoulder and hip contours
-    across both tiers. They modify the log odds of the limb group relative
-    to the trunk. All distances in the fit are in millimetres. The same
-    continuous fields apply on either side and at either resolution.
-    """
-    names = skeleton.names
-    old = _sparse(_twist_prior(v, initial, skeleton))
-    new = _sparse(_twist_prior(v, solved, skeleton))
-    x, y, z = (1000 * v).T
-    for part in ("UpperArm", "UpperLeg"):
-        ids = [names.index(side + part + suffix) for side in ("left", "right") for suffix in ("", "Twist")]
-        if part == "UpperArm":
-            u = np.abs(x + 0.45)
-            mask = _ramp(36, 106, u) * _ramp(352, 237, u) * _ramp(1180, 1275, y)
-            a, b, c = (u - 162) / 90, (y - 1394) / 93, (z + 44) / 83
-            fit = [2.51, 2.22, 0.68, 0.09, -0.78, 0.28, 0.16]
-        else:
-            mask = _ramp(1065, 965, y) * _ramp(716, 830, y)
-            a, b, c = (np.abs(x + 1.17) - 85) / 94, (y - 902) / 75, z / 103
-            fit = [1.77, -0.66, -0.80, -0.92, 0.81, 0.49, 1.64]
-        features = np.stack((np.ones_like(a), a, b, c, a * b, b * b, c * c))
-        bias = mask * np.einsum("i,ij->j", fit, features)
-        new += 0.45 * mask[:, None] * (old - new)
-        new[:, ids] *= np.exp(np.clip(bias, -4, 4))[:, None]
-        new /= new.sum(axis=1, keepdims=True)
-        new = _sparse(_twist_prior(v, new, skeleton))
-
-    # At a hinge preserve the solved bend. Along a shaft, project the
-    # roll onto a smooth arc. Otherwise independent simplex solutions can
-    # briefly reverse the direction of twist between adjacent contours.
-    result = solved.copy()
-    proximal = ((y > 1130) & (abs(x) < 415)) | ((y > 614) & (y <= 1130))
-    result[proximal] = new[proximal]
-    _pelvis(result, names, x + 1.17, y)
-    for side in ("left", "right"):
-        for part, tip in (("LowerArm", "Hand"), ("LowerLeg", "Foot")):
-            i, j, k = (names.index(side + label) for label in (part, part + "Twist", tip))
-            root, end = skeleton.rest[[i, k], :3, 3]
-            axis = end - root
-            if axis @ axis < 1e-14:
-                raise ValueError(f"Zero-length {side}{part}")
-            t = (v - root) @ axis / (axis @ axis)
-            mass = result[:, i] + result[:, j]
-            if part == "LowerArm":
-                # Keep fingers and elbow blends outside the wrist envelope.
-                prior = initial[:, i] + initial[:, j]
-                hand = initial[:, k]
-                wrist = (hand > 1e-5) & (prior > 1e-5) & (hand + prior > 0.925)
-                goal = _ramp(0.765, 0.98, t) * (mass + result[:, k])
-                shift = np.where(wrist, 0.9 * (goal - result[:, k]), 0)
-                result[:, k] += shift
-                mass -= shift
-                roll = _ramp(0.195, 0.565, t)
-            else:
-                roll = _ramp(0.16, 0.74, t)
-            result[:, i] = mass * (1 - roll)
-            result[:, j] = mass * roll
-    return _sparse(np.maximum(result, 0))
-
-
 def refine_weights(
     vertices,
     faces,
@@ -465,15 +334,12 @@ def refine_weights(
     smoothness=0.16,
     retention=0.56,
     distribute_twist=True,
-    canonical_body=False,
 ):
     """Refine dense N x J weights without changing topology or the skeleton.
 
     Pass custom named (midpoint, endpoint) skin matrices in 'poses' for a
     non-humanoid. A pin is a boolean mask or vertex index list. Refine before
     UV/region splits when possible, then duplicate the resulting weights.
-    Use canonical_body=True only for the protagonist Body with its eight
-    roll helpers. Other assets use the general pose solve by default.
     """
     v, w = np.asarray(vertices, float), _check_weights(weights)
     if v.shape != (len(w), 3) or not np.isfinite(v).all() or w.shape[1] != len(skeleton.names):
@@ -485,17 +351,6 @@ def refine_weights(
     ):
         raise ValueError("Invalid optimization parameters")
     (src, dst), fixed = _topology(v, faces, pin_boundary, pins)
-    if canonical_body:
-        if not distribute_twist:
-            raise ValueError("The canonical body fit requires twist distribution")
-        if "hips" not in skeleton.names:
-            raise ValueError("Missing canonical joint hips")
-        limbs = ("UpperArm", "LowerArm", "UpperLeg", "LowerLeg")
-        required = (*limbs, *(part + "Twist" for part in limbs), "Hand", "Foot")
-        for side in ("left", "right"):
-            for name in required:
-                if side + name not in skeleton.names:
-                    raise ValueError(f"Missing canonical joint {side}{name}")
     prior = _twist_prior(v, w, skeleton) if distribute_twist else w.copy()
     prior[fixed] = w[fixed]
     ids = np.argsort(-prior, axis=1, kind="stable")[:, :4]
@@ -541,9 +396,6 @@ def refine_weights(
         if np.max(np.abs(updated - current)) < 1e-8:
             break
         current = updated
-    if canonical_body:
-        result = _canonical_body(v, skeleton, w, result)
-        result[fixed] = w[fixed]
     return _check_weights(result)
 
 

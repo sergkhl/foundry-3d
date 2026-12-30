@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
@@ -21,6 +22,16 @@ const WAVE2_VISOR_MIN_OPACITY = 0.15;
 const WAVE2_VISOR_MAX_OPACITY = 0.95;
 const WAVE2_VISOR_DEFAULT_OPACITY = 0.25;
 const WAVE2_HAIR_MODES = ['tuck', 'hide'];
+const CANONICAL_HAIRSTYLES = [
+  'hair_swept_part',
+  'hair_textured_crop',
+  'hair_feathered_layers',
+  'hair_bound_knot',
+  'hair_curly_crown',
+  'hair_coily_locs',
+];
+const PRIVATE_TUTOR_REFERENCE_RE = /^tutors\/[^/]+\/reference(?:\/|$)/i;
+const LOCAL_ASSETS_CONFIG_FILENAME = '.foundry-assets.local.json';
 
 export const CANONICAL_STATIC_BODY_TRAITS = [
   'muscle',
@@ -480,10 +491,252 @@ export function validateGltfKhrCharacterAndLimits(gltf, label = 'model.glb') {
   return { hasKhrCharacter: hasKhrExt, springBoneLimitCount: limitCount };
 }
 
+export function validatePublicCatalogBoundary(catalog, label = 'assets-library/catalog.json') {
+  assert(isRecord(catalog), `${label}: expected catalog object`);
+  if (catalog.visibility !== undefined) {
+    assert(
+      catalog.visibility === 'public',
+      `${label}: public catalog must not have visibility "${String(catalog.visibility)}"`,
+    );
+  }
+  assert(isRecord(catalog.assets), `${label}: expected assets map`);
+  for (const [key, entry] of Object.entries(catalog.assets)) {
+    assert(isRecord(entry), `${label}: asset "${key}" must be an object`);
+    if (entry.visibility !== undefined) {
+      assert(
+        entry.visibility === 'public',
+        `${label}: public catalog asset "${key}" must not have visibility "${String(entry.visibility)}"`,
+      );
+    }
+    if (Array.isArray(entry.files)) {
+      for (const file of entry.files) {
+        if (typeof file?.path === 'string') {
+          assert(
+            !PRIVATE_TUTOR_REFERENCE_RE.test(file.path) && !/(^|\/)reference(\/|$)/i.test(file.path),
+            `${label}: asset "${key}" must never reference private path "${file.path}"`,
+          );
+        }
+      }
+    }
+  }
+}
+
+export function assertNoTrackedLocalAssetsConfig(repoRoot = REPO_ROOT) {
+  if (!existsSync(resolve(repoRoot, '.git'))) {
+    return;
+  }
+  const trackedRaw = execFileSync('git', ['ls-files'], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const violations = trackedRaw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(
+      (line) =>
+        line === LOCAL_ASSETS_CONFIG_FILENAME || line.endsWith(`/${LOCAL_ASSETS_CONFIG_FILENAME}`),
+    );
+  assert(
+    violations.length === 0,
+    `Local multi-root asset config must never be tracked in git (found: ${violations.join(', ')})`,
+  );
+}
+
+export function extractGlbMeshVertexCounts(gltf, label = 'model.glb') {
+  assert(isRecord(gltf), `${label}: glTF JSON must be an object`);
+  const meshes = Array.isArray(gltf.meshes) ? gltf.meshes : [];
+  const accessors = Array.isArray(gltf.accessors) ? gltf.accessors : [];
+  const counts = {};
+  for (let mi = 0; mi < meshes.length; mi++) {
+    const mesh = meshes[mi];
+    if (!isRecord(mesh) || typeof mesh.name !== 'string' || mesh.name.length === 0) continue;
+    const prims = Array.isArray(mesh.primitives) ? mesh.primitives : [];
+    let total = 0;
+    for (let pi = 0; pi < prims.length; pi++) {
+      const posIdx = prims[pi]?.attributes?.POSITION;
+      assert(
+        typeof posIdx === 'number' &&
+          Number.isInteger(posIdx) &&
+          posIdx >= 0 &&
+          posIdx < accessors.length &&
+          typeof accessors[posIdx]?.count === 'number',
+        `${label}: mesh "${mesh.name}".primitives[${pi}] has invalid POSITION accessor ${String(posIdx)}`,
+      );
+      total += accessors[posIdx].count;
+    }
+    counts[mesh.name] = (counts[mesh.name] ?? 0) + total;
+  }
+  return counts;
+}
+
+export function extractF3dtMeshVertexCounts(header, label = 'trait_basis.bin') {
+  assert(isRecord(header), `${label}: F3DT header must be an object`);
+  const counts = {};
+  if (isRecord(header.meshes)) {
+    for (const [meshName, info] of Object.entries(header.meshes)) {
+      if (isRecord(info) && typeof info.vertexCount === 'number' && Number.isInteger(info.vertexCount)) {
+        counts[meshName] = info.vertexCount;
+      }
+    }
+  } else if (Array.isArray(header.meshes)) {
+    for (const info of header.meshes) {
+      if (
+        isRecord(info) &&
+        typeof info.name === 'string' &&
+        typeof info.vertexCount === 'number' &&
+        Number.isInteger(info.vertexCount)
+      ) {
+        counts[info.name] = info.vertexCount;
+      }
+    }
+  }
+  return counts;
+}
+
+export function validateBaseVertexCountParity({
+  landmarks,
+  glbByTier = {},
+  f3dtByTier = {},
+  scalpCapGlb = null,
+  label = 'base',
+}) {
+  const glbCountsByTier = {};
+  for (const [tier, gltf] of Object.entries(glbByTier)) {
+    if (gltf) {
+      glbCountsByTier[tier] = extractGlbMeshVertexCounts(gltf, `${label} (${tier} GLB)`);
+    }
+  }
+  const f3dtCountsByTier = {};
+  for (const [tier, header] of Object.entries(f3dtByTier)) {
+    if (header) {
+      f3dtCountsByTier[tier] = extractF3dtMeshVertexCounts(header, `${label} (${tier} F3DT)`);
+    }
+  }
+
+  // 1. Every F3DT tier binary must match its corresponding tier GLB mesh vertex counts.
+  for (const [tier, f3dtCounts] of Object.entries(f3dtCountsByTier)) {
+    const glbCounts = glbCountsByTier[tier];
+    if (!glbCounts) continue;
+    for (const [meshName, f3dtCount] of Object.entries(f3dtCounts)) {
+      assert(
+        meshName in glbCounts,
+        `${label}: ${tier} F3DT references mesh "${meshName}" (${f3dtCount} verts) missing from ${tier} GLB`,
+      );
+      assert(
+        glbCounts[meshName] === f3dtCount,
+        `${label}: ${tier} mesh "${meshName}" vertex count mismatch between GLB (${glbCounts[meshName]}) and F3DT (${f3dtCount})`,
+      );
+    }
+  }
+
+  if (!isRecord(landmarks)) {
+    return { glbCountsByTier, f3dtCountsByTier };
+  }
+
+  // 2. Top-level landmarks headVertexCount / bodyVertexCount vs desktop (or primary) GLB.
+  const primaryTier = glbCountsByTier.desktop
+    ? 'desktop'
+    : Object.keys(glbCountsByTier)[0];
+  if (primaryTier) {
+    const primaryCounts = glbCountsByTier[primaryTier];
+    if (isFiniteNumber(landmarks.headVertexCount) && 'Head' in primaryCounts) {
+      assert(
+        landmarks.headVertexCount === primaryCounts.Head,
+        `${label}: landmarks.headVertexCount (${landmarks.headVertexCount}) !== ${primaryTier} GLB Head (${primaryCounts.Head})`,
+      );
+    }
+    if (isFiniteNumber(landmarks.bodyVertexCount) && 'Body' in primaryCounts) {
+      assert(
+        landmarks.bodyVertexCount === primaryCounts.Body,
+        `${label}: landmarks.bodyVertexCount (${landmarks.bodyVertexCount}) !== ${primaryTier} GLB Body (${primaryCounts.Body})`,
+      );
+    }
+  }
+
+  // 3. Top-level landmarks scalpVertexCount vs scalp_cap_glb.
+  if (isFiniteNumber(landmarks.scalpVertexCount) && scalpCapGlb) {
+    const scalpCounts = extractGlbMeshVertexCounts(scalpCapGlb, `${label} (scalp_cap_glb)`);
+    const actualScalp =
+      'Scalp_Cap' in scalpCounts
+        ? scalpCounts.Scalp_Cap
+        : Object.values(scalpCounts).reduce((acc, n) => acc + n, 0);
+    assert(
+      landmarks.scalpVertexCount === actualScalp,
+      `${label}: landmarks.scalpVertexCount (${landmarks.scalpVertexCount}) !== scalp_cap_glb (${actualScalp})`,
+    );
+  }
+
+  // 4. Tiered landmarks.vertexCountsByTier vs each tier's GLB and F3DT binary.
+  if (landmarks.vertexCountsByTier !== undefined) {
+    assert(
+      isRecord(landmarks.vertexCountsByTier),
+      `${label}: landmarks.vertexCountsByTier must be an object`,
+    );
+    for (const [tier, tierCounts] of Object.entries(landmarks.vertexCountsByTier)) {
+      assert(
+        isRecord(tierCounts),
+        `${label}: landmarks.vertexCountsByTier.${tier} must be an object`,
+      );
+      const glbCounts = glbCountsByTier[tier];
+      if (glbCounts) {
+        for (const [meshName, expectedCount] of Object.entries(tierCounts)) {
+          assert(
+            typeof expectedCount === 'number' && Number.isInteger(expectedCount) && expectedCount >= 0,
+            `${label}: landmarks.vertexCountsByTier.${tier}.${meshName} must be a non-negative integer`,
+          );
+          assert(
+            meshName in glbCounts,
+            `${label}: landmarks.vertexCountsByTier.${tier} declares "${meshName}" (${expectedCount}) missing from ${tier} GLB`,
+          );
+          assert(
+            glbCounts[meshName] === expectedCount,
+            `${label}: landmarks.vertexCountsByTier.${tier}.${meshName} (${expectedCount}) !== ${tier} GLB (${glbCounts[meshName]})`,
+          );
+        }
+      }
+      const f3dtCounts = f3dtCountsByTier[tier];
+      if (f3dtCounts) {
+        for (const [meshName, f3dtCount] of Object.entries(f3dtCounts)) {
+          if (meshName in tierCounts) {
+            assert(
+              tierCounts[meshName] === f3dtCount,
+              `${label}: landmarks.vertexCountsByTier.${tier}.${meshName} (${tierCounts[meshName]}) !== ${tier} F3DT (${f3dtCount})`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  return { glbCountsByTier, f3dtCountsByTier };
+}
+
 export function validateWave2RecipeSchema(recipeSchema, label = 'contracts/avatar-recipe.schema.json') {
   assert(isRecord(recipeSchema), `${label}: expected schema object`);
   const wearableProps = recipeSchema.properties?.wearables?.properties;
   assert(isRecord(wearableProps), `Missing wearables.properties in ${label}`);
+
+  const hair = wearableProps.hair;
+  assert(
+    isRecord(hair) &&
+      hair.type === 'string' &&
+      Array.isArray(hair.enum) &&
+      hair.enum.length === CANONICAL_HAIRSTYLES.length &&
+      CANONICAL_HAIRSTYLES.every((style) => hair.enum.includes(style)),
+    `wearables.properties.hair must define all ${CANONICAL_HAIRSTYLES.length} canonical hairstyles in ${label}`,
+  );
+
+  for (const slot of ['tops', 'bottoms', 'suit']) {
+    const slotDef = wearableProps[slot];
+    assert(
+      isRecord(slotDef) &&
+        Array.isArray(slotDef.type) &&
+        slotDef.type.includes('string') &&
+        slotDef.type.includes('null'),
+      `wearables.properties.${slot} must allow ["string", "null"] in ${label}`,
+    );
+  }
 
   const visorOpacity = wearableProps.visorOpacity;
   assert(
@@ -504,6 +757,23 @@ export function validateWave2RecipeSchema(recipeSchema, label = 'contracts/avata
       WAVE2_HAIR_MODES.every((mode) => hairMode.enum.includes(mode)) &&
       hairMode.default === 'tuck',
     `wearables.properties.hairMode must define string enum ["tuck", "hide"] with default "tuck" in ${label}`,
+  );
+
+  const bodyType = recipeSchema.properties?.bodyType;
+  assert(
+    isRecord(bodyType) &&
+      bodyType.type === 'string' &&
+      Array.isArray(bodyType.enum) &&
+      bodyType.enum.includes('masculine') &&
+      bodyType.enum.includes('feminine') &&
+      bodyType.default === 'masculine',
+    `properties.bodyType must define ["masculine", "feminine"] with default "masculine" in ${label}`,
+  );
+
+  assert(
+    isRecord(recipeSchema.properties?.faceFeatures?.properties) &&
+      isRecord(recipeSchema.properties?.skinDetails?.properties),
+    `Expected faceFeatures and skinDetails subschemas in ${label}`,
   );
 }
 
@@ -1295,6 +1565,17 @@ export function runContractsCheck() {
   });
 
   // 4. Validate assets-library/catalog.json against shared-asset-library.schema.json
+  //    and enforce public-only privacy boundaries.
+  assertNoTrackedLocalAssetsConfig(REPO_ROOT);
+  const sharedAssetSchema = schemas['shared-asset-library.schema.json'];
+  assert(
+    isRecord(sharedAssetSchema.properties?.rootId) &&
+      isRecord(sharedAssetSchema.properties?.visibility) &&
+      isRecord(sharedAssetSchema.$defs?.AssetEntry?.properties?.rootId) &&
+      isRecord(sharedAssetSchema.$defs?.AssetEntry?.properties?.visibility),
+    'Expected optional rootId and visibility properties in contracts/shared-asset-library.schema.json',
+  );
+
   const catalogPath = resolve(ASSETS_DIR, 'catalog.json');
   const catalog = readJson(catalogPath);
   const validateCatalog = validators['shared-asset-library.schema.json'];
@@ -1302,14 +1583,27 @@ export function runContractsCheck() {
     validateCatalog(catalog),
     `assets-library/catalog.json failed schema validation: ${formatAjvErrors(validateCatalog.errors)}`,
   );
+  validatePublicCatalogBoundary(catalog, 'assets-library/catalog.json');
+  console.log('OK assets-library/catalog.json (public-only privacy boundary)');
 
   const catalogAssets = catalog.assets;
   const catalogIds = Object.keys(catalogAssets);
   assert(catalogIds.length > 0, 'assets-library/catalog.json must declare at least one asset');
 
+  const baseParityContexts = new Map();
+
   for (const [key, entry] of Object.entries(catalogAssets)) {
     assert(key === entry.id, `Catalog key "${key}" does not match entry.id "${entry.id}"`);
     assert(!key.endsWith('-v1'), `Catalog asset ID "${key}" must not have a legacy "-v1" suffix`);
+
+    if (entry.category === 'base') {
+      baseParityContexts.set(key, {
+        landmarks: null,
+        glbByTier: {},
+        f3dtByTier: {},
+        scalpCapGlb: null,
+      });
+    }
 
     if (key === 'forehead-goggles') {
       const gogglesCheck = validateForeheadGogglesEntry(entry, 'assets-library/catalog.json (forehead-goggles)');
@@ -1353,14 +1647,28 @@ export function runContractsCheck() {
         );
 
         const relLabel = `assets-library/${file.path}`;
-        if (file.role === 'landmarks_json') {
-          validateLandmarksDoc(readJson(absPath), relLabel);
+        const baseParity = baseParityContexts.get(key);
+        if (file.role === 'landmarks_json' || file.path.endsWith('/landmarks.json')) {
+          const landmarksDoc = readJson(absPath);
+          validateLandmarksDoc(landmarksDoc, relLabel);
+          if (baseParity) baseParity.landmarks = landmarksDoc;
           console.log('OK', relLabel, '(landmarks_json)');
         } else if (file.role === 'trait_basis_bin') {
-          validateTraitBasisBuffer(readFileSync(absPath), relLabel);
+          const f3dtHeader = validateTraitBasisBuffer(readFileSync(absPath), relLabel);
+          if (baseParity) {
+            const tier = file.tier ?? f3dtHeader.tier ?? 'shared';
+            baseParity.f3dtByTier[tier] = f3dtHeader;
+          }
           console.log('OK', relLabel, '(trait_basis_bin F3DT)');
+        } else if (entry.category === 'base' && file.role === 'scalp_cap_glb') {
+          const gltf = readGlbJsonChunk(absPath);
+          if (baseParity) baseParity.scalpCapGlb = gltf;
         } else if (entry.category === 'base' && file.role === 'runtime_glb') {
           const gltf = readGlbJsonChunk(absPath);
+          if (baseParity) {
+            const tier = file.tier ?? 'shared';
+            baseParity.glbByTier[tier] = gltf;
+          }
           const { hasKhrCharacter, springBoneLimitCount } = validateGltfKhrCharacterAndLimits(gltf, relLabel);
           if (hasKhrCharacter || springBoneLimitCount > 0) {
             console.log(
@@ -1515,6 +1823,19 @@ export function runContractsCheck() {
       relPath,
     );
     console.log('OK', relPath);
+  }
+
+  // 7. Validate landmarks.json, desktop/mobile GLB, and F3DT binary vertex-count parity for every base asset
+  for (const [baseId, ctx] of baseParityContexts.entries()) {
+    const hasGlb = Object.keys(ctx.glbByTier).length > 0;
+    const hasF3dt = Object.keys(ctx.f3dtByTier).length > 0;
+    if (!ctx.landmarks && !hasF3dt) continue;
+    if (!hasGlb && !hasF3dt) continue;
+    validateBaseVertexCountParity({
+      ...ctx,
+      label: `assets-library/bases/${baseId}`,
+    });
+    console.log(`OK assets-library/bases/${baseId} (landmarks/GLB/F3DT vertex-count parity)`);
   }
 }
 

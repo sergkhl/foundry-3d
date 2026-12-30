@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from avatar_rig_kit import normalize_humanoid_rig as rig
+from avatar_rig_kit import pis_weights
 from avatar_rig_kit._gltf import Document, hierarchy
 from jsonschema import Draft202012Validator
 from PIL import Image
@@ -63,14 +64,13 @@ def _pivot(name):
     return [x * sign, 1.38, 0]
 
 
-def source_rig(kind="vrm", *, extras=0, jaw=False, extra_weights=False, reversed_z=False):
-    """Nontrivial source hierarchy with arbitrary world rolls and non-identity bind product."""
-    reverse = {value: key for key, value in rig.RIG_MAPS[kind].items()}
-    names = list(WIRE["core54"])
-    if kind in ("game_engine", "mixamo"):
+def source_rig(kind="vrm", *, extras=0, jaw=False, extra_weights=False, reversed_z=False, omit_eyes=False):
+    """Nontrivial canonical VRM-Core source hierarchy with arbitrary world rolls and non-identity bind product."""
+    if kind != "vrm":
+        raise ValueError(f"Only canonical 'vrm' source rigs are supported (got {kind!r})")
+    names = ["root", *WIRE["core54"]]
+    if omit_eyes:
         names = [n for n in names if not n.endswith("Eye")]
-    if kind in ("vrm", "game_engine"):
-        names.insert(0, "root")
     if jaw:
         names.append("jaw")
     names.extend(f"spring{i}" for i in range(extras))
@@ -94,7 +94,7 @@ def source_rig(kind="vrm", *, extras=0, jaw=False, extra_weights=False, reversed
         else:
             local = mat
             doc.data["scenes"][0]["nodes"].append(i)
-        nodes.append({"name": reverse.get(name, name), "matrix": local.T.ravel().tolist()})
+        nodes.append({"name": name, "matrix": local.T.ravel().tolist()})
         world.append(mat)
     bind_product = np.eye(4)
     bind_product[:3, 3] = src_shift
@@ -143,29 +143,74 @@ def _rest_points(doc):
     return (combined[:, :3, :3] @ p[..., None]).squeeze(-1) + combined[:, :3, 3]
 
 
-def test_alias_tables_match_wire():
+def test_canonical_tables_match_wire_and_legacy_symbols_deleted():
     assert list(rig.CORE_54) == WIRE["core54"]
     assert list(rig.TWIST_BONES) == WIRE["defaultTwist4"]
     assert list(rig.SOCKET_PARENTS) == WIRE["standardSockets"]
     assert rig.SOCKET_PARENTS["Socket_Head"] == "head"
-    assert rig.MIXAMO_TO_VRM_CORE["mixamorig:RightHandPinky3"] == "rightLittleDistal"
-    assert rig.MIXAMO_TO_VRM_CORE["mixamorig:LeftHandThumb1"] == "leftThumbMetacarpal"
-    assert rig.GAME_ENGINE_TO_VRM_CORE["thumb_01_l"] == "leftThumbMetacarpal"
-    assert rig.DEFAULT_TO_VRM_CORE["root"] == "hips"
-    assert rig.DEFAULT_TO_VRM_CORE["finger4-2.R"] == "rightRingIntermediate"
+    assert list(rig.RIG_MAPS) == ["vrm"]
+    assert rig.RIG_MAPS["vrm"] is rig.CANONICAL
+
+    # Regression guard: deleted legacy Mixamo/MPFB2 maps and protagonist millimeter override must stay absent.
+    for deleted in (
+        "MIXAMO_TO_VRM_CORE",
+        "DEFAULT_TO_VRM_CORE",
+        "GAME_ENGINE_TO_VRM_CORE",
+        "_default_helper",
+    ):
+        assert not hasattr(rig, deleted), f"Deleted legacy symbol {deleted} must not exist"
+    for deleted in ("_canonical_body", "_pelvis", "_sparse"):
+        assert not hasattr(pis_weights, deleted), f"Deleted legacy PIS symbol {deleted} must not exist"
+
+    # Legacy rig types and legacy Mixamo joint names are rejected cleanly.
+    for legacy_kind in ("mixamo", "game_engine", "default"):
+        doc, _ = source_rig()
+        with pytest.raises(ValueError, match="Unsupported rig_type"):
+            rig.normalize_document(doc, rig_type=legacy_kind)
+
+    mixamo_doc, _ = source_rig()
+    for node in mixamo_doc.data["nodes"]:
+        if node.get("name") == "hips":
+            node["name"] = "mixamorig:Hips"
+        elif node.get("name") == "spine":
+            node["name"] = "mixamorig:Spine"
+    with pytest.raises(ValueError, match="Missing core joints"):
+        rig.normalize_document(mixamo_doc)
 
 
-@pytest.mark.parametrize("kind", ["vrm", "game_engine", "default", "mixamo"])
+def test_shared_twist_distribution_helper_and_smoothstep_ramp():
+    np.testing.assert_allclose(rig.smoothstep_ramp(0.0, 1.0, np.array([-0.5, 0.0, 0.5, 1.0, 1.5])), [0, 0, 0.5, 1, 1])
+    np.testing.assert_allclose(rig.smoothstep_ramp(0.10, 0.76, np.array([0.10, 0.43, 0.76])), [0, 0.5, 1])
+
+    names = ("leftUpperArm", "leftUpperArmTwist", "leftLowerArm")
+    pivots = {
+        "leftUpperArm": np.array([0.2, 1.4, 0.0]),
+        "leftUpperArmTwist": np.array([0.3, 1.4, 0.0]),
+        "leftLowerArm": np.array([0.4, 1.4, 0.0]),
+    }
+    pts = np.array([[0.2, 1.4, 0.0], [0.3, 1.4, 0.0], [0.4, 1.4, 0.0]])
+    w = np.array([[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+
+    linear_arm = rig.distribute_limb_twist_weights(pts, w, names, pivots, hinge_taper=False)
+    np.testing.assert_allclose(linear_arm[:, 1], [0.0, 0.5, 1.0], atol=1e-12)
+    np.testing.assert_allclose(linear_arm.sum(axis=1), 1.0, atol=1e-12)
+
+    tapered_arm = rig.distribute_limb_twist_weights(pts, w, names, pivots, hinge_taper=True)
+    np.testing.assert_allclose(tapered_arm[:, 1], [0.0, 0.16, 0.0], atol=1e-12)
+    np.testing.assert_allclose(tapered_arm.sum(axis=1), 1.0, atol=1e-12)
+
+
+@pytest.mark.parametrize(("jaw", "omit_eyes"), [(False, False), (True, False), (False, True)])
 @pytest.mark.parametrize("suffix", [".gltf", ".glb"])
-def test_rotated_rig_lossless(tmp_path, kind, suffix):
+def test_rotated_rig_lossless(tmp_path, jaw, omit_eyes, suffix):
     source = tmp_path / f"input{suffix}"
     output = tmp_path / "normalized.glb"
-    doc, original = source_rig(kind, jaw=kind == "default", extra_weights=True)
+    doc, original = source_rig("vrm", jaw=jaw, extra_weights=True, omit_eyes=omit_eyes)
     doc.write(source)
     stats = rig.normalize_glb(source, output)
-    assert stats["source_rig"] == kind and stats["max_vertex_error"] < 1e-4
+    assert stats["source_rig"] == "vrm" and stats["max_vertex_error"] < 1e-4
     assert_contract(stats)
-    assert stats["total_skin_joints"] == (60 if kind == "default" else 59)
+    assert stats["total_skin_joints"] == (60 if jaw else 59)
     assert stats["max_weights_per_vertex"] == 4
     assert len(stats["twist_weighted_vertices"]) == 4 and min(stats["twist_weighted_vertices"].values()) > 0
     baked = Document.read(output)

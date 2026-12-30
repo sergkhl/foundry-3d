@@ -9,11 +9,74 @@ export type AvatarShaderMode = 'stylized-pbr' | 'cel';
 export const AVATAR_CARTOON_MIN = 0.45;
 export const AVATAR_CARTOON_MAX = 0.65;
 
+export const CANONICAL_BODY_TYPES = Object.freeze(['masculine', 'feminine'] as const);
+export type AvatarBodyType = (typeof CANONICAL_BODY_TYPES)[number];
+export const DEFAULT_BODY_TYPE: AvatarBodyType = 'masculine';
+
+export const CANONICAL_FACE_ARCHETYPES = Object.freeze([
+  'balanced',
+  'angular',
+  'soft',
+  'sculpted',
+  'heroic',
+  'delicate',
+] as const);
+export type AvatarFaceArchetype = (typeof CANONICAL_FACE_ARCHETYPES)[number];
+
+export const CANONICAL_EYEBROW_VARIANTS = Object.freeze([
+  'neutral',
+  'arched',
+  'hooded',
+  'defined',
+] as const);
+export type AvatarEyeBrowVariant = (typeof CANONICAL_EYEBROW_VARIANTS)[number];
+
+export const CANONICAL_NOSE_VARIANTS = Object.freeze([
+  'straight',
+  'aquiline',
+  'button',
+  'broad',
+] as const);
+export type AvatarNoseVariant = (typeof CANONICAL_NOSE_VARIANTS)[number];
+
+export const CANONICAL_JAW_CHIN_VARIANTS = Object.freeze([
+  'balanced',
+  'square',
+  'tapered',
+  'strong',
+] as const);
+export type AvatarJawChinVariant = (typeof CANONICAL_JAW_CHIN_VARIANTS)[number];
+
+export const CANONICAL_LIP_VARIANTS = Object.freeze([
+  'balanced',
+  'full',
+  'defined',
+  'subtle',
+] as const);
+export type AvatarLipVariant = (typeof CANONICAL_LIP_VARIANTS)[number];
+
+export const CANONICAL_SKIN_UNDERTONES = Object.freeze([
+  'cool',
+  'neutral',
+  'warm',
+] as const);
+export type AvatarSkinUndertone = (typeof CANONICAL_SKIN_UNDERTONES)[number];
+
+export const CANONICAL_FACIAL_MARKS = Object.freeze([
+  'none',
+  'brow_scar',
+  'cheek_scar',
+  'nose_bridge_band',
+] as const);
+export type AvatarFacialMark = (typeof CANONICAL_FACIAL_MARKS)[number];
+
 export const CANONICAL_HAIRSTYLE_IDS = Object.freeze([
   'hair_swept_part',
   'hair_textured_crop',
   'hair_feathered_layers',
   'hair_bound_knot',
+  'hair_curly_crown',
+  'hair_coily_locs',
 ] as const);
 
 export type CanonicalHairstyleId = (typeof CANONICAL_HAIRSTYLE_IDS)[number];
@@ -86,6 +149,72 @@ export function isCanonicalHeadAccessoryId(value: unknown): value is CanonicalHe
   return typeof value === 'string' && CANONICAL_HEAD_ACCESSORY_SET.has(value);
 }
 
+const CANONICAL_BODY_TYPE_SET: ReadonlySet<string> = new Set(CANONICAL_BODY_TYPES);
+
+export function isCanonicalBodyType(value: unknown): value is AvatarBodyType {
+  return typeof value === 'string' && CANONICAL_BODY_TYPE_SET.has(value);
+}
+
+const CANONICAL_FACE_ARCHETYPE_SET: ReadonlySet<string> = new Set(CANONICAL_FACE_ARCHETYPES);
+
+export function isCanonicalFaceArchetype(value: unknown): value is AvatarFaceArchetype {
+  return typeof value === 'string' && CANONICAL_FACE_ARCHETYPE_SET.has(value);
+}
+
+const CANONICAL_EYEBROW_VARIANT_SET: ReadonlySet<string> = new Set(CANONICAL_EYEBROW_VARIANTS);
+
+export function isCanonicalEyeBrowVariant(value: unknown): value is AvatarEyeBrowVariant {
+  return typeof value === 'string' && CANONICAL_EYEBROW_VARIANT_SET.has(value);
+}
+
+const CANONICAL_NOSE_VARIANT_SET: ReadonlySet<string> = new Set(CANONICAL_NOSE_VARIANTS);
+
+export function isCanonicalNoseVariant(value: unknown): value is AvatarNoseVariant {
+  return typeof value === 'string' && CANONICAL_NOSE_VARIANT_SET.has(value);
+}
+
+const CANONICAL_JAW_CHIN_VARIANT_SET: ReadonlySet<string> = new Set(CANONICAL_JAW_CHIN_VARIANTS);
+
+export function isCanonicalJawChinVariant(value: unknown): value is AvatarJawChinVariant {
+  return typeof value === 'string' && CANONICAL_JAW_CHIN_VARIANT_SET.has(value);
+}
+
+const CANONICAL_LIP_VARIANT_SET: ReadonlySet<string> = new Set(CANONICAL_LIP_VARIANTS);
+
+export function isCanonicalLipVariant(value: unknown): value is AvatarLipVariant {
+  return typeof value === 'string' && CANONICAL_LIP_VARIANT_SET.has(value);
+}
+
+const CANONICAL_SKIN_UNDERTONE_SET: ReadonlySet<string> = new Set(CANONICAL_SKIN_UNDERTONES);
+
+export function isCanonicalSkinUndertone(value: unknown): value is AvatarSkinUndertone {
+  return typeof value === 'string' && CANONICAL_SKIN_UNDERTONE_SET.has(value);
+}
+
+const CANONICAL_FACIAL_MARK_SET: ReadonlySet<string> = new Set(CANONICAL_FACIAL_MARKS);
+
+export function isCanonicalFacialMark(value: unknown): value is AvatarFacialMark {
+  return typeof value === 'string' && CANONICAL_FACIAL_MARK_SET.has(value);
+}
+
+export interface AvatarFaceFeatures {
+  faceArchetype: AvatarFaceArchetype;
+  eyeBrowVariant: AvatarEyeBrowVariant;
+  noseVariant: AvatarNoseVariant;
+  jawChinVariant: AvatarJawChinVariant;
+  lipVariant: AvatarLipVariant;
+}
+
+export interface AvatarSkinDetails {
+  undertone: AvatarSkinUndertone;
+  freckles: number;
+  lipTintHex?: string;
+  lipTintStrength: number;
+  eyeAccentStrength: number;
+  blushStrength: number;
+  facialMark: AvatarFacialMark;
+}
+
 export interface AvatarBodyBones {
   shoulderWidth: number;
   waistWidth: number;
@@ -101,6 +230,8 @@ export interface AvatarProportions {
   heightM: number;
   gender: number;
   age: number;
+  build01?: number;
+  age01?: number;
   muscle: number;
   weight: number;
   headScale?: number;
@@ -139,6 +270,9 @@ export interface AvatarPalette {
 export interface AvatarWearables {
   hair: CanonicalHairstyleId;
   undersuit: string;
+  tops?: string | null;
+  bottoms?: string | null;
+  suit?: string | null;
   boots: string;
   outerwear?: string | null;
   gloves?: string | null;
@@ -158,15 +292,36 @@ export interface AvatarBakedAsset {
 export interface AvatarRecipe {
   schemaVersion: '1.0.0';
   displayName?: string;
+  bodyType?: AvatarBodyType;
+  presetId?: string;
   baseArchetype: AvatarArchetype;
   heroAssetId?: string;
   shaderMode: AvatarShaderMode;
   celStrength: number;
   proportions: SanitizedAvatarProportions;
+  faceFeatures?: AvatarFaceFeatures;
+  skinDetails?: AvatarSkinDetails;
   palette: AvatarPalette;
   wearables: AvatarWearables;
   bakedAsset?: AvatarBakedAsset;
 }
+
+export const DEFAULT_FACE_FEATURES: Readonly<AvatarFaceFeatures> = Object.freeze({
+  faceArchetype: 'balanced',
+  eyeBrowVariant: 'neutral',
+  noseVariant: 'straight',
+  jawChinVariant: 'balanced',
+  lipVariant: 'balanced',
+});
+
+export const DEFAULT_SKIN_DETAILS: Readonly<AvatarSkinDetails> = Object.freeze({
+  undertone: 'neutral',
+  freckles: 0,
+  lipTintStrength: 0,
+  eyeAccentStrength: 0,
+  blushStrength: 0,
+  facialMark: 'none',
+});
 
 export const DEFAULT_BODY_BONES: Readonly<AvatarBodyBones> = Object.freeze({
   shoulderWidth: 1,
@@ -193,6 +348,8 @@ export const DEFAULT_PROPORTIONS: Readonly<ProportionControls> = Object.freeze({
   heightM: 1.74,
   gender: 0.5,
   age: 0.32,
+  build01: 0.45,
+  age01: 0.25,
   muscle: 0.45,
   weight: 0.45,
   headScale: 1.04,
@@ -216,6 +373,8 @@ export const PROPORTION_BOUNDS: Readonly<Bounds<ProportionControls>> = Object.fr
   heightM: [1.45, 2] as const,
   gender: [0, 1] as const,
   age: [0.15, 0.85] as const,
+  build01: [0, 1] as const,
+  age01: [0, 1] as const,
   muscle: [0, 1] as const,
   weight: [0, 1] as const,
   headScale: [0.85, 1.25] as const,
@@ -276,6 +435,8 @@ export function cloneAvatarRecipe<T extends AvatarRecipe>(recipe: T): T {
       ...recipe.proportions,
       ...(recipe.proportions.bodyBones ? { bodyBones: { ...recipe.proportions.bodyBones } } : {}),
     },
+    ...(recipe.faceFeatures ? { faceFeatures: { ...recipe.faceFeatures } } : {}),
+    ...(recipe.skinDetails ? { skinDetails: { ...recipe.skinDetails } } : {}),
     palette: { ...recipe.palette },
     wearables: { ...recipe.wearables },
     ...(recipe.bakedAsset ? { bakedAsset: { ...recipe.bakedAsset } } : {}),
@@ -310,6 +471,8 @@ function bounded(value: unknown, [min, max]: readonly [number, number], fallback
   return typeof value === 'number' && Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : fallback;
 }
 
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
 export function sanitizeBodyBones(raw?: unknown): AvatarBodyBones {
   const result: AvatarBodyBones = { ...DEFAULT_BODY_BONES };
   if (isRecord(raw)) {
@@ -328,6 +491,34 @@ export function sanitizeProportions(raw?: unknown): SanitizedAvatarProportions {
     }
   }
   return { ...result, bodyBones: sanitizeBodyBones(isRecord(raw) ? raw.bodyBones : undefined) };
+}
+
+export function sanitizeFaceFeatures(raw?: unknown): AvatarFaceFeatures {
+  const result: AvatarFaceFeatures = { ...DEFAULT_FACE_FEATURES };
+  if (isRecord(raw)) {
+    if (isCanonicalFaceArchetype(raw.faceArchetype)) result.faceArchetype = raw.faceArchetype;
+    if (isCanonicalEyeBrowVariant(raw.eyeBrowVariant)) result.eyeBrowVariant = raw.eyeBrowVariant;
+    if (isCanonicalNoseVariant(raw.noseVariant)) result.noseVariant = raw.noseVariant;
+    if (isCanonicalJawChinVariant(raw.jawChinVariant)) result.jawChinVariant = raw.jawChinVariant;
+    if (isCanonicalLipVariant(raw.lipVariant)) result.lipVariant = raw.lipVariant;
+  }
+  return result;
+}
+
+export function sanitizeSkinDetails(raw?: unknown): AvatarSkinDetails {
+  const result: AvatarSkinDetails = { ...DEFAULT_SKIN_DETAILS };
+  if (isRecord(raw)) {
+    if (isCanonicalSkinUndertone(raw.undertone)) result.undertone = raw.undertone;
+    result.freckles = bounded(raw.freckles, [0, 1], result.freckles);
+    if (typeof raw.lipTintHex === 'string' && HEX_COLOR_RE.test(raw.lipTintHex)) {
+      result.lipTintHex = raw.lipTintHex;
+    }
+    result.lipTintStrength = bounded(raw.lipTintStrength, [0, 1], result.lipTintStrength);
+    result.eyeAccentStrength = bounded(raw.eyeAccentStrength, [0, 1], result.eyeAccentStrength);
+    result.blushStrength = bounded(raw.blushStrength, [0, 1], result.blushStrength);
+    if (isCanonicalFacialMark(raw.facialMark)) result.facialMark = raw.facialMark;
+  }
+  return result;
 }
 
 function piecewiseUnitTraitWeight(value: number): number {
@@ -368,14 +559,134 @@ function requiredString(value: unknown, field: string): string {
 }
 
 function color(value: unknown): string {
-  if (typeof value !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(value)) {
+  if (typeof value !== 'string' || !HEX_COLOR_RE.test(value)) {
     throw new TypeError('Invalid avatar color');
   }
   return value;
 }
 
+function strictUnitNumber(value: unknown, field: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new TypeError(`Invalid avatar ${field}`);
+  }
+  if (value < 0 || value > 1) {
+    throw new RangeError(`Avatar ${field} out of range [0, 1]`);
+  }
+  return value;
+}
+
 const OPTIONAL_PALETTE_KEYS = ['irisRimHex', 'suitSecondaryHex', 'metalTrimHex'] as const;
-const OPTIONAL_WEARABLE_KEYS = ['outerwear', 'gloves', 'headAccessory', 'faceAccessory', 'backAccessory'] as const;
+const OPTIONAL_WEARABLE_KEYS = [
+  'tops',
+  'bottoms',
+  'suit',
+  'outerwear',
+  'gloves',
+  'headAccessory',
+  'faceAccessory',
+  'backAccessory',
+] as const;
+
+const FACE_FEATURE_ALLOWED_KEYS: ReadonlySet<string> = new Set([
+  'faceArchetype',
+  'eyeBrowVariant',
+  'noseVariant',
+  'jawChinVariant',
+  'lipVariant',
+]);
+
+const SKIN_DETAIL_ALLOWED_KEYS: ReadonlySet<string> = new Set([
+  'undertone',
+  'freckles',
+  'lipTintHex',
+  'lipTintStrength',
+  'eyeAccentStrength',
+  'blushStrength',
+  'facialMark',
+]);
+
+function parseFaceFeaturesStrict(raw: unknown): AvatarFaceFeatures {
+  if (!isRecord(raw)) {
+    throw new TypeError('Invalid avatar faceFeatures');
+  }
+  for (const key of Object.keys(raw)) {
+    if (!FACE_FEATURE_ALLOWED_KEYS.has(key)) {
+      throw new TypeError(`Unexpected avatar faceFeatures property "${key}"`);
+    }
+  }
+  const result: AvatarFaceFeatures = { ...DEFAULT_FACE_FEATURES };
+  if (raw.faceArchetype !== undefined) {
+    if (!isCanonicalFaceArchetype(raw.faceArchetype)) {
+      throw new TypeError(`Invalid avatar faceArchetype "${String(raw.faceArchetype)}"`);
+    }
+    result.faceArchetype = raw.faceArchetype;
+  }
+  if (raw.eyeBrowVariant !== undefined) {
+    if (!isCanonicalEyeBrowVariant(raw.eyeBrowVariant)) {
+      throw new TypeError(`Invalid avatar eyeBrowVariant "${String(raw.eyeBrowVariant)}"`);
+    }
+    result.eyeBrowVariant = raw.eyeBrowVariant;
+  }
+  if (raw.noseVariant !== undefined) {
+    if (!isCanonicalNoseVariant(raw.noseVariant)) {
+      throw new TypeError(`Invalid avatar noseVariant "${String(raw.noseVariant)}"`);
+    }
+    result.noseVariant = raw.noseVariant;
+  }
+  if (raw.jawChinVariant !== undefined) {
+    if (!isCanonicalJawChinVariant(raw.jawChinVariant)) {
+      throw new TypeError(`Invalid avatar jawChinVariant "${String(raw.jawChinVariant)}"`);
+    }
+    result.jawChinVariant = raw.jawChinVariant;
+  }
+  if (raw.lipVariant !== undefined) {
+    if (!isCanonicalLipVariant(raw.lipVariant)) {
+      throw new TypeError(`Invalid avatar lipVariant "${String(raw.lipVariant)}"`);
+    }
+    result.lipVariant = raw.lipVariant;
+  }
+  return result;
+}
+
+function parseSkinDetailsStrict(raw: unknown): AvatarSkinDetails {
+  if (!isRecord(raw)) {
+    throw new TypeError('Invalid avatar skinDetails');
+  }
+  for (const key of Object.keys(raw)) {
+    if (!SKIN_DETAIL_ALLOWED_KEYS.has(key)) {
+      throw new TypeError(`Unexpected avatar skinDetails property "${key}"`);
+    }
+  }
+  const result: AvatarSkinDetails = { ...DEFAULT_SKIN_DETAILS };
+  if (raw.undertone !== undefined) {
+    if (!isCanonicalSkinUndertone(raw.undertone)) {
+      throw new TypeError(`Invalid avatar skinDetails.undertone "${String(raw.undertone)}"`);
+    }
+    result.undertone = raw.undertone;
+  }
+  if (raw.freckles !== undefined) {
+    result.freckles = strictUnitNumber(raw.freckles, 'skinDetails.freckles');
+  }
+  if (raw.lipTintHex !== undefined) {
+    result.lipTintHex = color(raw.lipTintHex);
+  }
+  if (raw.lipTintStrength !== undefined) {
+    result.lipTintStrength = strictUnitNumber(raw.lipTintStrength, 'skinDetails.lipTintStrength');
+  }
+  if (raw.eyeAccentStrength !== undefined) {
+    result.eyeAccentStrength = strictUnitNumber(raw.eyeAccentStrength, 'skinDetails.eyeAccentStrength');
+  }
+  if (raw.blushStrength !== undefined) {
+    result.blushStrength = strictUnitNumber(raw.blushStrength, 'skinDetails.blushStrength');
+  }
+  if (raw.facialMark !== undefined) {
+    if (!isCanonicalFacialMark(raw.facialMark)) {
+      throw new TypeError(`Invalid avatar skinDetails.facialMark "${String(raw.facialMark)}"`);
+    }
+    result.facialMark = raw.facialMark;
+  }
+  return result;
+}
 
 /**
  * Strictly validate and return a detached v1.0.0 AvatarRecipe.
@@ -453,8 +764,28 @@ export function parseAvatarRecipe(raw: unknown): AvatarRecipe {
     if (!name || [...name].length > 64) throw new RangeError('Invalid avatar displayName length');
     recipe.displayName = name;
   }
+  if (raw.bodyType !== undefined) {
+    if (!isCanonicalBodyType(raw.bodyType)) {
+      throw new TypeError(`Invalid avatar bodyType "${String(raw.bodyType)}"`);
+    }
+    recipe.bodyType = raw.bodyType;
+  }
+  if (raw.presetId !== undefined) {
+    if (typeof raw.presetId !== 'string') throw new TypeError('Invalid avatar presetId');
+    const presetId = raw.presetId;
+    if (!presetId || [...presetId].length > 64) {
+      throw new RangeError('Invalid avatar presetId length');
+    }
+    recipe.presetId = presetId;
+  }
   if (raw.heroAssetId !== undefined) {
     recipe.heroAssetId = requiredString(raw.heroAssetId, 'heroAssetId');
+  }
+  if (raw.faceFeatures !== undefined) {
+    recipe.faceFeatures = parseFaceFeaturesStrict(raw.faceFeatures);
+  }
+  if (raw.skinDetails !== undefined) {
+    recipe.skinDetails = parseSkinDetailsStrict(raw.skinDetails);
   }
   if (baked !== undefined) {
     if (!isRecord(baked)) throw new TypeError('Invalid avatar bakedAsset');

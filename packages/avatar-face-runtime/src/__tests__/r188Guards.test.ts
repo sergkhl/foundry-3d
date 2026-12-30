@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import * as avatarRuntime from '../index.ts';
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(THIS_DIR, '../../../..');
@@ -203,14 +204,16 @@ describe('Three.js r188 & single-version hygiene static source guards', () => {
     expect(violations).toEqual([]);
   });
 
-  it('forbids deleted legacy migration and Mixamo symbols (MIXAMO_TO_VRM_CORE, migrateAvatarRecipe, mpfb2_anny_hm08)', () => {
+  it('forbids deleted legacy migration, alias, and Mixamo symbols (MIXAMO_TO_VRM_CORE, migrateAvatarRecipe, mpfb2_anny_hm08, bakeAvatarToTwoDrawCalls)', () => {
     const violations: string[] = [];
     for (const file of SOURCE_FILES) {
-      const match = file.code.match(/\b(?:MIXAMO_TO_VRM_CORE|migrateAvatarRecipe|mpfb2_anny_hm08)\b/);
+      const match = file.code.match(/\b(?:MIXAMO_TO_VRM_CORE|migrateAvatarRecipe|mpfb2_anny_hm08|bakeAvatarToTwoDrawCalls)\b/);
       if (match) {
         violations.push(`${file.relPath}: ${match[0]}`);
       }
     }
     expect(violations).toEqual([]);
+    expect('bakeAvatarToTwoDrawCalls' in avatarRuntime).toBe(false);
+    expect(typeof avatarRuntime.bakeAvatar).toBe('function');
   });
 });

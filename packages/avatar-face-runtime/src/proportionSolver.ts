@@ -1,6 +1,14 @@
 import { Bone, Matrix4, Object3D, Quaternion, Skeleton, SkinnedMesh, Vector3 } from 'three/webgpu';
+import type { AvatarMaterial } from './avatarMaterialTsl.ts';
 import { DEFAULT_PROPORTIONS, sanitizeProportions, type AvatarBodyBones, type AvatarProportions } from './avatarRecipe.ts';
 import type { AvatarHairMaterial } from './hairMaterialTsl.ts';
+import {
+  ZERO_FACE_ELLIPSOID_DELTA, basisHandlesTrait, captureAvatarFaceEllipsoidRest,
+  computeRelocatedBoneInverses, registerTraitRelocationOwner, syncAvatarFaceEllipsoid,
+  updateRigRelocationState,
+  type AvatarTraitBasis, type FaceEllipsoidDelta, type TraitApplyResult,
+  type TraitRelocationCommitPayload, type TraitRelocationOwner,
+} from './traitBasis.ts';
 import { VrmCoreSolver } from './vrmCoreSolver.ts';
 
 export interface ProportionSolveResult {
@@ -15,26 +23,49 @@ export interface ProportionSolveResult {
 }
 
 export interface ProportionApplyOptions {
+  /** Live trait apply result from AvatarTraitApplier.applyPreview(); supplies deltas, face ellipsoid delta, and body-volume ownership. */
+  traitResult?: TraitApplyResult;
   jointPositionDeltas?: ReadonlyMap<string, readonly [number, number, number]>;
+  /** Bind-space Head Cel ellipsoid delta matching active F3DT facial sculpts. */
+  faceEllipsoidDelta?: FaceEllipsoidDelta;
+  /** Active F3DT trait basis handling vertex-space body volume (prevents muscle/weight bone double-dipping). */
+  traitBasis?: AvatarTraitBasis;
+  /** Explicitly toggle whether F3DT vertex deltas own muscle/weight volume (inferred when traitBasis or traitResult is supplied). */
+  traitBasisActive?: boolean;
   vrmSolver?: VrmCoreSolver;
   hairMaterials?: readonly AvatarHairMaterial[];
   baseHairCenter?: Vector3;
   baseHairRadii?: Vector3;
+  /** Head AvatarMaterial(s) whose Cel ellipsoid (uFaceCenter / uFaceRadii) stays synchronized with trait deltas. */
+  headMaterials?: readonly AvatarMaterial[];
+  baseFaceCenter?: Vector3;
+  baseFaceRadii?: Vector3;
 }
 
-export interface ProportionSolverOptions extends Omit<ProportionApplyOptions, 'jointPositionDeltas'> {
+export interface ProportionSolverOptions extends Omit<ProportionApplyOptions, 'jointPositionDeltas' | 'traitResult' | 'faceEllipsoidDelta'> {
   /** Canonical ground-to-crown height, in meters. */
   baseHeightM?: number;
   /** Distance down from the lowest toe/foot pivot to the sole, in meters. */
   soleOffsetY?: number;
   /** Optional unpruned Body if mounted outside the avatar's scene. */
   bodyMesh?: SkinnedMesh;
+  /** Optional explicit Skeleton when constructed from a VrmCoreSolver or bone map. */
+  skeleton?: Skeleton;
   hairCenter?: Vector3;
   hairRadii?: Vector3;
+  faceCenter?: Vector3;
+  faceRadii?: Vector3;
+}
+
+export interface ProportionResetOptions {
+  /** When true, also clears committed F3DT trait relocations and restores the pre-commit neutral bind pose. */
+  clearCommittedTraits?: boolean;
 }
 
 export type ProportionRig = Skeleton | Object3D | VrmCoreSolver | ReadonlyMap<string, Object3D>
   | Readonly<Record<string, Object3D>> | readonly Object3D[];
+
+const relocatableAnchor = /^(?:leftEye|rightEye|jaw|oralCavity|upperTeeth|lowerTeeth|tongue|Socket_.*)$/i;
 
 function rigNodes(source: ProportionRig): Map<string, Object3D> {
   const nodes = new Map<string, Object3D>();
@@ -47,11 +78,11 @@ function rigNodes(source: ProportionRig): Map<string, Object3D> {
   else if (source instanceof Object3D) source.traverse(add);
   else if (source instanceof Map) source.forEach((node, name) => nodes.set(name, node));
   else for (const [name, node] of Object.entries(source)) nodes.set(name, node);
-  // VRMC_vrm.humanoid omits twists and sockets. Their local offsets also
-  // follow the segment they are attached to. Leave prop and mesh TRS alone.
+  // VRMC_vrm.humanoid omits twists, oral anchors, and sockets. Their local offsets
+  // also follow the segment they are attached to. Leave prop and mesh TRS alone.
   const hips = nodes.get('hips');
   hips?.traverse(node => {
-    if (node instanceof Bone || node.name.endsWith('Twist') || node.name.startsWith('Socket_')) add(node);
+    if (node instanceof Bone || node.name.endsWith('Twist') || relocatableAnchor.test(node.name)) add(node);
   });
   return nodes;
 }
@@ -76,13 +107,13 @@ class RestBone {
   private readonly hadOwnUpdate: boolean;
   private parentFactor?: Vector3;
 
-  constructor(name: string, node: Object3D) {
+  constructor(name: string, node: Object3D, restPosition?: Vector3) {
     this.name = name;
     this.node = node;
-    this.position = node.position.clone();
+    this.position = (restPosition ?? node.position).clone();
     this.scale = node.scale.clone();
     this.rotation = node.quaternion.clone();
-    this.solved = this.position.clone();
+    this.solved = node.position.clone();
     this.update = node.updateMatrix;
     this.hadOwnUpdate = Object.hasOwn(node, 'updateMatrix');
   }
@@ -239,8 +270,16 @@ function soleSampler(mesh: SkinnedMesh | undefined, feet: readonly Object3D[]) {
   };
 }
 
-/** Construct once on the unanimated, world-aligned humanoid-rig-v1 bind pose. */
-export class AvatarProportionSolver {
+/**
+ * Construct once on the unanimated, world-aligned humanoid-rig-v1 bind pose.
+ *
+ * Acts as the single-owner relocation state machine for bones, sockets, inverse-bind
+ * matrices, and Head Cel ellipsoid uniforms across preview, CPU Commit Bake, subsequent
+ * proportion edits, and reset(). Enforces clean separation between skeletal proportion
+ * multipliers (`heightM`, `bodyBones`, `headScale`) and vertex-space `F3DT` body volume
+ * deltas (`muscle`, `weight`) so body volume is never double-dipped.
+ */
+export class AvatarProportionSolver implements TraitRelocationOwner {
   private readonly bones = new Map<string, RestBone>();
   private readonly byNode = new Map<Object3D, RestBone>();
   private readonly hips: Object3D;
@@ -254,12 +293,23 @@ export class AvatarProportionSolver {
   private readonly restHipsY: number;
   private readonly restLegLength: number;
   private readonly crownOffset: number;
-  private readonly skin?: { skeleton: Skeleton; bind: Matrix4[]; sculpted?: Matrix4[] };
+  private skin?: { skeleton: Skeleton; bind: readonly Matrix4[]; sculpted?: Matrix4[] };
   private readonly baseHairCenter?: Vector3;
   private readonly baseHairRadii?: Vector3;
+  private readonly baseFaceCenter?: Vector3;
+  private readonly baseFaceRadii?: Vector3;
   private readonly hairRest = new WeakMap<AvatarHairMaterial, { center: Vector3; radii: Vector3 }>();
   private hairMaterials?: readonly AvatarHairMaterial[];
+  private headMaterials?: readonly AvatarMaterial[];
   private vrmSolver?: VrmCoreSolver;
+  private traitBasis?: AvatarTraitBasis;
+  private explicitTraitBasisActive?: boolean;
+  private committedTraitDeltas = new Map<string, [number, number, number]>();
+  private committedFaceEllipsoidDelta: FaceEllipsoidDelta = ZERO_FACE_ELLIPSOID_DELTA;
+  private committedHandlesBodyVolume = false;
+  private hasCommittedTraits = false;
+  private lastProportions?: Partial<AvatarProportions>;
+  private lastApplyOptions?: ProportionApplyOptions;
 
   constructor(source: ProportionRig, options: ProportionSolverOptions = {}) {
     const nodes = rigNodes(source);
@@ -271,14 +321,46 @@ export class AvatarProportionSolver {
     this.baseHeightM = options.baseHeightM ?? DEFAULT_PROPORTIONS.heightM;
     this.baseHairCenter = (options.baseHairCenter ?? options.hairCenter)?.clone();
     this.baseHairRadii = (options.baseHairRadii ?? options.hairRadii)?.clone();
+    this.baseFaceCenter = (options.baseFaceCenter ?? options.faceCenter)?.clone();
+    this.baseFaceRadii = (options.baseFaceRadii ?? options.faceRadii)?.clone();
     this.hairMaterials = options.hairMaterials;
+    this.headMaterials = options.headMaterials;
+    this.traitBasis = options.traitBasis;
+    this.explicitTraitBasisActive = options.traitBasisActive;
     for (const material of this.hairMaterials ?? []) this.captureHair(material);
+    for (const material of this.headMaterials ?? []) {
+      captureAvatarFaceEllipsoidRest(material, this.baseFaceCenter, this.baseFaceRadii);
+    }
+    const scene = source instanceof Object3D && source !== hips ? source : hips.parent?.parent ?? hips.parent;
+    const body = options.bodyMesh ?? findBody(scene, hips);
+    const skeleton = options.skeleton ?? (source instanceof Skeleton ? source : body?.skeleton);
+
+    const trackedNodes: Object3D[] = [];
+    for (const [name, node] of nodes) {
+      if (name === 'root' || !hips.getObjectById(node.id)) continue;
+      if (!(node instanceof Bone) && !spine.test(name) && !segment.test(name) && !finger.test(name)
+        && !relocatableAnchor.test(name)) continue;
+      trackedNodes.push(node);
+    }
+    const reg = registerTraitRelocationOwner(hips, this, skeleton, trackedNodes);
+    if (skeleton) {
+      this.skin = { skeleton, bind: reg.restBoneInverses ?? skeleton.boneInverses };
+    }
+    if (reg.phase === 'committed') {
+      this.hasCommittedTraits = true;
+      this.committedTraitDeltas = new Map(
+        Array.from(reg.committedJointPositionDeltas ?? [], ([k, v]) => [k, [v[0], v[1], v[2]]] as const),
+      );
+      this.committedFaceEllipsoidDelta = reg.committedFaceEllipsoidDelta;
+      this.committedHandlesBodyVolume = reg.committedHandlesBodyVolume;
+    }
+
     hips.updateWorldMatrix(true, true);
     for (const [name, node] of nodes) {
       if (this.byNode.has(node) || name === 'root' || !hips.getObjectById(node.id)) continue;
       if (!(node instanceof Bone) && !spine.test(name) && !segment.test(name) && !finger.test(name)
-        && !/^(leftEye|rightEye|jaw|Socket_.*)$/.test(name)) continue;
-      const bone = new RestBone(name, node);
+        && !relocatableAnchor.test(name)) continue;
+      const bone = new RestBone(name, node, reg.restPositions.get(node));
       this.bones.set(name, bone);
       this.byNode.set(node, bone);
     }
@@ -298,14 +380,30 @@ export class AvatarProportionSolver {
     if (!Number.isFinite(offset) || !Number.isFinite(this.baseHeightM) || this.baseHeightM <= 0) {
       throw new RangeError('Invalid avatar baseHeightM or soleOffsetY');
     }
-    const scene = source instanceof Object3D && source !== hips ? source : hips.parent?.parent ?? hips.parent;
-    const body = options.bodyMesh ?? findBody(scene, hips);
-    const skeleton = source instanceof Skeleton ? source : body?.skeleton;
-    if (skeleton) this.skin = { skeleton, bind: skeleton.boneInverses };
     const sample = options.soleOffsetY === undefined ? soleSampler(body, this.feet) : undefined;
     this.soleY = sample ?? (height => this.lowestFoot() - offset * height);
     this.restSoleY = this.soleY(1);
     this.crownOffset = this.baseHeightM - (worldY(head) - this.restSoleY);
+  }
+
+  /** True when F3DT vertex deltas own body volume (suppressing skeletal muscle/weight double-dipping). */
+  get isTraitBasisActive(): boolean {
+    if (this.explicitTraitBasisActive !== undefined) return this.explicitTraitBasisActive;
+    if (this.committedHandlesBodyVolume) return true;
+    return Boolean(
+      this.traitBasis && (basisHandlesTrait(this.traitBasis, 'muscle') || basisHandlesTrait(this.traitBasis, 'weight')),
+    );
+  }
+
+  /** True after commitBakeTraits / commitTraitRelocation has locked trait relocations onto this rig. */
+  get hasCommittedTraitRelocation(): boolean {
+    return this.hasCommittedTraits;
+  }
+
+  /** Explicitly configure whether an F3DT trait basis handles muscle/weight body volume. */
+  setTraitBasisActive(active: boolean, basis?: AvatarTraitBasis): void {
+    this.explicitTraitBasisActive = active;
+    if (basis !== undefined) this.traitBasis = basis;
   }
 
   private lowestFoot(): number {
@@ -344,50 +442,149 @@ export class AvatarProportionSolver {
     }
   }
 
+  private syncHead(options: ProportionApplyOptions, faceDelta?: FaceEllipsoidDelta): void {
+    for (const material of this.headMaterials ?? []) {
+      syncAvatarFaceEllipsoid(
+        material,
+        faceDelta,
+        options.baseFaceCenter ?? this.baseFaceCenter,
+        options.baseFaceRadii ?? this.baseFaceRadii,
+      );
+    }
+  }
+
   /** Recenter each inverse bind on the sculpted pivot, then fit the skin
    * between the edited pivots. Moving only the child leaves parent-weighted
    * vertices at the old length, folding cuffs over wrists and ankles. Keep
    * this correction out of the animated hierarchy and shared source binds. */
-  private bindSkin(deltas?: ProportionApplyOptions['jointPositionDeltas']): void {
+  private bindSkin(deltas?: ReadonlyMap<string, readonly [number, number, number]>): void {
     if (!this.skin) return;
     const { skeleton, bind } = this.skin;
     if (!deltas?.size && skeleton.bones.every(b => (this.byNode.get(b)?.skinFit ?? identity).equals(identity))) {
-      skeleton.boneInverses = bind;
+      skeleton.boneInverses = bind as Matrix4[];
       return;
     }
     // Skeleton.clone can share inverses with a cached asset or another actor.
     const sculpted = this.skin.sculpted ??= bind.map(m => m.clone());
-    const translation = new Matrix4();
-    for (let i = 0; i < skeleton.bones.length; i++) {
-      const bone = skeleton.bones[i]!;
-      const inverse = sculpted[i]!.copy(bind[i]!);
-      if (deltas?.size) {
-        // The wire T-pose is world-aligned, so local translation deltas add.
-        let x = 0, y = 0, z = 0;
-        for (let node: Object3D | null = bone; node; node = node.parent) {
-          const joint = this.byNode.get(node);
-          const d = joint && deltas.get(joint.name);
-          if (d) { x += d[0]; y += d[1]; z += d[2]; }
-          if (node === this.hips) break;
-        }
-        inverse.multiply(translation.makeTranslation(-x, -y, -z));
+    skeleton.boneInverses = computeRelocatedBoneInverses(skeleton, {
+      baseInverses: bind,
+      targetInverses: sculpted,
+      jointDeltas: deltas,
+      getSkinFit: bone => this.byNode.get(bone)?.skinFit,
+      getNodeName: node => this.byNode.get(node)?.name,
+      stopAt: this.hips,
+    });
+  }
+
+  /** Apply committed trait relocations onto the neutral rest pose without adding proportion scales. */
+  private applyCommittedRestRelocation(): void {
+    let posed = false;
+    for (const bone of this.bones.values()) {
+      bone.live.copy(bone.node.quaternion);
+      posed ||= !bone.live.equals(bone.rotation);
+      bone.restore();
+      const delta = this.committedTraitDeltas.get(bone.name);
+      if (delta) {
+        bone.node.position.x += delta[0];
+        bone.node.position.y += delta[1];
+        bone.node.position.z += delta[2];
       }
-      const fit = this.byNode.get(bone)?.skinFit;
-      if (fit && !fit.equals(identity)) inverse.premultiply(fit);
+      bone.solved.copy(bone.node.position);
     }
-    skeleton.boneInverses = sculpted;
+    this.bindSkin(this.committedTraitDeltas.size > 0 ? this.committedTraitDeltas : undefined);
+    this.hips.updateWorldMatrix(true, true);
+    this.syncHair({});
+    this.syncHead({}, this.committedFaceEllipsoidDelta);
+    this.vrmSolver?.refreshRestPose();
+    if (posed) {
+      for (const bone of this.bones.values()) bone.node.quaternion.copy(bone.live);
+      this.hips.updateWorldMatrix(true, true);
+      this.vrmSolver?.reset();
+    }
+  }
+
+  /**
+   * Single-owner commit entrypoint invoked by commitBakeTraits() / bakeAvatar().
+   * Persists the committed trait deltas + ellipsoid delta and recomputes every bone,
+   * socket, inverse bind, and Cel ellipsoid ONCE from rest (never double-shifting).
+   */
+  commitTraitRelocation(payload: TraitRelocationCommitPayload, skeleton?: Skeleton): Matrix4[] | undefined {
+    if (skeleton && !this.skin) {
+      const reg = registerTraitRelocationOwner(this.hips, this, skeleton);
+      this.skin = { skeleton, bind: reg.restBoneInverses ?? skeleton.boneInverses };
+    }
+    this.committedTraitDeltas = new Map(
+      Array.from(payload.jointPositionDeltas, ([k, v]) => [k, [v[0], v[1], v[2]]] as const),
+    );
+    this.committedFaceEllipsoidDelta = payload.faceEllipsoidDelta;
+    this.committedHandlesBodyVolume = payload.handlesBodyVolume;
+    this.hasCommittedTraits = true;
+
+    if (this.lastProportions !== undefined) {
+      const prevOptions = this.lastApplyOptions ?? {};
+      this.apply(this.lastProportions, {
+        ...prevOptions,
+        traitResult: undefined,
+        jointPositionDeltas: this.committedTraitDeltas,
+        faceEllipsoidDelta: this.committedFaceEllipsoidDelta,
+        traitBasisActive: prevOptions.traitBasisActive ?? (this.committedHandlesBodyVolume || this.explicitTraitBasisActive),
+      });
+    } else {
+      this.applyCommittedRestRelocation();
+    }
+    updateRigRelocationState(
+      this.hips,
+      'committed',
+      this.committedTraitDeltas,
+      this.committedFaceEllipsoidDelta,
+      this.committedHandlesBodyVolume,
+    );
+    return this.skin?.skeleton.boneInverses;
+  }
+
+  /** Clear committed trait relocation ownership and return to the original pre-commit rest bind pose. */
+  clearCommittedTraitRelocation(): void {
+    this.reset({ clearCommittedTraits: true });
   }
 
   apply(proportions: Partial<AvatarProportions>, options: ProportionApplyOptions = {}): ProportionSolveResult {
-    if (options.jointPositionDeltas) for (const [name, d] of options.jointPositionDeltas) {
+    const explicitDeltas = options.jointPositionDeltas ?? options.traitResult?.jointPositionDeltas;
+    const activeDeltas = explicitDeltas !== undefined
+      ? explicitDeltas
+      : (this.hasCommittedTraits ? this.committedTraitDeltas : undefined);
+    if (activeDeltas) for (const [name, d] of activeDeltas) {
       if (!Number.isFinite(d[0]) || !Number.isFinite(d[1]) || !Number.isFinite(d[2])) {
         throw new RangeError('Invalid local joint delta for ' + name);
       }
     }
+    const activeFaceDelta = options.faceEllipsoidDelta
+      ?? options.traitResult?.faceEllipsoidDelta
+      ?? (this.hasCommittedTraits ? this.committedFaceEllipsoidDelta : ZERO_FACE_ELLIPSOID_DELTA);
+
+    if (options.traitBasis) this.traitBasis = options.traitBasis;
+    const activeBasis = options.traitBasis ?? this.traitBasis;
+    const bodyVolumeFromResult = options.traitResult?.handlesBodyVolume;
+    const explicitActive = options.traitBasisActive ?? this.explicitTraitBasisActive;
+    const muscleOwnedByF3dt = explicitActive !== undefined
+      ? explicitActive
+      : Boolean(
+        bodyVolumeFromResult || this.committedHandlesBodyVolume
+        || (activeBasis && basisHandlesTrait(activeBasis, 'muscle')),
+      );
+    const weightOwnedByF3dt = explicitActive !== undefined
+      ? explicitActive
+      : Boolean(
+        bodyVolumeFromResult || this.committedHandlesBodyVolume
+        || (activeBasis && basisHandlesTrait(activeBasis, 'weight')),
+      );
+
     const p = sanitizeProportions(proportions), shape = p.bodyBones;
     const heightRatio = p.heightM / this.baseHeightM;
     const leg = heightRatio * shape.legLength, torso = heightRatio * shape.torsoLength, arm = heightRatio * shape.armLength;
-    const muscle = p.muscle - DEFAULT_PROPORTIONS.muscle, weight = p.weight - DEFAULT_PROPORTIONS.weight;
+    // Separate skeletal proportion scaling from F3DT vertex volume: when F3DT handles
+    // muscle/weight deltas, do NOT double-apply skeletal muscle/weight thickness scaling.
+    const muscle = muscleOwnedByF3dt ? 0 : p.muscle - DEFAULT_PROPORTIONS.muscle;
+    const weight = weightOwnedByF3dt ? 0 : p.weight - DEFAULT_PROPORTIONS.weight;
     const cartoon = p.cartoon01 - DEFAULT_PROPORTIONS.cartoon01;
     const build = heightRatio * (1 + 0.14 * muscle + 0.24 * weight);
     const limb = heightRatio * shape.limbThickness * (1 + 0.24 * muscle + 0.18 * weight) * Math.exp(-0.1 * cartoon);
@@ -399,7 +596,7 @@ export class AvatarProportionSolver {
       bone.live.copy(node.quaternion);
       posed ||= !bone.live.equals(bone.rotation);
       bone.restore();
-      const delta = options.jointPositionDeltas?.get(name);
+      const delta = activeDeltas?.get(name);
       if (delta) {
         node.position.x += delta[0];
         node.position.y += delta[1];
@@ -436,7 +633,7 @@ export class AvatarProportionSolver {
         }
         case 'UpperLeg': {
           const knee = this.bones.get(name.replace('UpperLeg', 'LowerLeg'));
-          const kneeY = knee ? knee.position.y + (options.jointPositionDeltas?.get(knee.name)?.[1] ?? 0) : 0;
+          const kneeY = knee ? knee.position.y + (activeDeltas?.get(knee.name)?.[1] ?? 0) : 0;
           fitThigh(skinFit, pos.x, kneeY, heightRatio * profile.hipSpan, profile.hips[2], limb, leg);
           pos.multiplyScalar(heightRatio);
           pos.x *= profile.hipSpan;
@@ -459,7 +656,7 @@ export class AvatarProportionSolver {
           }
       }
     }
-    this.bindSkin(options.jointPositionDeltas);
+    this.bindSkin(activeDeltas);
     // Solve in a second pass because the skin palette can be in any order.
     for (const bone of this.bones.values()) {
       const { name, node, factor } = bone;
@@ -487,14 +684,35 @@ export class AvatarProportionSolver {
     };
     for (const bone of this.bones.values()) bone.solved.copy(bone.node.position);
     this.hairMaterials = options.hairMaterials ?? this.hairMaterials;
+    this.headMaterials = options.headMaterials ?? this.headMaterials;
     this.vrmSolver = options.vrmSolver ?? this.vrmSolver;
     this.syncHair(options);
+    this.syncHead(options, activeFaceDelta);
     this.vrmSolver?.refreshRestPose();
     if (posed) {
       for (const bone of this.bones.values()) bone.node.quaternion.copy(bone.live);
       this.hips.updateWorldMatrix(true, true);
       this.vrmSolver?.reset();
     }
+    this.lastProportions = { ...proportions, ...(proportions.bodyBones ? { bodyBones: { ...proportions.bodyBones } } : {}) };
+    this.lastApplyOptions = {
+      vrmSolver: this.vrmSolver,
+      hairMaterials: this.hairMaterials,
+      baseHairCenter: options.baseHairCenter,
+      baseHairRadii: options.baseHairRadii,
+      headMaterials: this.headMaterials,
+      baseFaceCenter: options.baseFaceCenter,
+      baseFaceRadii: options.baseFaceRadii,
+      traitBasis: activeBasis,
+      traitBasisActive: options.traitBasisActive,
+    };
+    updateRigRelocationState(
+      this.hips,
+      this.hasCommittedTraits ? 'committed' : (activeDeltas?.size ? 'preview' : 'neutral'),
+      activeDeltas,
+      activeFaceDelta,
+      muscleOwnedByF3dt || weightOwnedByF3dt,
+    );
     return result;
   }
 
@@ -504,12 +722,31 @@ export class AvatarProportionSolver {
     return bone && out.copy(bone.solved);
   }
 
-  /** Return to the exact original bind pose, including the original matrix composers. */
-  reset(): void {
+  /**
+   * Return skeletal proportions and matrix composers to neutral rest.
+   * When committed F3DT trait relocations are active, preserves committed eye, jaw, socket,
+   * inverse-bind, and Cel ellipsoid relocations unless `{ clearCommittedTraits: true }` is passed.
+   */
+  reset(options: ProportionResetOptions = {}): void {
+    this.lastProportions = undefined;
+    this.lastApplyOptions = undefined;
+    if (options.clearCommittedTraits) {
+      this.committedTraitDeltas.clear();
+      this.committedFaceEllipsoidDelta = ZERO_FACE_ELLIPSOID_DELTA;
+      this.committedHandlesBodyVolume = false;
+      this.hasCommittedTraits = false;
+      updateRigRelocationState(this.hips, 'neutral');
+    }
+    if (this.hasCommittedTraits) {
+      this.applyCommittedRestRelocation();
+      return;
+    }
     for (const bone of this.bones.values()) bone.restore();
     this.bindSkin();
     this.hips.updateWorldMatrix(true, true);
     this.syncHair({});
+    this.syncHead({}, ZERO_FACE_ELLIPSOID_DELTA);
     this.vrmSolver?.refreshRestPose();
+    updateRigRelocationState(this.hips, 'neutral');
   }
 }

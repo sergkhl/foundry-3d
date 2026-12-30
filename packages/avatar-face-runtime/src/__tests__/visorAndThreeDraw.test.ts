@@ -8,11 +8,12 @@ import {
   type Light, type Material, type Node,
 } from 'three/webgpu';
 import { lights, uniform } from 'three/tsl';
+import * as runtimeExports from '../index.ts';
 import {
   ARKIT_NAMES, AvatarHairMaterial, AvatarLiveRig, AvatarMaterial, AvatarVisorMaterial,
   CANONICAL_HAIR_MODES, CANONICAL_HEAD_ACCESSORY_IDS, DEFAULT_AVATAR_RECIPE, DEFAULT_HAIR_MODE,
   DEFAULT_VISOR_OPACITY, VISOR_OPACITY_MAX, VISOR_OPACITY_MIN,
-  bakeAvatar, bakeAvatarToTwoDrawCalls, bindPortraitBust, createAvatarHairMaterial,
+  bakeAvatar, bindPortraitBust, createAvatarHairMaterial,
   createAvatarMaterial, createAvatarVisorMaterial, createRigidSocketBatch, isCanonicalHairMode,
   isCanonicalHeadAccessoryId, parseAvatarRecipe, resolveHairClearanceOffset, setHairHatTuck,
   type PortraitBindingHints, type PortraitGltfSource,
@@ -181,7 +182,8 @@ describe('AvatarVisorMaterial (Electrochromic TSL HUD Visor)', () => {
 
 describe('Native 3-draw card commit bake, hatTuck, and clearance offsets', () => {
   it('commits alpha-tested hair cards as draw 3 with hatTuck preserved vs 2-draw opaque cel bake', () => {
-    expect(bakeAvatar).toBe(bakeAvatarToTwoDrawCalls);
+    expect('bakeAvatarToTwoDrawCalls' in runtimeExports).toBe(false);
+    expect(typeof bakeAvatar).toBe('function');
     const skeleton = makeSkeleton('hips', 'head');
     const body = makeSkinned(skeleton, { triangles: 2 });
     const head = makeSkinned(skeleton, { triangles: 1, head: true });

@@ -5,9 +5,13 @@
 // Usage:
 //   node scripts/release-tag.mjs v0.2.0 [--dry-run] [--run-checks]
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  assertNoTrackedLocalAssetsConfig,
+  validatePublicCatalogBoundary,
+} from '../contracts/check-contracts.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, '..');
@@ -95,8 +99,20 @@ function verifyBuiltDistDirs() {
   }
 }
 
+function verifyPublicPrivacyBoundary() {
+  assertNoTrackedLocalAssetsConfig(REPO_ROOT);
+  const catalogPath = resolve(REPO_ROOT, 'assets-library/catalog.json');
+  if (!existsSync(catalogPath)) {
+    throw new Error('Missing required public catalog: assets-library/catalog.json');
+  }
+  const catalog = JSON.parse(readFileSync(catalogPath, 'utf8'));
+  validatePublicCatalogBoundary(catalog, 'assets-library/catalog.json');
+}
+
 function main() {
   const { tag, dryRun, runChecks } = parseArgs(process.argv.slice(2));
+
+  verifyPublicPrivacyBoundary();
 
   if (tagExists(tag)) {
     throw new Error(`Refusing to move or overwrite existing git tag "${tag}".`);

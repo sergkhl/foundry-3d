@@ -106,132 +106,15 @@ SOCKET_PARENTS = {
     "Socket_RightHand": "rightHand",
 }
 
-# Legacy Mixamo aliases. Keep the wire names (including the namespace) as keys.
-# fmt: off
-MIXAMO_TO_VRM_CORE = {
-    "mixamorig:Root": "root",
-    "mixamorig:Hips": "hips",
-    "mixamorig:Spine": "spine", "mixamorig:Spine1": "chest", "mixamorig:Spine2": "upperChest",
-    "mixamorig:Neck": "neck", "mixamorig:Head": "head", "mixamorig:Jaw": "jaw",
-    **{
-        f"mixamorig:{side.title()}{src}": side + dst
-        for side in SIDES
-        for src, dst in zip(
-            ("Eye", "Shoulder", "Arm", "ForeArm", "Hand", "UpLeg", "Leg", "Foot", "ToeBase"),
-            ("Eye", *ARM, *LEG), strict=True,
-        )
-    },
-    **{
-        f"mixamorig:{side.title()}Hand{src}{i}": side + finger + part
-        for side in SIDES
-        for src, finger in zip(("Thumb", "Index", "Middle", "Ring", "Pinky"), FINGERS, strict=True)
-        for i, part in enumerate(_phalanges(finger), 1)
-    },
-}
-# fmt: on
-
-GAME_ENGINE_TO_VRM_CORE = {
-    "Root": "root",
-    "pelvis": "hips",
-    "spine_01": "spine",
-    "spine_02": "chest",
-    "spine_03": "upperChest",
-    "neck_01": "neck",
-    "head": "head",
-    "jaw": "jaw",
-}
-DEFAULT_TO_VRM_CORE = {
-    "root": "hips",
-    "spine04": "spine",
-    "spine02": "chest",
-    "spine01": "upperChest",
-    "neck01": "neck",
-    "head": "head",
-    "jaw": "jaw",
-}
-for _side in SIDES:
-    _suffix = _side[0]
-    for _src, _dst in zip(
-        ("eye", "clavicle", "upperarm", "lowerarm", "hand", "thigh", "calf", "foot", "ball"),
-        ("Eye", *ARM, *LEG),
-        strict=True,
-    ):
-        GAME_ENGINE_TO_VRM_CORE[f"{_src}_{_suffix}"] = _side + _dst
-    for _src, _dst in zip(
-        (
-            "eye",
-            "clavicle",
-            "upperarm01",
-            "lowerarm01",
-            "wrist",
-            "upperleg01",
-            "lowerleg01",
-            "foot",
-            "toe2-1",
-        ),
-        ("Eye", *ARM, *LEG),
-        strict=True,
-    ):
-        DEFAULT_TO_VRM_CORE[f"{_src}.{_suffix.upper()}"] = _side + _dst
-    for _digit, _finger in enumerate(FINGERS, 1):
-        for _j, _part in enumerate(_phalanges(_finger), 1):
-            _name = _side + _finger + _part
-            _src = "pinky" if _finger == "Little" else _finger.lower()
-            GAME_ENGINE_TO_VRM_CORE[f"{_src}_{_j:02d}_{_suffix}"] = _name
-            DEFAULT_TO_VRM_CORE[f"finger{_digit}-{_j}.{_suffix.upper()}"] = _name
-
 CANONICAL = {name: name for name in (*BASE_CORE, "jaw", *TWIST_NAMES)}
-RIG_MAPS = {
-    "game_engine": GAME_ENGINE_TO_VRM_CORE,
-    "default": DEFAULT_TO_VRM_CORE,
-    "mixamo": MIXAMO_TO_VRM_CORE,
-    "vrm": CANONICAL,
-}
+RIG_MAPS = {"vrm": CANONICAL}
 
 
 def _mapping(names, rig_type):
-    if rig_type == "auto":
-        if "hips" in names:
-            rig_type = "vrm"
-        elif "pelvis" in names:
-            rig_type = "game_engine"
-        elif "spine05" in names or "upperarm01.L" in names:
-            rig_type = "default"
-        elif "mixamorig:Hips" in names:
-            rig_type = "mixamo"
-        else:
-            rig_type = "vrm"
-    return rig_type, {**CANONICAL, **RIG_MAPS[rig_type]}
-
-
-def _default_helper(name):
-    """Fold MPFB default's split limbs and face controls into rigid core regions."""
-    trunk = {"neck02": "neck", "neck03": "neck", "spine05": "spine", "spine03": "chest"}
-    if name in trunk:
-        return trunk[name]
-    stem, _, suffix = name.partition(".")
-    if stem.startswith(("special", "oculi", "levator", "temporalis", "risorius", "oris", "orbicularis")):
-        return "head"
-    if stem.startswith("tongue"):
-        return "jaw"
-    if suffix not in ("L", "R"):
-        return None
-    side = "left" if suffix == "L" else "right"
-    if stem.startswith("toe"):
-        return side + "Toes"
-    if stem.startswith("metacarpal"):
-        return side + "Hand"
-    if stem == "breast":
-        return "upperChest"
-    if stem == "pelvis":
-        return "hips"
-    return {
-        "shoulder01": side + "Shoulder",
-        "upperarm02": side + "UpperArm",
-        "lowerarm02": side + "LowerArm",
-        "upperleg02": side + "UpperLeg",
-        "lowerleg02": side + "LowerLeg",
-    }.get(stem)
+    del names
+    if rig_type in ("auto", "vrm"):
+        return "vrm", dict(CANONICAL)
+    raise ValueError(f"Unsupported rig_type {rig_type!r}; only canonical VRM-Core ('vrm' or 'auto') is supported")
 
 
 def _translation(position):
@@ -351,21 +234,109 @@ def top_four(weights):
     return indices.astype(np.uint16), (values / totals).astype(np.float32)
 
 
+TWIST_LIMB_SEGMENTS = tuple(
+    (side + part, side + part + "Twist", side + end)
+    for side in SIDES
+    for part, end in (
+        ("UpperArm", "LowerArm"),
+        ("LowerArm", "Hand"),
+        ("UpperLeg", "LowerLeg"),
+        ("LowerLeg", "Foot"),
+    )
+)
+
+
+def smoothstep_ramp(start: float, end: float, value):
+    """Cubic Hermite smoothstep ramp clamped to [0, 1] across [start, end]."""
+    t = np.clip((value - start) / (end - start), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def distribute_limb_twist_weights(
+    points,
+    weights,
+    names,
+    pivots,
+    *,
+    segments=None,
+    hinge_taper: bool = False,
+    preserve_existing: bool = False,
+    strict_axis: bool = False,
+):
+    """Shared twist-weight synthesis along canonical limb segments.
+
+    Used by both VRM-Core normalization (arm roll synthesis) and offline PIS
+    weight refinement (hinge-tapered upper/lower arm and leg roll priors).
+    """
+    name_to_idx = {name: idx for idx, name in enumerate(names)}
+    out = np.asarray(weights, float).copy()
+    pts = np.asarray(points, float)
+    pairs = TWIST_LIMB_SEGMENTS if segments is None else segments
+
+    shared_thighs = None
+    if hinge_taper:
+        # Where the two thighs meet, hips + two thighs + two rolls would
+        # exceed the four-influence limit. Deferring both rolls there
+        # prevents top-four truncation from favouring one side of the midline.
+        shared_thighs = np.ones(len(pts), bool)
+        for limb in ("leftUpperLeg", "rightUpperLeg"):
+            cols = [name_to_idx[n] for n in (limb, limb + "Twist") if n in name_to_idx]
+            if cols:
+                shared_thighs &= out[:, cols].sum(axis=1) > 0
+            else:
+                shared_thighs[:] = False
+
+    axis_eps = 1e-10 if strict_axis else 1e-14
+    for parent, twist, child in pairs:
+        if parent not in name_to_idx or twist not in name_to_idx or child not in name_to_idx:
+            continue
+        i, j = name_to_idx[parent], name_to_idx[twist]
+        p_start = pivots[parent] if isinstance(pivots, dict) else pivots[i]
+        p_end = pivots[child] if isinstance(pivots, dict) else pivots[name_to_idx[child]]
+        axis = p_end - p_start
+        axis_sq = float(np.dot(axis, axis))
+        if axis_sq < axis_eps:
+            if strict_axis:
+                raise ValueError(f"Degenerate limb {parent}")
+            continue
+        if preserve_existing and np.any(out[:, j]):
+            continue
+        t = np.clip(((pts - p_start) @ axis) / axis_sq, 0.0, 1.0)
+        if hinge_taper:
+            if "Upper" in parent:
+                fraction = 0.16 * np.sin(np.pi * t) ** 2
+                if parent.endswith("UpperLeg") and shared_thighs is not None:
+                    fraction[shared_thighs] = 0.0
+            else:
+                fraction = smoothstep_ramp(0.10, 0.76, t)
+        else:
+            fraction = smoothstep_ramp(0.0, 1.0, t)
+        mass = out[:, i] + out[:, j]
+        out[:, j] = mass * fraction
+        out[:, i] = mass - out[:, j]
+    return out
+
+
 def synthesize_twist_weights(points, weights, names, pivots):
     """Split arm influence along the actual limb, with a cubic smoothstep ramp."""
-    out = weights.copy()
-    for cfg in TWIST_BONES:
-        parent = cfg["parent"]
-        child = parent.replace("LowerArm", "Hand").replace("UpperArm", "LowerArm")
-        axis = pivots[child] - pivots[parent]
-        if np.dot(axis, axis) < 1e-10:
-            raise ValueError(f"Degenerate limb {parent}")
-        t = np.clip(((points - pivots[parent]) @ axis) / (axis @ axis), 0, 1)
-        t = t * t * (3 - 2 * t)
-        i, j = names.index(parent), names.index(cfg["name"])
-        if not np.any(out[:, j]):
-            out[:, j] = out[:, i] * t
-            out[:, i] -= out[:, j]
+    segments = tuple(
+        (
+            cfg["parent"],
+            cfg["name"],
+            cfg["parent"].replace("LowerArm", "Hand").replace("UpperArm", "LowerArm"),
+        )
+        for cfg in TWIST_BONES
+    )
+    out = distribute_limb_twist_weights(
+        points,
+        weights,
+        names,
+        pivots,
+        segments=segments,
+        hinge_taper=False,
+        preserve_existing=True,
+        strict_axis=True,
+    )
     return top_four(out)
 
 
@@ -384,13 +355,7 @@ def _source_nodes(data, world, rig_type):
                 raise ValueError(f"Cannot skin an unknown rigid socket {original}")
             redirects[i] = SOCKET_PARENTS[original]
             continue
-        name = by_id.get(i, aliases.get(original))
-        if name is None and rig_type == "default":
-            dest = _default_helper(original)
-            if dest:
-                redirects[i] = dest
-                continue
-        name = name or original
+        name = by_id.get(i, aliases.get(original)) or original
         if name in ids:
             raise ValueError(f"Ambiguous joint {name}, expected one shared humanoid")
         ids[name] = i
@@ -399,8 +364,7 @@ def _source_nodes(data, world, rig_type):
     if missing:
         raise ValueError(f"Missing core joints: {sorted(missing)}")
     height = pivots["head"][1] - min(pivots[s + "Foot"][1] for s in SIDES)
-    # Standard MPFB game_engine and Mixamo have no eye pivots. Prefer real,
-    # fitted eye joints when supplied. The fallback is scaled to head height.
+    # Prefer real, fitted eye joints when supplied. The fallback is scaled to head height.
     sign = 1 if pivots["leftUpperArm"][0] > pivots["rightUpperArm"][0] else -1
     for s, side in zip((1, -1), SIDES, strict=True):
         pivots.setdefault(

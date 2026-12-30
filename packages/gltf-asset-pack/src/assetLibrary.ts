@@ -1,10 +1,14 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, delimiter as PATH_DELIMITER, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export type AssetCategory = 'base' | 'wearable' | 'tutor';
 export type AssetTier = 'source' | 'desktop' | 'mobile' | 'shared';
+export type AssetVisibility = 'public' | 'private';
+
+export const LOCAL_ASSETS_CONFIG_FILENAME = '.foundry-assets.local.json';
+export const DEFAULT_PUBLIC_ROOT_ID = 'foundry-public';
 
 export interface AssetFileEntry {
   role: string;
@@ -23,6 +27,8 @@ export interface AssetLibraryEntry {
   description: string;
   source?: string;
   r2Prefix?: string;
+  visibility?: AssetVisibility;
+  rootId?: string;
   files: AssetFileEntry[];
   metadata?: Record<string, unknown>;
 }
@@ -30,7 +36,61 @@ export interface AssetLibraryEntry {
 export interface SharedAssetCatalog {
   schemaVersion: '1.0.0';
   updatedAt: string;
+  rootId?: string;
+  visibility?: AssetVisibility;
   assets: Record<string, AssetLibraryEntry>;
+}
+
+export interface AssetRootInput {
+  id?: string;
+  path: string;
+  visibility?: AssetVisibility;
+}
+
+export interface LocalAssetsConfig {
+  roots?: AssetRootInput[];
+  dirs?: string[];
+  includeDefault?: boolean;
+}
+
+export interface ResolveRootsOptions {
+  assetsDir?: string;
+  assetsDirs?: readonly (string | AssetRootInput)[];
+  env?: Record<string, string | undefined>;
+  searchRoot?: string;
+  includeDefault?: boolean;
+  delimiter?: string;
+}
+
+export interface LoadedAssetRoot {
+  rootId: string;
+  assetsDir: string;
+  catalogPath: string;
+  visibility: AssetVisibility;
+  catalog: SharedAssetCatalog;
+}
+
+export interface LayeredAssetEntry {
+  assetId: string;
+  scopedId: string;
+  rootId: string;
+  assetsDir: string;
+  visibility: AssetVisibility;
+  entry: AssetLibraryEntry;
+}
+
+export interface LayeredAssetCatalog {
+  roots: LoadedAssetRoot[];
+  assets: Record<string, LayeredAssetEntry>;
+  scopedAssets: Record<string, LayeredAssetEntry>;
+}
+
+export interface ResolveAssetEntryOptions {
+  assetsDir?: string;
+  assetsDirs?: readonly (string | AssetRootInput)[];
+  env?: Record<string, string | undefined>;
+  searchRoot?: string;
+  includeDefault?: boolean;
 }
 
 export interface ResolvedAssetFile {
@@ -43,6 +103,10 @@ export interface ResolvedAssetFile {
   tier?: AssetTier;
   verified: boolean;
   usedLegacyFallback: boolean;
+  rootId?: string;
+  scopedId?: string;
+  visibility?: AssetVisibility;
+  assetsDir?: string;
   entry?: AssetLibraryEntry;
   file?: AssetFileEntry;
 }
@@ -78,11 +142,21 @@ export interface CatalogVerificationReport {
 
 export interface ResolveAssetOptions {
   assetsDir?: string;
+  assetsDirs?: readonly (string | AssetRootInput)[];
   env?: Record<string, string | undefined>;
+  searchRoot?: string;
+  includeDefault?: boolean;
   tier?: AssetTier;
   verifyChecksum?: boolean;
   legacyFallbackPath?: string;
   onWarning?: (message: string) => void;
+}
+
+interface ResolvedRootConfig {
+  path: string;
+  id?: string;
+  visibility?: AssetVisibility;
+  isDefaultWorkspace: boolean;
 }
 
 const ASSET_ID_RE = /^[a-z0-9][a-z0-9-]*$/;
@@ -104,8 +178,18 @@ const VALID_TIERS: ReadonlySet<string> = new Set<AssetTier>([
   'mobile',
   'shared',
 ]);
+const VALID_VISIBILITIES: ReadonlySet<string> = new Set<AssetVisibility>([
+  'public',
+  'private',
+]);
 
-const ROOT_ALLOWED_KEYS = new Set(['schemaVersion', 'updatedAt', 'assets']);
+const ROOT_ALLOWED_KEYS = new Set([
+  'schemaVersion',
+  'updatedAt',
+  'rootId',
+  'visibility',
+  'assets',
+]);
 const ENTRY_ALLOWED_KEYS = new Set([
   'id',
   'category',
@@ -114,6 +198,8 @@ const ENTRY_ALLOWED_KEYS = new Set([
   'description',
   'source',
   'r2Prefix',
+  'visibility',
+  'rootId',
   'files',
   'metadata',
 ]);
@@ -125,6 +211,8 @@ const FILE_ALLOWED_KEYS = new Set([
   'tier',
   'optional',
 ]);
+const LOCAL_CONFIG_ALLOWED_KEYS = new Set(['roots', 'dirs', 'includeDefault']);
+const LOCAL_ROOT_ALLOWED_KEYS = new Set(['id', 'path', 'visibility']);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -140,6 +228,20 @@ function assertAllowedKeys(
       throw new Error(`Unexpected property "${key}" in ${context}`);
     }
   }
+}
+
+function assertValidRootId(value: unknown, context: string): string {
+  if (typeof value !== 'string' || !ASSET_ID_RE.test(value)) {
+    throw new Error(`${context} must match ^[a-z0-9][a-z0-9-]*$`);
+  }
+  return value;
+}
+
+function assertValidVisibility(value: unknown, context: string): AssetVisibility {
+  if (typeof value !== 'string' || !VALID_VISIBILITIES.has(value)) {
+    throw new Error(`${context} must be "public" or "private"`);
+  }
+  return value as AssetVisibility;
 }
 
 function assertRelativePosixPath(filePath: unknown, context: string): string {
@@ -172,7 +274,13 @@ function resolveSafeChildPath(baseDir: string, relativePosixPath: string): strin
   const normalizedBase = resolve(baseDir);
   const candidate = resolve(normalizedBase, relativePosixPath);
   const rel = relative(normalizedBase, candidate);
-  if (rel.length === 0 || rel === '..' || rel.startsWith(`..${'/'.repeat(1)}`) || rel.startsWith('..\\') || isAbsolute(rel)) {
+  if (
+    rel.length === 0 ||
+    rel === '..' ||
+    rel.startsWith('../') ||
+    rel.startsWith('..\\') ||
+    isAbsolute(rel)
+  ) {
     throw new Error(
       `Resolved asset path "${relativePosixPath}" escapes assets directory "${normalizedBase}"`,
     );
@@ -186,9 +294,275 @@ function resolveSafeChildPath(baseDir: string, relativePosixPath: string): strin
   return candidate;
 }
 
+function defaultWorkspaceAssetsDir(): string {
+  const moduleDir = dirname(fileURLToPath(import.meta.url));
+  return resolve(moduleDir, '../../../assets-library');
+}
+
+function slugifyRootId(dirPath: string, fallbackIndex: number): string {
+  const raw = basename(dirPath)
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .replace(/-{2,}/g, '-');
+  if (raw.length > 0 && ASSET_ID_RE.test(raw)) {
+    return raw;
+  }
+  return `root-${fallbackIndex}`;
+}
+
+function splitEnvDirs(raw: string, delimiter: string): string[] {
+  return raw
+    .split(delimiter)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+}
+
+function parseLocalAssetsConfigFile(configPath: string): {
+  configs: ResolvedRootConfig[];
+  includeDefault: boolean;
+} {
+  const rawText = readFileSync(configPath, 'utf8');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (err) {
+    throw new Error(
+      `Failed to parse JSON in "${configPath}": ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (!isPlainObject(parsed)) {
+    throw new Error(`Local assets config "${configPath}" must be a JSON object`);
+  }
+  assertAllowedKeys(parsed, LOCAL_CONFIG_ALLOWED_KEYS, configPath);
+
+  const hasRoots = parsed.roots !== undefined;
+  const hasDirs = parsed.dirs !== undefined;
+  if (!hasRoots && !hasDirs) {
+    throw new Error(`Local assets config "${configPath}" must define "roots" or "dirs"`);
+  }
+  if (hasRoots && hasDirs) {
+    throw new Error(`Local assets config "${configPath}" must not define both "roots" and "dirs"`);
+  }
+
+  let includeDefault = false;
+  if (parsed.includeDefault !== undefined) {
+    if (typeof parsed.includeDefault !== 'boolean') {
+      throw new Error(`${configPath}.includeDefault must be a boolean`);
+    }
+    includeDefault = parsed.includeDefault;
+  }
+
+  const baseDir = dirname(configPath);
+  const defaultDir = defaultWorkspaceAssetsDir();
+  const configs: ResolvedRootConfig[] = [];
+
+  if (hasRoots) {
+    if (!Array.isArray(parsed.roots) || parsed.roots.length === 0) {
+      throw new Error(`${configPath}.roots must be a non-empty array`);
+    }
+    for (let i = 0; i < parsed.roots.length; i++) {
+      const item = parsed.roots[i];
+      const ctx = `${configPath}.roots[${i}]`;
+      if (!isPlainObject(item)) {
+        throw new Error(`${ctx} must be an object`);
+      }
+      assertAllowedKeys(item, LOCAL_ROOT_ALLOWED_KEYS, ctx);
+      if (typeof item.path !== 'string' || item.path.trim().length === 0) {
+        throw new Error(`${ctx}.path must be a non-empty string`);
+      }
+      const resolvedPath = resolve(baseDir, item.path.trim());
+      const entry: ResolvedRootConfig = {
+        path: resolvedPath,
+        isDefaultWorkspace: resolvedPath === defaultDir,
+      };
+      if (item.id !== undefined) {
+        entry.id = assertValidRootId(item.id, `${ctx}.id`);
+      }
+      if (item.visibility !== undefined) {
+        entry.visibility = assertValidVisibility(item.visibility, `${ctx}.visibility`);
+      }
+      configs.push(entry);
+    }
+  } else {
+    if (!Array.isArray(parsed.dirs) || parsed.dirs.length === 0) {
+      throw new Error(`${configPath}.dirs must be a non-empty array`);
+    }
+    for (let i = 0; i < parsed.dirs.length; i++) {
+      const item = parsed.dirs[i];
+      if (typeof item !== 'string' || item.trim().length === 0) {
+        throw new Error(`${configPath}.dirs[${i}] must be a non-empty string`);
+      }
+      const resolvedPath = resolve(baseDir, item.trim());
+      configs.push({
+        path: resolvedPath,
+        isDefaultWorkspace: resolvedPath === defaultDir,
+      });
+    }
+  }
+
+  return { configs, includeDefault };
+}
+
+function deduplicateRootConfigs(configs: ResolvedRootConfig[]): ResolvedRootConfig[] {
+  const byPath = new Map<string, ResolvedRootConfig>();
+  const ordered: ResolvedRootConfig[] = [];
+  for (const cfg of configs) {
+    const existing = byPath.get(cfg.path);
+    if (!existing) {
+      const copy = { ...cfg };
+      byPath.set(cfg.path, copy);
+      ordered.push(copy);
+    } else {
+      // Fail-closed: if any reference marks the root private, keep it private.
+      if (cfg.visibility === 'private') {
+        existing.visibility = 'private';
+      }
+      if (existing.id === undefined && cfg.id !== undefined) {
+        existing.id = cfg.id;
+      }
+    }
+  }
+  return ordered;
+}
+
+function normalizeRootInput(item: string | AssetRootInput, context: string): ResolvedRootConfig {
+  const defaultDir = defaultWorkspaceAssetsDir();
+  if (typeof item === 'string') {
+    const trimmed = item.trim();
+    if (!trimmed) {
+      throw new Error(`${context} must be a non-empty path string`);
+    }
+    const resolvedPath = resolve(trimmed);
+    return {
+      path: resolvedPath,
+      isDefaultWorkspace: resolvedPath === defaultDir,
+    };
+  }
+  if (!isPlainObject(item)) {
+    throw new Error(`${context} must be a path string or root config object`);
+  }
+  assertAllowedKeys(item as unknown as Record<string, unknown>, LOCAL_ROOT_ALLOWED_KEYS, context);
+  if (typeof item.path !== 'string' || item.path.trim().length === 0) {
+    throw new Error(`${context}.path must be a non-empty string`);
+  }
+  const resolvedPath = resolve(item.path.trim());
+  const cfg: ResolvedRootConfig = {
+    path: resolvedPath,
+    isDefaultWorkspace: resolvedPath === defaultDir,
+  };
+  if (item.id !== undefined) {
+    cfg.id = assertValidRootId(item.id, `${context}.id`);
+  }
+  if (item.visibility !== undefined) {
+    cfg.visibility = assertValidVisibility(item.visibility, `${context}.visibility`);
+  }
+  return cfg;
+}
+
+function resolveAssetRootConfigs(options?: ResolveRootsOptions): ResolvedRootConfig[] {
+  const defaultDir = defaultWorkspaceAssetsDir();
+  const effectiveEnv = options?.env ?? process.env;
+  const delimiter = options?.delimiter ?? PATH_DELIMITER;
+  let includeDefault = options?.includeDefault === true;
+  let configs: ResolvedRootConfig[] | null = null;
+
+  if (options?.assetsDirs && options.assetsDirs.length > 0) {
+    configs = options.assetsDirs.map((item, idx) =>
+      normalizeRootInput(item, `assetsDirs[${idx}]`),
+    );
+  } else if (typeof options?.assetsDir === 'string' && options.assetsDir.trim().length > 0) {
+    const resolvedPath = resolve(options.assetsDir.trim());
+    configs = [
+      {
+        path: resolvedPath,
+        isDefaultWorkspace: resolvedPath === defaultDir,
+      },
+    ];
+  } else if (
+    typeof effectiveEnv.FOUNDRY_ASSETS_DIRS === 'string' &&
+    splitEnvDirs(effectiveEnv.FOUNDRY_ASSETS_DIRS, delimiter).length > 0
+  ) {
+    configs = splitEnvDirs(effectiveEnv.FOUNDRY_ASSETS_DIRS, delimiter).map((entry) => {
+      const resolvedPath = resolve(entry);
+      return {
+        path: resolvedPath,
+        isDefaultWorkspace: resolvedPath === defaultDir,
+      };
+    });
+  } else if (
+    typeof effectiveEnv.FOUNDRY_ASSETS_DIR === 'string' &&
+    effectiveEnv.FOUNDRY_ASSETS_DIR.trim().length > 0
+  ) {
+    const resolvedPath = resolve(effectiveEnv.FOUNDRY_ASSETS_DIR.trim());
+    configs = [
+      {
+        path: resolvedPath,
+        isDefaultWorkspace: resolvedPath === defaultDir,
+      },
+    ];
+  } else {
+    const searchDir = resolve(options?.searchRoot ?? process.cwd());
+    const localConfigPath = join(searchDir, LOCAL_ASSETS_CONFIG_FILENAME);
+    if (existsSync(localConfigPath)) {
+      const parsed = parseLocalAssetsConfigFile(localConfigPath);
+      configs = parsed.configs;
+      if (options?.includeDefault === undefined) {
+        includeDefault = parsed.includeDefault;
+      }
+    }
+  }
+
+  if (!configs || configs.length === 0) {
+    configs = [
+      {
+        path: defaultDir,
+        id: DEFAULT_PUBLIC_ROOT_ID,
+        visibility: 'public',
+        isDefaultWorkspace: true,
+      },
+    ];
+  } else if (includeDefault) {
+    configs = [
+      ...configs,
+      {
+        path: defaultDir,
+        id: DEFAULT_PUBLIC_ROOT_ID,
+        visibility: 'public',
+        isDefaultWorkspace: true,
+      },
+    ];
+  }
+
+  return deduplicateRootConfigs(configs);
+}
+
+/**
+ * Parses an optional `<rootId>:<assetId>` scoped asset reference.
+ */
+export function parseScopedAssetId(assetRef: string): { rootId?: string; assetId: string } {
+  if (typeof assetRef !== 'string' || assetRef.length === 0) {
+    throw new Error('Asset ID must be a non-empty string');
+  }
+  if (!assetRef.includes(':')) {
+    return { assetId: assetRef };
+  }
+  const parts = assetRef.split(':');
+  if (parts.length !== 2) {
+    throw new Error(`Invalid scoped asset reference "${assetRef}"; expected "<rootId>:<assetId>"`);
+  }
+  const [rootId, assetId] = parts as [string, string];
+  if (!ASSET_ID_RE.test(rootId) || !ASSET_ID_RE.test(assetId)) {
+    throw new Error(
+      `Invalid scoped asset reference "${assetRef}"; both rootId and assetId must match ^[a-z0-9][a-z0-9-]*$`,
+    );
+  }
+  return { rootId, assetId };
+}
+
 /**
  * Resolves the canonical shared asset library directory.
- * Precedence: explicitDir -> env.FOUNDRY_ASSETS_DIR -> <foundry-3d>/assets-library.
+ * Precedence: explicitDir -> first of env.FOUNDRY_ASSETS_DIRS -> env.FOUNDRY_ASSETS_DIR -> <foundry-3d>/assets-library.
  */
 export function resolveFoundryAssetsDir(
   explicitDir?: string,
@@ -198,12 +572,32 @@ export function resolveFoundryAssetsDir(
     return resolve(explicitDir.trim());
   }
   const effectiveEnv = env ?? process.env;
+  if (typeof effectiveEnv.FOUNDRY_ASSETS_DIRS === 'string') {
+    const dirs = splitEnvDirs(effectiveEnv.FOUNDRY_ASSETS_DIRS, PATH_DELIMITER);
+    if (dirs.length > 0) {
+      return resolve(dirs[0]!);
+    }
+  }
   const envDir = effectiveEnv.FOUNDRY_ASSETS_DIR;
   if (typeof envDir === 'string' && envDir.trim().length > 0) {
     return resolve(envDir.trim());
   }
-  const moduleDir = dirname(fileURLToPath(import.meta.url));
-  return resolve(moduleDir, '../../../assets-library');
+  return defaultWorkspaceAssetsDir();
+}
+
+/**
+ * Resolves the ordered stack of shared asset library directories.
+ * Precedence: explicit assetsDirs/assetsDir -> env.FOUNDRY_ASSETS_DIRS -> env.FOUNDRY_ASSETS_DIR
+ * -> optional .foundry-assets.local.json -> default <foundry-3d>/assets-library.
+ */
+export function resolveFoundryAssetsDirs(
+  optionsOrDirs?: ResolveRootsOptions | readonly (string | AssetRootInput)[],
+  env?: Record<string, string | undefined>,
+): string[] {
+  const options: ResolveRootsOptions = Array.isArray(optionsOrDirs)
+    ? { assetsDirs: optionsOrDirs, env }
+    : { ...(optionsOrDirs as ResolveRootsOptions | undefined), ...(env ? { env } : {}) };
+  return resolveAssetRootConfigs(options).map((cfg) => cfg.path);
 }
 
 /**
@@ -250,6 +644,16 @@ export function validateCatalogShape(raw: unknown): SharedAssetCatalog {
     throw new Error(
       `Invalid catalog updatedAt "${String(raw.updatedAt)}"; expected ISO 8601 date-time string`,
     );
+  }
+
+  let catalogRootId: string | undefined;
+  if (raw.rootId !== undefined) {
+    catalogRootId = assertValidRootId(raw.rootId, 'catalog.rootId');
+  }
+
+  let catalogVisibility: AssetVisibility | undefined;
+  if (raw.visibility !== undefined) {
+    catalogVisibility = assertValidVisibility(raw.visibility, 'catalog.visibility');
   }
 
   if (!isPlainObject(raw.assets)) {
@@ -303,6 +707,16 @@ export function validateCatalogShape(raw: unknown): SharedAssetCatalog {
 
     if (entryRaw.r2Prefix !== undefined && typeof entryRaw.r2Prefix !== 'string') {
       throw new Error(`${entryContext}.r2Prefix must be a string when present`);
+    }
+
+    let entryVisibility: AssetVisibility | undefined;
+    if (entryRaw.visibility !== undefined) {
+      entryVisibility = assertValidVisibility(entryRaw.visibility, `${entryContext}.visibility`);
+    }
+
+    let entryRootId: string | undefined;
+    if (entryRaw.rootId !== undefined) {
+      entryRootId = assertValidRootId(entryRaw.rootId, `${entryContext}.rootId`);
     }
 
     if (entryRaw.metadata !== undefined && !isPlainObject(entryRaw.metadata)) {
@@ -384,6 +798,12 @@ export function validateCatalogShape(raw: unknown): SharedAssetCatalog {
     if (entryRaw.r2Prefix !== undefined) {
       entry.r2Prefix = entryRaw.r2Prefix;
     }
+    if (entryVisibility !== undefined) {
+      entry.visibility = entryVisibility;
+    }
+    if (entryRootId !== undefined) {
+      entry.rootId = entryRootId;
+    }
     if (entryRaw.metadata !== undefined) {
       entry.metadata = entryRaw.metadata;
     }
@@ -391,21 +811,21 @@ export function validateCatalogShape(raw: unknown): SharedAssetCatalog {
     validatedAssets[assetKey] = entry;
   }
 
-  return {
+  const catalog: SharedAssetCatalog = {
     schemaVersion: '1.0.0',
     updatedAt: raw.updatedAt,
     assets: validatedAssets,
   };
+  if (catalogRootId !== undefined) {
+    catalog.rootId = catalogRootId;
+  }
+  if (catalogVisibility !== undefined) {
+    catalog.visibility = catalogVisibility;
+  }
+  return catalog;
 }
 
-/**
- * Loads and validates catalog.json from the resolved shared assets directory.
- */
-export function loadAssetCatalog(
-  assetsDir?: string,
-  env?: Record<string, string | undefined>,
-): SharedAssetCatalog {
-  const dir = resolveFoundryAssetsDir(assetsDir, env);
+function loadCatalogFromExactDir(dir: string): { catalogPath: string; catalog: SharedAssetCatalog } {
   const catalogPath = join(dir, 'catalog.json');
   if (!existsSync(catalogPath)) {
     throw new Error(`Shared asset catalog not found at "${catalogPath}"`);
@@ -419,22 +839,291 @@ export function loadAssetCatalog(
       `Failed to parse JSON in "${catalogPath}": ${err instanceof Error ? err.message : String(err)}`,
     );
   }
-  return validateCatalogShape(parsed);
+  return { catalogPath, catalog: validateCatalogShape(parsed) };
 }
 
 /**
- * Looks up a canonical asset entry by ID from catalog.json.
+ * Loads and validates catalog.json from the resolved shared assets directory.
+ */
+export function loadAssetCatalog(
+  assetsDir?: string,
+  env?: Record<string, string | undefined>,
+): SharedAssetCatalog {
+  const dir = resolveFoundryAssetsDir(assetsDir, env);
+  return loadCatalogFromExactDir(dir).catalog;
+}
+
+/**
+ * Loads and validates every configured asset catalog root in precedence order.
+ */
+export function loadAssetRoots(options?: ResolveRootsOptions): LoadedAssetRoot[] {
+  const configs = resolveAssetRootConfigs(options);
+  const usedRootIds = new Set<string>();
+  const loaded: LoadedAssetRoot[] = [];
+
+  for (let i = 0; i < configs.length; i++) {
+    const cfg = configs[i]!;
+    const { catalogPath, catalog } = loadCatalogFromExactDir(cfg.path);
+    const explicitId = cfg.id ?? catalog.rootId;
+    let rootId: string;
+    if (explicitId !== undefined) {
+      if (usedRootIds.has(explicitId)) {
+        throw new Error(`Duplicate asset rootId "${explicitId}" across configured roots`);
+      }
+      rootId = explicitId;
+    } else {
+      const baseId = cfg.isDefaultWorkspace ? DEFAULT_PUBLIC_ROOT_ID : slugifyRootId(cfg.path, i);
+      rootId = baseId;
+      let suffix = 2;
+      while (usedRootIds.has(rootId)) {
+        rootId = `${baseId}-${suffix}`;
+        suffix += 1;
+      }
+    }
+    usedRootIds.add(rootId);
+
+    const effectiveVisibility: AssetVisibility =
+      cfg.visibility === 'private' || catalog.visibility === 'private' ? 'private' : 'public';
+
+    loaded.push({
+      rootId,
+      assetsDir: cfg.path,
+      catalogPath,
+      visibility: effectiveVisibility,
+      catalog,
+    });
+  }
+
+  return loaded;
+}
+
+/**
+ * Loads all configured roots and builds an ordered layered asset registry.
+ * Earlier roots take precedence over later roots for unscoped asset IDs;
+ * every asset is also addressable via `<rootId>:<assetId>`.
+ */
+export function loadLayeredCatalog(options?: ResolveRootsOptions): LayeredAssetCatalog {
+  const roots = loadAssetRoots(options);
+  const assets: Record<string, LayeredAssetEntry> = {};
+  const scopedAssets: Record<string, LayeredAssetEntry> = {};
+
+  for (const root of roots) {
+    for (const [assetId, entry] of Object.entries(root.catalog.assets)) {
+      const effectiveVisibility: AssetVisibility =
+        root.visibility === 'private' || entry.visibility === 'private' ? 'private' : 'public';
+      const scopedId = `${root.rootId}:${assetId}`;
+      const layeredEntry: LayeredAssetEntry = {
+        assetId,
+        scopedId,
+        rootId: root.rootId,
+        assetsDir: root.assetsDir,
+        visibility: effectiveVisibility,
+        entry,
+      };
+      scopedAssets[scopedId] = layeredEntry;
+      if (!(assetId in assets)) {
+        assets[assetId] = layeredEntry;
+      }
+    }
+  }
+
+  return { roots, assets, scopedAssets };
+}
+
+function isLayeredAssetEntry(value: unknown): value is LayeredAssetEntry {
+  return (
+    isPlainObject(value) &&
+    typeof value.assetId === 'string' &&
+    typeof value.scopedId === 'string' &&
+    isPlainObject(value.entry)
+  );
+}
+
+function hasPrivateReferenceFile(files: readonly AssetFileEntry[] | undefined): string | null {
+  if (!Array.isArray(files)) return null;
+  for (const file of files) {
+    if (typeof file?.path === 'string' && PRIVATE_TUTOR_REFERENCE_RE.test(file.path)) {
+      return file.path;
+    }
+  }
+  return null;
+}
+
+function extractRootVisibility(
+  rootOrCatalog?: { visibility?: unknown; catalog?: { visibility?: unknown } },
+): { isPrivate: boolean; invalidValue?: unknown } {
+  if (!rootOrCatalog) return { isPrivate: false };
+  const visCandidates: unknown[] = [];
+  if ('visibility' in rootOrCatalog && rootOrCatalog.visibility !== undefined) {
+    visCandidates.push(rootOrCatalog.visibility);
+  }
+  if (
+    'catalog' in rootOrCatalog &&
+    isPlainObject(rootOrCatalog.catalog) &&
+    rootOrCatalog.catalog.visibility !== undefined
+  ) {
+    visCandidates.push(rootOrCatalog.catalog.visibility);
+  }
+  for (const vis of visCandidates) {
+    if (vis === 'private') return { isPrivate: true };
+    if (vis !== 'public') return { isPrivate: true, invalidValue: vis };
+  }
+  return { isPrivate: false };
+}
+
+/**
+ * Returns true if an asset entry is private due to either its root/catalog visibility,
+ * its own visibility field, or any private tutor reference file path.
+ */
+export function isPrivateAssetEntry(
+  entry: AssetLibraryEntry | LayeredAssetEntry,
+  rootOrCatalog?: { visibility?: AssetVisibility; catalog?: { visibility?: AssetVisibility } },
+): boolean {
+  const rootCheck = extractRootVisibility(rootOrCatalog);
+  if (rootCheck.isPrivate) return true;
+
+  if (isLayeredAssetEntry(entry)) {
+    if (entry.visibility !== 'public') return true;
+    if (entry.entry.visibility !== undefined && entry.entry.visibility !== 'public') return true;
+    return hasPrivateReferenceFile(entry.entry.files) !== null;
+  }
+
+  if (entry.visibility !== undefined && entry.visibility !== 'public') return true;
+  return hasPrivateReferenceFile(entry.files) !== null;
+}
+
+/**
+ * Fail-closed privacy boundary check for a single asset entry.
+ * Throws if the entry or its root/catalog is private or references `tutors/<id>/reference/`.
+ */
+export function assertPublicAssetEntry(
+  entry: AssetLibraryEntry | LayeredAssetEntry,
+  rootOrCatalog?: { visibility?: AssetVisibility; catalog?: { visibility?: AssetVisibility } },
+  context?: string,
+): void {
+  const rawEntry = isLayeredAssetEntry(entry) ? entry.entry : entry;
+  const label = context ?? (isLayeredAssetEntry(entry) ? entry.scopedId : rawEntry?.id ?? 'asset');
+
+  if (!isPlainObject(rawEntry)) {
+    throw new Error(`Privacy boundary violation (${label}): invalid asset entry object`);
+  }
+
+  const rootCheck = extractRootVisibility(rootOrCatalog);
+  if (rootCheck.invalidValue !== undefined) {
+    throw new Error(
+      `Privacy boundary violation (${label}): invalid root/catalog visibility "${String(rootCheck.invalidValue)}"`,
+    );
+  }
+  if (rootCheck.isPrivate) {
+    throw new Error(
+      `Privacy boundary violation (${label}): asset belongs to a private catalog root and cannot be published to a public library`,
+    );
+  }
+
+  if (isLayeredAssetEntry(entry) && entry.visibility !== 'public') {
+    throw new Error(
+      `Privacy boundary violation (${label}): effective visibility is "${String(entry.visibility)}" and cannot be published to a public library`,
+    );
+  }
+
+  if (rawEntry.visibility !== undefined && rawEntry.visibility !== 'public') {
+    throw new Error(
+      `Privacy boundary violation (${label}): entry visibility is "${String(rawEntry.visibility)}" and cannot be published to a public library`,
+    );
+  }
+
+  const refPath = hasPrivateReferenceFile(rawEntry.files);
+  if (refPath !== null) {
+    throw new Error(
+      `Privacy boundary violation (${label}): file "${refPath}" points inside private tutor reference media (tutors/<id>/reference/)`,
+    );
+  }
+}
+
+/**
+ * Fail-closed privacy boundary check for a single catalog, loaded root, or layered multi-root catalog.
+ * Throws if any root or entry is private or references `tutors/<id>/reference/`.
+ */
+export function assertPublicCatalog(
+  catalogOrLayered: SharedAssetCatalog | LoadedAssetRoot | LayeredAssetCatalog,
+  context = 'catalog',
+): void {
+  if (!isPlainObject(catalogOrLayered)) {
+    throw new Error(`Privacy boundary violation (${context}): invalid catalog object`);
+  }
+
+  if (Array.isArray((catalogOrLayered as LayeredAssetCatalog).roots)) {
+    const layered = catalogOrLayered as LayeredAssetCatalog;
+    for (const root of layered.roots) {
+      assertPublicCatalog(root, `${context}[${root.rootId}]`);
+    }
+    return;
+  }
+
+  if (
+    'catalog' in catalogOrLayered &&
+    isPlainObject((catalogOrLayered as LoadedAssetRoot).catalog)
+  ) {
+    const loadedRoot = catalogOrLayered as LoadedAssetRoot;
+    const rootLabel = `${context}(${loadedRoot.rootId})`;
+    if (loadedRoot.visibility !== 'public') {
+      throw new Error(
+        `Privacy boundary violation (${rootLabel}): root visibility is "${String(loadedRoot.visibility)}" and cannot be published to a public library`,
+      );
+    }
+    assertPublicCatalog(loadedRoot.catalog, rootLabel);
+    return;
+  }
+
+  const catalog = catalogOrLayered as SharedAssetCatalog;
+  if (catalog.visibility !== undefined && catalog.visibility !== 'public') {
+    throw new Error(
+      `Privacy boundary violation (${context}): catalog visibility is "${String(catalog.visibility)}" and cannot be published to a public library`,
+    );
+  }
+  if (!isPlainObject(catalog.assets)) {
+    throw new Error(`Privacy boundary violation (${context}): catalog missing assets map`);
+  }
+  for (const [assetId, entry] of Object.entries(catalog.assets)) {
+    assertPublicAssetEntry(entry, catalog, `${context}:${assetId}`);
+  }
+}
+
+/**
+ * Resolves a canonical or `<rootId>:<assetId>` scoped asset entry with full root metadata.
+ */
+export function resolveScopedAssetEntry(
+  assetId: string,
+  options?: ResolveAssetEntryOptions,
+): LayeredAssetEntry {
+  const { rootId, assetId: bareId } = parseScopedAssetId(assetId);
+  const layered = loadLayeredCatalog(options);
+  if (rootId !== undefined) {
+    const matchedRoot = layered.roots.find((root) => root.rootId === rootId);
+    if (!matchedRoot) {
+      throw new Error(`Asset root "${rootId}" not found in configured shared asset roots`);
+    }
+    const scoped = layered.scopedAssets[`${rootId}:${bareId}`];
+    if (!scoped) {
+      throw new Error(`Asset "${bareId}" not found in shared asset root "${rootId}"`);
+    }
+    return scoped;
+  }
+  const entry = layered.assets[bareId];
+  if (!entry) {
+    throw new Error(`Asset "${bareId}" not found in shared asset catalog`);
+  }
+  return entry;
+}
+
+/**
+ * Looks up a canonical or `<rootId>:<assetId>` asset entry from the configured catalog stack.
  */
 export function resolveAssetEntry(
   assetId: string,
-  options?: { assetsDir?: string; env?: Record<string, string | undefined> },
+  options?: ResolveAssetEntryOptions,
 ): AssetLibraryEntry {
-  const catalog = loadAssetCatalog(options?.assetsDir, options?.env);
-  const entry = catalog.assets[assetId];
-  if (!entry) {
-    throw new Error(`Asset "${assetId}" not found in shared asset catalog`);
-  }
-  return entry;
+  return resolveScopedAssetEntry(assetId, options).entry;
 }
 
 function tryLegacyFallback(
@@ -474,7 +1163,8 @@ function tryLegacyFallback(
 }
 
 /**
- * Resolves a specific role file for an asset, verifying file existence and SHA-256
+ * Resolves a specific role file for an asset across one or more layered catalog roots,
+ * supporting `<rootId>:<assetId>` scoped lookup and verifying file existence and SHA-256
  * checksum by default. Falls back to legacyFallbackPath (with an explicit deprecation
  * warning) only when the catalog, entry, role, or target file is missing.
  * Corrupted files and invalid catalogs always throw.
@@ -484,29 +1174,54 @@ export function resolveAssetFile(
   role: string,
   options?: ResolveAssetOptions,
 ): ResolvedAssetFile {
-  const dir = resolveFoundryAssetsDir(options?.assetsDir, options?.env);
-  const catalogPath = join(dir, 'catalog.json');
+  const { rootId: requestedRootId, assetId: bareId } = parseScopedAssetId(assetId);
+  const rootConfigs = resolveAssetRootConfigs(options);
 
-  if (!existsSync(catalogPath)) {
+  const missingCatalogPaths = rootConfigs
+    .map((cfg) => join(cfg.path, 'catalog.json'))
+    .filter((catalogPath) => !existsSync(catalogPath));
+
+  if (missingCatalogPaths.length > 0) {
+    const missingPath = missingCatalogPaths[0]!;
     const fallbackResult = tryLegacyFallback(
       assetId,
       role,
-      `catalog not found at "${catalogPath}"`,
+      `catalog not found at "${missingPath}"`,
       options,
     );
     if (fallbackResult) {
       return fallbackResult;
     }
-    throw new Error(`Shared asset catalog not found at "${catalogPath}"`);
+    throw new Error(`Shared asset catalog not found at "${missingPath}"`);
   }
 
-  const catalog = loadAssetCatalog(dir, options?.env);
-  const entry = catalog.assets[assetId];
-  if (!entry) {
+  const layered = loadLayeredCatalog(options);
+  let matchedLayered: LayeredAssetEntry | undefined;
+
+  if (requestedRootId !== undefined) {
+    const matchedRoot = layered.roots.find((root) => root.rootId === requestedRootId);
+    if (!matchedRoot) {
+      const fallbackResult = tryLegacyFallback(
+        assetId,
+        role,
+        `asset root "${requestedRootId}" not found`,
+        options,
+      );
+      if (fallbackResult) {
+        return fallbackResult;
+      }
+      throw new Error(`Asset root "${requestedRootId}" not found in configured shared asset roots`);
+    }
+    matchedLayered = layered.scopedAssets[`${requestedRootId}:${bareId}`];
+  } else {
+    matchedLayered = layered.assets[bareId];
+  }
+
+  if (!matchedLayered) {
     const fallbackResult = tryLegacyFallback(
       assetId,
       role,
-      `asset "${assetId}" not registered in "${catalogPath}"`,
+      `asset "${assetId}" not registered in configured catalogs`,
       options,
     );
     if (fallbackResult) {
@@ -514,6 +1229,8 @@ export function resolveAssetFile(
     }
     throw new Error(`Asset "${assetId}" not found in shared asset catalog`);
   }
+
+  const { entry, assetsDir: rootDir, rootId, scopedId, visibility } = matchedLayered;
 
   const matchedFile = entry.files.find(
     (f) => f.role === role && (options?.tier === undefined || f.tier === options.tier),
@@ -535,7 +1252,7 @@ export function resolveAssetFile(
     );
   }
 
-  const absolutePath = resolveSafeChildPath(dir, matchedFile.path);
+  const absolutePath = resolveSafeChildPath(rootDir, matchedFile.path);
   if (!existsSync(absolutePath)) {
     const fallbackResult = tryLegacyFallback(
       assetId,
@@ -572,7 +1289,7 @@ export function resolveAssetFile(
   }
 
   return {
-    assetId,
+    assetId: bareId,
     role,
     absolutePath,
     relativePath: matchedFile.path,
@@ -581,6 +1298,10 @@ export function resolveAssetFile(
     tier: matchedFile.tier,
     verified: shouldVerify,
     usedLegacyFallback: false,
+    rootId,
+    scopedId,
+    visibility,
+    assetsDir: rootDir,
     entry,
     file: matchedFile,
   };

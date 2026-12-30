@@ -4,7 +4,7 @@ import {
   Bone, Float32BufferAttribute, Matrix4, PlaneGeometry, Skeleton, SkinnedMesh, Uint16BufferAttribute,
 } from 'three/webgpu';
 import {
-  ARKIT_COUNT, ARKIT_NAMES, CANONICAL_TRAIT_IDS, PoseCorrectNormalsUpdater, bakeAvatarToTwoDrawCalls,
+  ARKIT_COUNT, ARKIT_NAMES, CANONICAL_TRAIT_IDS, PoseCorrectNormalsUpdater, bakeAvatar,
   parseTraitBasis, serializeTraitBasis, type AvatarTraitEntry,
 } from '../index.ts';
 
@@ -140,7 +140,7 @@ describe('Master Plan Section 3 hard CPU performance budgets', () => {
       traits,
     }));
 
-    const baked = bakeAvatarToTwoDrawCalls({
+    const baked = bakeAvatar({
       body,
       head,
       skeleton,

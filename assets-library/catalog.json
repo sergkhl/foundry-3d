@@ -48,7 +48,7 @@
         {
           "role": "landmarks_json",
           "path": "bases/protagonist-human/landmarks.json",
-          "sha256": "63d728ac4f0429236976404d59c55f83a57dd66dca2945efcebd24c3268bad9e",
+          "sha256": "a99606e1d74168037dc190c6fd2e37542f6c4dc9e8009848835f641f376a51bd",
           "sizeBytes": 6739,
           "tier": "shared"
         },

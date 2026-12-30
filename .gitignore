@@ -35,3 +35,6 @@ assets-sources/
 
 # Private biometric inputs, including derived data and sidecars, stay local.
 /assets-library/tutors/*/reference/
+
+# Local multi-root asset library override (may reference private vaults).
+.foundry-assets.local.json

@@ -6,9 +6,12 @@ import {
   RGBA_ASTC_4x4_Format, Skeleton, SkinnedMesh, SRGBColorSpace, Texture,
   Uint8BufferAttribute, Uint16BufferAttribute, Vector3,
 } from 'three/webgpu';
+import * as runtimeExports from '../index.ts';
 import {
-  ARKIT_NAMES, AvatarLiveRig, AvatarMaterial, CageProjector, bakeAvatarToTwoDrawCalls,
-  createAvatarMaterial, updateCompressedArrayLayer,
+  ARKIT_NAMES, AvatarLiveRig, AvatarMaterial, AvatarProportionSolver, AvatarTraitApplier,
+  CANONICAL_TRAIT_IDS, CageProjector, bakeAvatar,
+  createAvatarMaterial, parseTraitBasis, serializeTraitBasis, updateCompressedArrayLayer,
+  type AvatarTraitEntry,
 } from '../index.ts';
 
 function skeletonOf(...names: string[]) {
@@ -198,7 +201,7 @@ describe('bake-on-commit', () => {
     const gloves = skin(skeleton);
     body.geometry.addGroup(0, 3, 0);
     head.morphTargetInfluences![0] = 0.75;
-    const result = bakeAvatarToTwoDrawCalls({
+    const result = bakeAvatar({
       body, head, sourceTriangleIds: new Uint32Array([8, 5, 3]),
       wearables: [
         { mesh: coat, deleteGroup: { source_triangles: 10, triangle_indices: [5, 8] } },
@@ -298,32 +301,32 @@ describe('bake-on-commit', () => {
     const { body, head } = fixture();
     const deleteGroup = { source_triangles: 8, triangle_indices: [3] };
     for (const sourceTriangleIds of [[0, -1, 1], [3, 4, 4.5], [0, 8, 1]]) {
-      expect(() => bakeAvatarToTwoDrawCalls({ body: { mesh: body, deleteGroup }, head, sourceTriangleIds }))
+      expect(() => bakeAvatar({ body: { mesh: body, deleteGroup }, head, sourceTriangleIds }))
         .toThrow(/source ID/);
     }
     body.material.map = ktx(4);
     body.material.normalMap = ktx(4, 8);
-    expect(() => bakeAvatarToTwoDrawCalls({ body, head })).toThrow(/uniform square/);
+    expect(() => bakeAvatar({ body, head })).toThrow(/uniform square/);
   });
 
   it('rejects topology, PBR, tier and split-head violations before replacing the preview', () => {
     const { skeleton, body, head } = fixture();
     const coat = skin(skeleton);
-    const bake = () => bakeAvatarToTwoDrawCalls({ body, head, wearables: [coat] });
-    expect(() => bakeAvatarToTwoDrawCalls({
+    const bake = () => bakeAvatar({ body, head, wearables: [coat] });
+    expect(() => bakeAvatar({
       body, head, wearables: [{ mesh: coat, deleteGroup: { source_triangles: 100, triangle_indices: [2] } }],
     })).toThrow(/topology/);
-    expect(() => bakeAvatarToTwoDrawCalls({ body: { mesh: body, deleteGroup: [-1] }, head })).toThrow(/triangle/);
+    expect(() => bakeAvatar({ body: { mesh: body, deleteGroup: [-1] }, head })).toThrow(/triangle/);
     coat.material.map = new Texture();
     expect(bake).toThrow(/compressed/);
     coat.material.map = ktx(7);
-    expect(() => bakeAvatarToTwoDrawCalls({ body, head, tier: 'mobile', wearables: [coat] })).toThrow(/512/);
+    expect(() => bakeAvatar({ body, head, tier: 'mobile', wearables: [coat] })).toThrow(/512/);
     coat.material.map = ktx(7, 512);
-    const mobile = bakeAvatarToTwoDrawCalls({ body, head, tier: 'mobile', wearables: [coat] });
+    const mobile = bakeAvatar({ body, head, tier: 'mobile', wearables: [coat] });
     expect(mobile.textures.map!.image.width).toBe(512);
     const overBudget = skin(skeleton);
     overBudget.geometry.setIndex(new Array<number>(15000 * 3).fill(0));
-    expect(() => bakeAvatarToTwoDrawCalls({ body, head, tier: 'mobile', wearables: [overBudget] })).toThrow(/15000/);
+    expect(() => bakeAvatar({ body, head, tier: 'mobile', wearables: [overBudget] })).toThrow(/15000/);
     coat.geometry.morphAttributes.position = head.geometry.morphAttributes.position;
     expect(bake).toThrow(/zero morphs/);
     delete coat.geometry.morphAttributes.position;
@@ -346,7 +349,7 @@ describe('bake-on-commit', () => {
     const original = head.material;
     const release = vi.spyOn(original, 'dispose');
     const material = { celStrength: 0.9, faceCenter: center, faceNormalBlend: 0.7 };
-    const bake = bakeAvatarToTwoDrawCalls({ body, head, material });
+    const bake = bakeAvatar({ body, head, material });
     const face = bake.head.material;
     assert.instanceOf(face, AvatarMaterial);
     expect(face.uFaceCenter.value).toEqual(center);
@@ -361,7 +364,7 @@ describe('bake-on-commit', () => {
     expect(owned).toHaveBeenCalledOnce();
     const custom = new SkinnedMesh(head.geometry, createAvatarMaterial({ mode: 'cel' }));
     custom.bind(head.skeleton, head.bindMatrix);
-    expect(bakeAvatarToTwoDrawCalls({ body, head: custom, material }).head.material).toBe(custom.material);
+    expect(bakeAvatar({ body, head: custom, material }).head.material).toBe(custom.material);
   });
 
   it('rejects color-transformed masks in the editor and preserves explicit mode choices', () => {
@@ -373,9 +376,9 @@ describe('bake-on-commit', () => {
     const liveBody = new SkinnedMesh(body.geometry, createAvatarMaterial({ mode: 'cel' }));
     liveBody.bind(skeleton, new Matrix4());
     liveBody.material.uCelStrength.value = 0.7;
-    const baked = bakeAvatarToTwoDrawCalls({ body: liveBody, head });
+    const baked = bakeAvatar({ body: liveBody, head });
     expect(baked.bodyWearables.material.uCelStrength.value).toBe(0.7);
-    const pbr = bakeAvatarToTwoDrawCalls({ body: liveBody, head, material: { mode: 'stylized-pbr' } });
+    const pbr = bakeAvatar({ body: liveBody, head, material: { mode: 'stylized-pbr' } });
     expect(pbr.bodyWearables.material.uCelStrength.value).toBe(0);
   });
 
@@ -412,5 +415,163 @@ describe('bake-on-commit', () => {
     expect(mergedMat.uUnmaskedTintReferenceColor.value).toEqual(new Color('#c39c87'));
     expect(mergedMat.uUnmaskedTintStrength.value).toBe(1);
     rig.dispose();
+  });
+
+  it('retires bakeAvatarToTwoDrawCalls and maintains < 1e-5 preview vs post-commit parity for eyes, jaw, sockets, and Cel ellipsoid', () => {
+    expect('bakeAvatarToTwoDrawCalls' in runtimeExports).toBe(false);
+    expect(typeof bakeAvatar).toBe('function');
+
+    const root = new Group();
+    const hips = Object.assign(new Bone(), { name: 'hips' });
+    hips.position.set(0, 0.95, 0);
+    const spine = Object.assign(new Bone(), { name: 'spine' });
+    spine.position.set(0, 0.14, 0);
+    const upperChest = Object.assign(new Bone(), { name: 'upperChest' });
+    upperChest.position.set(0, 0.24, 0);
+    const headBone = Object.assign(new Bone(), { name: 'head' });
+    headBone.position.set(0, 0.22, 0);
+    const leftEye = Object.assign(new Bone(), { name: 'leftEye' });
+    leftEye.position.set(0.032, 0.04, 0.068);
+    const rightEye = Object.assign(new Bone(), { name: 'rightEye' });
+    rightEye.position.set(-0.032, 0.04, 0.068);
+    const jaw = Object.assign(new Bone(), { name: 'jaw' });
+    jaw.position.set(0, -0.02, 0.04);
+    const socketHead = Object.assign(new Group(), { name: 'Socket_Head' });
+    socketHead.position.set(0, 0.01, 0);
+    const socketForehead = Object.assign(new Group(), { name: 'Socket_Forehead' });
+    socketForehead.position.set(0, 0.09, 0.085);
+    const socketChest = Object.assign(new Group(), { name: 'Socket_Chest' });
+    socketChest.position.set(0, 0.08, 0.12);
+    const leftUpperLeg = Object.assign(new Bone(), { name: 'leftUpperLeg' });
+    leftUpperLeg.position.set(0.09, 0, 0);
+    const leftLowerLeg = Object.assign(new Bone(), { name: 'leftLowerLeg' });
+    leftLowerLeg.position.set(0, -0.45, 0);
+    const leftFoot = Object.assign(new Bone(), { name: 'leftFoot' });
+    leftFoot.position.set(0, -0.45, 0);
+    const rightUpperLeg = Object.assign(new Bone(), { name: 'rightUpperLeg' });
+    rightUpperLeg.position.set(-0.09, 0, 0);
+    const rightLowerLeg = Object.assign(new Bone(), { name: 'rightLowerLeg' });
+    rightLowerLeg.position.set(0, -0.45, 0);
+    const rightFoot = Object.assign(new Bone(), { name: 'rightFoot' });
+    rightFoot.position.set(0, -0.45, 0);
+
+    root.add(hips);
+    hips.add(spine, leftUpperLeg, rightUpperLeg);
+    spine.add(upperChest);
+    upperChest.add(headBone, socketChest);
+    headBone.add(leftEye, rightEye, jaw, socketHead, socketForehead);
+    leftUpperLeg.add(leftLowerLeg);
+    leftLowerLeg.add(leftFoot);
+    rightUpperLeg.add(rightLowerLeg);
+    rightLowerLeg.add(rightFoot);
+    root.updateMatrixWorld(true);
+
+    const skeleton = new Skeleton([
+      hips, spine, upperChest, headBone, leftEye, rightEye, jaw,
+      leftUpperLeg, leftLowerLeg, leftFoot, rightUpperLeg, rightLowerLeg, rightFoot,
+    ]);
+    const body = skin(skeleton, 2);
+    body.name = 'Body';
+    const baseFaceCenter = new Vector3(0, 1.62, 0.015);
+    const baseFaceRadii = new Vector3(0.092, 0.118, 0.104);
+    const headMat = createAvatarMaterial({
+      mode: 'cel',
+      faceCenter: baseFaceCenter,
+      faceRadii: baseFaceRadii,
+      faceNormalBlend: 0.75,
+    });
+    const headTemplate = skin(skeleton, 1, true);
+    const head = new SkinnedMesh(headTemplate.geometry, headMat);
+    head.name = 'Head';
+    head.bind(skeleton, new Matrix4());
+    root.add(body, head);
+
+    const traits: AvatarTraitEntry[] = CANONICAL_TRAIT_IDS.map((name, idx): AvatarTraitEntry => ({
+      name,
+      scope: idx < 6 ? 'body' : 'face',
+      meshes: name === 'jawWidth'
+        ? { Head: { count: 2, scale: 0.015, indices: new Uint32Array([0, 1]), deltas: new Float32Array([0.008, -0.004, 0.006, -0.006, -0.003, 0.005]) } }
+        : name === 'muscle'
+          ? { Body: { count: 2, scale: 0.02, indices: new Uint32Array([0, 1]), deltas: new Float32Array([0.01, 0, 0.015, 0.01, 0, 0.015]) } }
+          : {},
+      jointDeltas: name === 'jawWidth'
+        ? { jaw: [0, -0.005, 0.004] }
+        : name === 'browHeight'
+          ? { leftEye: [0.003, 0.004, 0.002], rightEye: [-0.003, 0.004, 0.002] }
+          : {},
+      socketDeltas: name === 'browHeight'
+        ? { Socket_Head: [0, 0.005, 0.002], Socket_Forehead: [0, 0.006, 0.003] }
+        : name === 'muscle'
+          ? { Socket_Chest: [0, 0.004, 0.007] }
+          : {},
+    }));
+    const basis = parseTraitBasis(serializeTraitBasis({
+      version: 1,
+      assetId: 'protagonist-human',
+      tier: 'desktop',
+      quantization: 'float32',
+      meshes: {
+        Body: { vertexCount: body.geometry.getAttribute('position').count },
+        Head: { vertexCount: head.geometry.getAttribute('position').count },
+      },
+      traits,
+    }));
+
+    const liveRig = new AvatarLiveRig(skeleton, root);
+    liveRig.mount('body', body);
+    liveRig.mount('head', head);
+    const solver = new AvatarProportionSolver(root, {
+      skeleton,
+      traitBasis: basis,
+      headMaterials: [headMat],
+      baseFaceCenter,
+      baseFaceRadii,
+    });
+    const applier = new AvatarTraitApplier(basis, { Body: body, Head: head });
+
+    const weights = { muscle: 0.8, jawWidth: 0.75, browHeight: 0.6 };
+    const proportions = { heightM: 1.84, muscle: 0.89, jawWidth: 0.75, browHeight: 0.6 };
+    const preview = applier.applyPreview(weights);
+    solver.apply(proportions, { traitResult: preview });
+
+    const previewSnapshot = {
+      leftEye: leftEye.getWorldPosition(new Vector3()),
+      rightEye: rightEye.getWorldPosition(new Vector3()),
+      jaw: jaw.getWorldPosition(new Vector3()),
+      socketHead: socketHead.getWorldPosition(new Vector3()),
+      socketForehead: socketForehead.getWorldPosition(new Vector3()),
+      socketChest: socketChest.getWorldPosition(new Vector3()),
+      faceCenter: headMat.uFaceCenter.value.clone(),
+      faceRadii: headMat.uFaceRadii.value.clone(),
+    };
+    expect(previewSnapshot.faceCenter.distanceTo(baseFaceCenter)).toBeGreaterThan(1e-5);
+
+    const baked = liveRig.commit({ traitBasis: basis, traitWeights: weights });
+    const committedHeadMat = baked.head.material;
+    assert.instanceOf(committedHeadMat, AvatarMaterial);
+
+    expect(leftEye.getWorldPosition(new Vector3()).distanceTo(previewSnapshot.leftEye)).toBeLessThan(1e-5);
+    expect(rightEye.getWorldPosition(new Vector3()).distanceTo(previewSnapshot.rightEye)).toBeLessThan(1e-5);
+    expect(jaw.getWorldPosition(new Vector3()).distanceTo(previewSnapshot.jaw)).toBeLessThan(1e-5);
+    expect(socketHead.getWorldPosition(new Vector3()).distanceTo(previewSnapshot.socketHead)).toBeLessThan(1e-5);
+    expect(socketForehead.getWorldPosition(new Vector3()).distanceTo(previewSnapshot.socketForehead)).toBeLessThan(1e-5);
+    expect(socketChest.getWorldPosition(new Vector3()).distanceTo(previewSnapshot.socketChest)).toBeLessThan(1e-5);
+    expect(committedHeadMat.uFaceCenter.value.distanceTo(previewSnapshot.faceCenter)).toBeLessThan(1e-5);
+    expect(committedHeadMat.uFaceRadii.value.distanceTo(previewSnapshot.faceRadii)).toBeLessThan(1e-5);
+
+    // Subsequent proportion apply() without re-passing trait deltas keeps exact committed parity.
+    solver.apply(proportions);
+    expect(leftEye.getWorldPosition(new Vector3()).distanceTo(previewSnapshot.leftEye)).toBeLessThan(1e-5);
+    expect(socketForehead.getWorldPosition(new Vector3()).distanceTo(previewSnapshot.socketForehead)).toBeLessThan(1e-5);
+    expect(committedHeadMat.uFaceCenter.value.distanceTo(previewSnapshot.faceCenter)).toBeLessThan(1e-5);
+
+    // Resuming editing clears committed relocation cleanly back to neutral rest.
+    liveRig.resumeEditing();
+    expect(solver.hasCommittedTraitRelocation).toBe(false);
+    expect(headMat.uFaceCenter.value.distanceTo(baseFaceCenter)).toBeLessThan(1e-6);
+
+    applier.dispose();
+    liveRig.dispose();
+    headMat.dispose();
   });
 });

@@ -14,8 +14,15 @@ from pathlib import Path
 
 from ._gltf import read_glb_chunks
 from .asset_library import (
+    LOCAL_ASSETS_CONFIG_FILENAME,
+    PrivacyBoundaryError,
     _asset_path,
+    _is_private_reference_path,
+    _parse_local_assets_config,
+    _resolve_layered_record,
     _validate_catalog,
+    assert_public_asset_entry,
+    assert_public_catalog,
     compute_sha256,
     load_catalog,
     resolve_foundry_assets_dir,
@@ -266,6 +273,10 @@ class _Promotion:
         if expected is not None and digest != expected:
             raise ValueError(f"SHA-256 mismatch for verified source {name}, expected {expected}")
         path = f"{entry['category']}s/{asset_id}/{name}"
+        if _is_private_reference_path(path):
+            raise PrivacyBoundaryError(
+                f"Privacy boundary violation ({asset_id}): refusing to stage tutors/<id>/reference/ path {path!r}"
+            )
         if asset_id == _GOGGLES and ("/fits/" in path or path.endswith("/fits")):
             raise ValueError(f"Retired forehead-goggles fits/ path is forbidden in Wave 2: {path}")
         if any(f["role"] == role and f["tier"] == tier for f in entry["files"]):
@@ -471,15 +482,44 @@ def _tutor_sources(plan: _Promotion, library: Path) -> None:
     plan.updated_at = _TUTORS_AT
 
 
-def _catalog(plan: _Promotion, root: Path) -> dict:
+def assert_public_source_root(source_dir: Path, *, search_root: Path | None = None) -> None:
+    """Fail-closed check ensuring a source directory is not a private catalog root."""
+    resolved_source = source_dir.expanduser().resolve()
+    catalog_path = resolved_source / "catalog.json"
+    if catalog_path.is_file():
+        source_catalog = load_catalog(resolved_source)
+        if source_catalog.get("visibility") == "private":
+            raise PrivacyBoundaryError(
+                f"Privacy boundary violation: source catalog {catalog_path} is marked visibility='private'"
+            )
+    search_dirs = [Path.cwd().resolve()]
+    if search_root is not None:
+        search_dirs.insert(0, Path(search_root).expanduser().resolve())
+    for base in search_dirs:
+        local_cfg = base / LOCAL_ASSETS_CONFIG_FILENAME
+        if not local_cfg.is_file():
+            continue
+        configs, _ = _parse_local_assets_config(local_cfg)
+        for cfg in configs:
+            if cfg.get("visibility") == "private" and resolved_source.is_relative_to(cfg["path"]):
+                raise PrivacyBoundaryError(
+                    f"Privacy boundary violation: source {resolved_source} lies inside private root {cfg['path']}"
+                )
+
+
+def _catalog(plan: _Promotion, root: Path, *, public_only: bool = True) -> dict:
     """Retain later waves and reject replacement of an already pinned file."""
     catalog = {"schemaVersion": _SCHEMA_VERSION, "updatedAt": plan.updated_at, "assets": {}}
     if (root / "catalog.json").exists():
         catalog = load_catalog(root)
+        if public_only:
+            assert_public_catalog(catalog, context=str(root / "catalog.json"))
         if datetime.fromisoformat(catalog["updatedAt"]) < datetime.fromisoformat(plan.updated_at):
             catalog["updatedAt"] = plan.updated_at
     for key, release in plan.entries.items():
         _check_asset_id(key)
+        if public_only:
+            assert_public_asset_entry(release, catalog, context=key)
         entry = {**release, "files": list(release["files"]), "metadata": dict(release["metadata"])}
         old = catalog["assets"].get(key)
         if old is not None:
@@ -504,11 +544,15 @@ def _catalog(plan: _Promotion, root: Path) -> dict:
                 entry["metadata"]["sculptBasis"] = metadata["sculptBasis"]
         catalog["assets"][key] = entry
     _validate_catalog(catalog)
+    if public_only:
+        assert_public_catalog(catalog, context=str(root / "catalog.json"))
     return catalog
 
 
-def _write_plan(plan: _Promotion, root: Path, *, staging_dir: Path | None = None) -> None:
-    catalog = _catalog(plan, root)
+def _write_plan(
+    plan: _Promotion, root: Path, *, staging_dir: Path | None = None, public_only: bool = True
+) -> None:
+    catalog = _catalog(plan, root, public_only=public_only)
     root.mkdir(parents=True, exist_ok=True)
     changes = []
     # Check every staged copy before installing any payloads. Replacing the
@@ -553,10 +597,72 @@ def _write_plan(plan: _Promotion, root: Path, *, staging_dir: Path | None = None
             tmp.replace(dest)
 
 
-def sync_shared_assets(
-    assets_dir: str | Path | None = None, *, source_dir: str | Path | None = None
+def promote_asset_entry(
+    asset_id: str,
+    target_dir: str | Path | None = None,
+    *,
+    source_dir: str | Path | None = None,
+    source_dirs: list[str | Path | dict] | None = None,
+    search_root: str | Path | None = None,
+    public_only: bool = True,
 ) -> dict:
-    """Promote the explicit Wave 2 release allowlist. Never crawl or copy reference media."""
+    """Promote a single verified catalog asset into a target library, enforcing public privacy boundaries."""
+    dest_root = resolve_foundry_assets_dir(target_dir)
+    record = _resolve_layered_record(
+        asset_id,
+        assets_dir=source_dir,
+        assets_dirs=source_dirs,
+        search_root=search_root,
+    )
+    src_root: Path = record["assetsDir"]
+    src_entry: dict = record["entry"]
+    if public_only:
+        assert_public_source_root(src_root, search_root=Path(search_root) if search_root is not None else None)
+        assert_public_asset_entry(record, context=record["scopedId"])
+        if (dest_root / "catalog.json").is_file():
+            assert_public_catalog(load_catalog(dest_root), context=str(dest_root / "catalog.json"))
+
+    bare_id = record["assetId"]
+    _check_asset_id(bare_id)
+    plan = _Promotion()
+    plan.entries = {
+        bare_id: {
+            k: v
+            for k, v in src_entry.items()
+            if k not in ("files", "rootId")
+        }
+    }
+    plan.entries[bare_id]["files"] = []
+    plan.entries[bare_id]["metadata"] = dict(src_entry.get("metadata", {}))
+    prefix = f"{src_entry['category']}s/{bare_id}/"
+    for file in src_entry["files"]:
+        rel_path = file["path"]
+        if _is_private_reference_path(rel_path):
+            raise PrivacyBoundaryError(
+                f"Privacy boundary violation ({bare_id}): refusing to promote reference path {rel_path!r}"
+            )
+        src_path = _asset_path(src_root, rel_path)
+        name = rel_path[len(prefix) :] if rel_path.startswith(prefix) else Path(rel_path).name
+        plan.add(
+            bare_id,
+            file["role"],
+            src_path,
+            file.get("tier", "shared"),
+            name=name,
+            expected=file["sha256"],
+        )
+    _write_plan(plan, dest_root, public_only=public_only)
+    return verify_catalog(dest_root, include_optional=True)
+
+
+def sync_shared_assets(
+    assets_dir: str | Path | None = None,
+    *,
+    source_dir: str | Path | None = None,
+    public_only: bool = True,
+    search_root: str | Path | None = None,
+) -> dict:
+    """Promote the explicit Wave 2 release allowlist. Never crawl or copy reference media or private roots."""
     root = resolve_foundry_assets_dir(assets_dir)
     raw_source = source_dir or (os.environ.get("FOUNDRY_ASSET_SOURCES_DIR") or "").strip()
     if not raw_source:
@@ -564,11 +670,13 @@ def sync_shared_assets(
     sources = Path(raw_source).expanduser().resolve()
     if root.is_relative_to(sources):
         raise ValueError("The source asset checkout is read-only")
+    if public_only:
+        assert_public_source_root(sources, search_root=Path(search_root) if search_root is not None else None)
     plan = _Promotion()
     _base_sources(plan, _ROOT)
     _deliveries(plan, sources)
     _tutor_sources(plan, _ROOT / "assets-library")
-    _write_plan(plan, root)
+    _write_plan(plan, root, public_only=public_only)
     return verify_catalog(root, include_optional=True)
 
 
@@ -583,12 +691,32 @@ def main() -> int:
     parser.add_argument(
         "--verify-only", "--verify", action="store_true", help="Check all files without copying"
     )
+    parser.add_argument(
+        "--public",
+        action="store_true",
+        help="Enforce strict public-only privacy boundary (reject private roots, visibility='private' entries, and tutor reference paths)",
+    )
+    parser.add_argument(
+        "--promote",
+        metavar="ASSET_ID",
+        help="Promote a single asset ID (or <rootId>:<assetId>) from configured roots into --assets-dir",
+    )
     args = parser.parse_args()
     try:
         if args.verify_only:
+            root = resolve_foundry_assets_dir(args.assets_dir)
+            if args.public:
+                assert_public_catalog(load_catalog(root), context=str(root / "catalog.json"))
             report = verify_catalog(args.assets_dir, include_optional=True)
+        elif args.promote:
+            report = promote_asset_entry(
+                args.promote,
+                target_dir=args.assets_dir,
+                source_dir=args.source_dir,
+                public_only=True,
+            )
         else:
-            report = sync_shared_assets(args.assets_dir, source_dir=args.source_dir)
+            report = sync_shared_assets(args.assets_dir, source_dir=args.source_dir, public_only=True)
     except (OSError, ValueError, KeyError) as exc:
         print(f"Shared asset sync failed: {exc}", file=sys.stderr)
         return 1

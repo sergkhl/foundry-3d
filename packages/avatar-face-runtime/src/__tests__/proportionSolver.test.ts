@@ -5,13 +5,18 @@ import {
 } from 'three/webgpu';
 import schema from '../../../../contracts/avatar-recipe.schema.json' with { type: 'json' };
 import {
-  BODY_BONE_BOUNDS, CANONICAL_AVATAR_ARCHETYPE, CANONICAL_HAIRSTYLE_IDS, DEFAULT_AVATAR_RECIPE,
-  DEFAULT_BODY_BONES, DEFAULT_PROPORTIONS, PROPORTION_BOUNDS, isCanonicalHairstyleId,
+  BODY_BONE_BOUNDS, CANONICAL_AVATAR_ARCHETYPE, CANONICAL_HAIRSTYLE_IDS, CANONICAL_TRAIT_IDS,
+  DEFAULT_AVATAR_RECIPE, DEFAULT_BODY_BONES, DEFAULT_PROPORTIONS, PROPORTION_BOUNDS, isCanonicalHairstyleId,
   parseAvatarRecipe, parseAvatarRecipeOrDefault, sanitizeBodyBones, sanitizeProportions,
   type AvatarRecipe,
 } from '../avatarRecipe.ts';
+import { createAvatarMaterial } from '../avatarMaterialTsl.ts';
 import { AvatarHairMaterial } from '../hairMaterialTsl.ts';
 import { AvatarProportionSolver } from '../proportionSolver.ts';
+import {
+  AvatarTraitApplier, commitBakeTraits, parseTraitBasis, serializeTraitBasis,
+  type AvatarTraitBasis, type AvatarTraitEntry,
+} from '../traitBasis.ts';
 import { VrmCoreSolver } from '../vrmCoreSolver.ts';
 
 const sampleRecipe = {
@@ -80,6 +85,7 @@ describe('AvatarRecipe v1.0.0', () => {
     });
     expect(CANONICAL_HAIRSTYLE_IDS).toEqual([
       'hair_swept_part', 'hair_textured_crop', 'hair_feathered_layers', 'hair_bound_knot',
+      'hair_curly_crown', 'hair_coily_locs',
     ]);
     for (const id of CANONICAL_HAIRSTYLE_IDS) expect(isCanonicalHairstyleId(id)).toBe(true);
     expect(isCanonicalHairstyleId('hair_explorer_crop')).toBe(false);
@@ -633,5 +639,221 @@ describe('skinned ground, hair and VRM synchronization', () => {
       expect(world(tip).distanceTo(world(foot))).toBeCloseTo(0.24, 8);
       expect(capsule.offset).toEqual([-0.1, -1, 0]);
     }
+  });
+});
+
+function makeVolumeBasis(): AvatarTraitBasis {
+  const traits: AvatarTraitEntry[] = CANONICAL_TRAIT_IDS.map((name, idx): AvatarTraitEntry => ({
+    name,
+    scope: idx < 6 ? 'body' : 'face',
+    meshes: name === 'muscle' || name === 'weight'
+      ? { Body: { count: 1, scale: 0.02, indices: new Uint32Array([0]), deltas: new Float32Array([0.015, 0, 0.01]) } }
+      : name === 'jawWidth'
+        ? { Head: { count: 1, scale: 0.015, indices: new Uint32Array([0]), deltas: new Float32Array([0.01, -0.004, 0.008]) } }
+        : {},
+    jointDeltas: name === 'browHeight'
+      ? { leftEye: [0.004, 0.005, 0.002], rightEye: [-0.004, 0.005, 0.002] }
+      : name === 'jawWidth'
+        ? { jaw: [0, -0.006, 0.003] }
+        : {},
+    socketDeltas: name === 'browHeight'
+      ? { Socket_Forehead: [0, 0.007, 0.003] }
+      : name === 'muscle'
+        ? { Socket_Chest: [0, 0.003, 0.008], Socket_Back: [0, 0.002, -0.006], Socket_Waist: [0, -0.002, 0.005] }
+        : {},
+  }));
+  return parseTraitBasis(serializeTraitBasis({
+    version: 1,
+    assetId: 'protagonist-human',
+    tier: 'desktop',
+    quantization: 'float32',
+    meshes: { Body: { vertexCount: 3 }, Head: { vertexCount: 3 } },
+    traits,
+  }));
+}
+
+function makeSimpleMesh(name: string, skeleton: Skeleton) {
+  const geo = new BufferGeometry();
+  geo.setAttribute('position', new Float32BufferAttribute([0, 0, 0, 0.1, 0, 0, 0, 0.1, 0], 3));
+  geo.setAttribute('normal', new Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1], 3));
+  geo.setAttribute('skinIndex', new Uint16BufferAttribute(12, 4));
+  geo.setAttribute('skinWeight', new Float32BufferAttribute([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], 4));
+  const mesh = new SkinnedMesh(geo);
+  mesh.name = name;
+  mesh.bind(skeleton, new Matrix4());
+  return mesh;
+}
+
+describe('F3DT body-volume separation and single-owner relocation state machine', () => {
+  it('eliminates muscle/weight skeletal double-dipping when an F3DT trait basis is active while keeping heightM and bodyBones active', () => {
+    const { skeleton, bone, baseHeightM } = rig();
+    const basis = makeVolumeBasis();
+    const solver = new AvatarProportionSolver(skeleton, { baseHeightM, traitBasis: basis });
+    expect(solver.isTraitBasisActive).toBe(true);
+
+    solver.apply({ heightM: baseHeightM, muscle: 0, weight: 0 });
+    const zeroChestX = scale(bone('upperChest')).x;
+    const zeroWaistX = scale(bone('spine')).x;
+    const zeroArmX = scale(bone('leftLowerArm')).x;
+
+    solver.apply({ heightM: baseHeightM, muscle: 1, weight: 1 });
+    expect(scale(bone('upperChest')).x).toBeCloseTo(zeroChestX, 9);
+    expect(scale(bone('spine')).x).toBeCloseTo(zeroWaistX, 9);
+    expect(scale(bone('leftLowerArm')).x).toBeCloseTo(zeroArmX, 9);
+
+    // Height and explicit skeletal bodyBones multipliers still scale cleanly.
+    const tall = solver.apply({
+      heightM: baseHeightM * 1.1,
+      muscle: 1,
+      weight: 1,
+      bodyBones: { shoulderWidth: 1.15, legLength: 1.08 },
+    });
+    expect(tall.strideLengthScale).toBeCloseTo(1.1 * 1.08, 6);
+    expect(scale(bone('upperChest')).x).toBeGreaterThan(zeroChestX * 1.15);
+
+    // Without traitBasisActive, legacy skeletal-only muscle/weight still responds.
+    solver.setTraitBasisActive(false);
+    expect(solver.isTraitBasisActive).toBe(false);
+    solver.apply({ heightM: baseHeightM, muscle: 0, weight: 0 });
+    const legacyLow = scale(bone('spine')).x;
+    solver.apply({ heightM: baseHeightM, muscle: 1, weight: 1 });
+    expect(scale(bone('spine')).x).toBeGreaterThan(legacyLow * 1.3);
+  });
+
+  it('prevents double-relocation and reset-overwrite across preview -> commitBakeTraits -> apply -> reset', () => {
+    const { scene, skeleton, bone, head, forehead, baseHeightM } = rig();
+    const jaw = Object.assign(new Bone(), { name: 'jaw' });
+    jaw.position.set(0, -0.025, 0.045);
+    head.add(jaw);
+    const socketChest = Object.assign(new Group(), { name: 'Socket_Chest' });
+    socketChest.position.set(0, 0.085, 0.125);
+    const socketBack = Object.assign(new Group(), { name: 'Socket_Back' });
+    socketBack.position.set(0, 0.085, -0.102);
+    const socketWaist = Object.assign(new Group(), { name: 'Socket_Waist' });
+    socketWaist.position.set(0, 0.075, 0);
+    bone('upperChest').add(socketChest, socketBack);
+    bone('hips').add(socketWaist);
+    scene.updateMatrixWorld(true);
+
+    const fullSkeleton = new Skeleton([...skeleton.bones, jaw]);
+    const originalInverses = fullSkeleton.boneInverses;
+    const savedInverses = originalInverses.map(m => m.clone());
+    const body = makeSimpleMesh('Body', fullSkeleton);
+    const headMesh = makeSimpleMesh('Head', fullSkeleton);
+    scene.add(body, headMesh);
+
+    const baseFaceCenter = new Vector3(0, 1.61, 0.01);
+    const baseFaceRadii = new Vector3(0.09, 0.12, 0.1);
+    const headMat = createAvatarMaterial({ mode: 'cel', faceCenter: baseFaceCenter, faceRadii: baseFaceRadii });
+    const basis = makeVolumeBasis();
+    const solver = new AvatarProportionSolver(scene, {
+      baseHeightM,
+      skeleton: fullSkeleton,
+      traitBasis: basis,
+      headMaterials: [headMat],
+      baseFaceCenter,
+      baseFaceRadii,
+    });
+    const applier = new AvatarTraitApplier(basis, { Body: body, Head: headMesh });
+
+    const leftEyeRest = bone('leftEye').position.clone();
+    const rightEyeRest = bone('rightEye').position.clone();
+    const jawRest = jaw.position.clone();
+    const foreheadRest = forehead.position.clone();
+    const chestRest = socketChest.position.clone();
+    const backRest = socketBack.position.clone();
+    const waistRest = socketWaist.position.clone();
+
+    const weights = { muscle: 1, jawWidth: 1, browHeight: 1 };
+    const props = { heightM: 1.86, muscle: 1, weight: 0.9, jawWidth: 1, browHeight: 1 };
+    const preview = applier.applyPreview(weights);
+    solver.apply(props, { traitResult: preview });
+
+    const previewPos = {
+      leftEye: world(bone('leftEye')),
+      rightEye: world(bone('rightEye')),
+      jaw: world(jaw),
+      forehead: world(forehead),
+      chest: world(socketChest),
+      back: world(socketBack),
+      waist: world(socketWaist),
+      faceCenter: headMat.uFaceCenter.value.clone(),
+      faceRadii: headMat.uFaceRadii.value.clone(),
+      eyeInverse: fullSkeleton.boneInverses[fullSkeleton.bones.indexOf(bone('leftEye'))]!.clone(),
+    };
+
+    // Commit Bake must delegate to AvatarProportionSolver and produce exact 0-drift parity (NO double shift!).
+    const committed = commitBakeTraits({ Body: body, Head: headMesh }, fullSkeleton, basis, weights);
+    expect(solver.hasCommittedTraitRelocation).toBe(true);
+    expect(committed.boneInverses).toBeDefined();
+    expect(originalInverses).toEqual(savedInverses);
+
+    expect(world(bone('leftEye')).distanceTo(previewPos.leftEye)).toBeLessThan(1e-5);
+    expect(world(bone('rightEye')).distanceTo(previewPos.rightEye)).toBeLessThan(1e-5);
+    expect(world(jaw).distanceTo(previewPos.jaw)).toBeLessThan(1e-5);
+    expect(world(forehead).distanceTo(previewPos.forehead)).toBeLessThan(1e-5);
+    expect(world(socketChest).distanceTo(previewPos.chest)).toBeLessThan(1e-5);
+    expect(world(socketBack).distanceTo(previewPos.back)).toBeLessThan(1e-5);
+    expect(world(socketWaist).distanceTo(previewPos.waist)).toBeLessThan(1e-5);
+    expect(headMat.uFaceCenter.value.distanceTo(previewPos.faceCenter)).toBeLessThan(1e-5);
+    expect(headMat.uFaceRadii.value.distanceTo(previewPos.faceRadii)).toBeLessThan(1e-5);
+    expect(fullSkeleton.boneInverses[fullSkeleton.bones.indexOf(bone('leftEye'))]!.equals(previewPos.eyeInverse)).toBe(true);
+
+    // Subsequent apply() calls (without passing trait deltas) must NEVER wipe out committed relocations.
+    solver.apply(props);
+    expect(world(bone('leftEye')).distanceTo(previewPos.leftEye)).toBeLessThan(1e-5);
+    expect(world(jaw).distanceTo(previewPos.jaw)).toBeLessThan(1e-5);
+    expect(world(forehead).distanceTo(previewPos.forehead)).toBeLessThan(1e-5);
+    expect(headMat.uFaceCenter.value.distanceTo(previewPos.faceCenter)).toBeLessThan(1e-5);
+
+    // reset() resets skeletal proportion overrides (heightM) while preserving committed trait relocations!
+    solver.reset();
+    expect(bone('leftEye').position.distanceTo(leftEyeRest.clone().add(new Vector3(0.004, 0.005, 0.002)))).toBeLessThan(1e-6);
+    expect(bone('rightEye').position.distanceTo(rightEyeRest.clone().add(new Vector3(-0.004, 0.005, 0.002)))).toBeLessThan(1e-6);
+    expect(jaw.position.distanceTo(jawRest.clone().add(new Vector3(0, -0.006, 0.003)))).toBeLessThan(1e-6);
+    expect(forehead.position.distanceTo(foreheadRest.clone().add(new Vector3(0, 0.007, 0.003)))).toBeLessThan(1e-6);
+    expect(socketChest.position.distanceTo(chestRest.clone().add(new Vector3(0, 0.003, 0.008)))).toBeLessThan(1e-6);
+    expect(socketBack.position.distanceTo(backRest.clone().add(new Vector3(0, 0.002, -0.006)))).toBeLessThan(1e-6);
+    expect(socketWaist.position.distanceTo(waistRest.clone().add(new Vector3(0, -0.002, 0.005)))).toBeLessThan(1e-6);
+    expect(headMat.uFaceCenter.value.distanceTo(previewPos.faceCenter)).toBeLessThan(1e-5);
+    expect(fullSkeleton.boneInverses).not.toBe(originalInverses);
+
+    // Explicit clearCommittedTraits restores the exact original pre-commit neutral bind pose and inverses.
+    solver.reset({ clearCommittedTraits: true });
+    expect(solver.hasCommittedTraitRelocation).toBe(false);
+    expect(bone('leftEye').position).toEqual(leftEyeRest);
+    expect(jaw.position).toEqual(jawRest);
+    expect(forehead.position).toEqual(foreheadRest);
+    expect(headMat.uFaceCenter.value).toEqual(baseFaceCenter);
+    expect(fullSkeleton.boneInverses).toBe(originalInverses);
+
+    applier.dispose();
+    body.geometry.dispose();
+    headMesh.geometry.dispose();
+    headMat.dispose();
+  });
+
+  it('adopts already-committed trait relocations without double-shifting if AvatarProportionSolver is created after commitBakeTraits', () => {
+    const { scene, skeleton, bone, forehead, baseHeightM } = rig();
+    const body = makeSimpleMesh('Body', skeleton);
+    const headMesh = makeSimpleMesh('Head', skeleton);
+    scene.add(body, headMesh);
+    const basis = makeVolumeBasis();
+
+    const eyeRest = bone('leftEye').position.clone();
+    const foreheadRest = forehead.position.clone();
+    commitBakeTraits({ Body: body, Head: headMesh }, skeleton, basis, { browHeight: 1 });
+
+    // Construct solver AFTER commitBakeTraits: it must adopt committed deltas from rest, never double-shift!
+    const solver = new AvatarProportionSolver(scene, { baseHeightM });
+    expect(solver.hasCommittedTraitRelocation).toBe(true);
+    solver.apply({ heightM: baseHeightM, headScale: 1, cartoon01: DEFAULT_PROPORTIONS.cartoon01 });
+    expect(bone('leftEye').position.distanceTo(eyeRest.clone().add(new Vector3(0.004, 0.005, 0.002)))).toBeLessThan(1e-6);
+    expect(forehead.position.distanceTo(foreheadRest.clone().add(new Vector3(0, 0.007, 0.003)))).toBeLessThan(1e-6);
+
+    solver.reset();
+    expect(bone('leftEye').position.distanceTo(eyeRest.clone().add(new Vector3(0.004, 0.005, 0.002)))).toBeLessThan(1e-6);
+    body.geometry.dispose();
+    headMesh.geometry.dispose();
   });
 });

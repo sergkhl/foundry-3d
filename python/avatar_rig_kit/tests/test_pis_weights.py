@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+from avatar_rig_kit import pis_weights
 from avatar_rig_kit._gltf import Document
 from avatar_rig_kit.pis_weights import (
     Skeleton,
@@ -156,28 +157,42 @@ def canonical_palette():
     return Skeleton(tuple(names), np.full(len(names), -1), rest)
 
 
-def test_canonical_roll_profile_is_monotone_and_respects_pins():
+def test_legacy_canonical_body_override_removed():
+    for deleted in ("_canonical_body", "_pelvis", "_sparse"):
+        assert not hasattr(pis_weights, deleted)
+    v, f, _, skel, w = cylinder()
+    with pytest.raises(TypeError, match="canonical_body"):
+        refine_weights(v, f, skel, w, canonical_body=True)
+
+
+def test_anatomical_forearm_roll_is_scale_and_translation_invariant():
     v, f, rings, _, _ = cylinder()
     skel = canonical_palette()
     names = skel.names
     lower, twist, hand = (names.index("left" + name) for name in ("LowerArm", "LowerArmTwist", "Hand"))
-    v = v * [0.22, 0.35, 0.35] + skel.rest[lower, :3, 3]
-    src = np.zeros((len(v), len(names)))
-    hand_weight = np.clip((v[:, 0] - 0.59) / 0.07, 0, 1)
+    v_arm = v * [0.22, 0.35, 0.35] + skel.rest[lower, :3, 3]
+    src = np.zeros((len(v_arm), len(names)))
+    hand_weight = np.clip((v_arm[:, 0] - 0.59) / 0.07, 0, 1)
     src[:, lower], src[:, hand] = 1 - hand_weight, hand_weight
-    result = refine_weights(v, f, skel, src, canonical_body=True, pins=rings[2])
+    result = refine_weights(v_arm, f, skel, src, pins=rings[2])
     np.testing.assert_array_equal(result[rings[2]], src[rings[2]])
     np.testing.assert_allclose(result.sum(axis=1), 1.0, rtol=0, atol=1e-12)
     assert result.min() >= 0 and (result > 0).sum(axis=1).max() <= 4
-    roll = result[:, hand] + 0.5 * result[:, twist]
-    assert np.all(np.diff(roll[rings].mean(axis=1)) >= -1e-9)
-    assert roll[rings[12]].mean() == pytest.approx(0.5)
+    assert result[:, twist].max() > 0.3
     assert np.all(result[:, [i for i, name in enumerate(names) if name.startswith("right")]] == 0)
-    with pytest.raises(ValueError, match="twist distribution"):
-        refine_weights(v, f, skel, src, canonical_body=True, distribute_twist=False)
+
+    # Shifting and uniformly scaling mesh + skeleton must produce identical weights
+    # (proving zero hardcoded protagonist millimeter overrides remain).
+    shift = np.array([0.42, -0.35, 0.18])
+    scale = 1.35
+    shifted_rest = skel.rest.copy()
+    shifted_rest[:, :3, 3] = shifted_rest[:, :3, 3] * scale + shift
+    shifted_skel = Skeleton(skel.names, skel.parents, shifted_rest)
+    shifted_result = refine_weights(v_arm * scale + shift, f, shifted_skel, src, pins=rings[2])
+    np.testing.assert_allclose(shifted_result, result, atol=1e-12)
 
 
-def test_inner_crease_shares_both_hips_and_delays_roll():
+def test_inner_crease_defers_thigh_roll_on_shared_midline_without_mm_override():
     skel = canonical_palette()
     # A strip across the inner thigh crease. Keep the boundary pinned.
     x, y = np.meshgrid([-0.09, -0.06, -0.01, 0, 0.01, 0.06, 0.09], [0.70, 0.77, 0.84, 0.89, 0.97])
@@ -190,9 +205,18 @@ def test_inner_crease_shares_both_hips_and_delays_roll():
     )
     src = np.zeros((len(v), len(skel.names)))
     src[:, 0] = 0.3
-    src[:, left] = 0.35 * (1 + np.sign(x.ravel()))
-    src[:, right] = 0.7 - src[:, left]
-    result = refine_weights(v, f, skel, src, canonical_body=True)
+    # Midline vertices share hips + leftUpperLeg + rightUpperLeg; outer interior columns are single-sided.
+    for row in range(x.shape[0]):
+        for col in range(x.shape[1]):
+            idx = ids[row, col]
+            if x[row, col] < -0.02:
+                src[idx, right] = 0.7
+            elif x[row, col] > 0.02:
+                src[idx, left] = 0.7
+            else:
+                src[idx, left] = 0.35
+                src[idx, right] = 0.35
+    result = refine_weights(v, f, skel, src)
     np.testing.assert_allclose(result.sum(axis=1), 1, rtol=0, atol=1e-12)
     np.testing.assert_array_equal(result[ids[[0, -1]]], src[ids[[0, -1]]])
     assert np.isfinite(result).all() and result.min() >= 0
@@ -206,8 +230,6 @@ def test_inner_crease_shares_both_hips_and_delays_roll():
 
 def test_invalid_palettes_pose_data_and_loose_points():
     v, f, rings, skel, w = cylinder()
-    with pytest.raises(ValueError, match="Missing canonical joint"):
-        refine_weights(v, f, skel, w, canonical_body=True)
     with pytest.raises(ValueError, match="Invalid pose pair"):
         refine_weights(v, f, skel, w, poses={"bad": np.zeros((1, 3, 4, 4))})
     with pytest.raises(ValueError):
