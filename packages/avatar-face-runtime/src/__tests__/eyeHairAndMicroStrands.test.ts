@@ -254,17 +254,13 @@ describe('card coverage and depth', () => {
     const main = shader(combed).fragment;
     expect(main.match(/textureSampleBias\(/g)).toHaveLength(1);
     expect(main).toContain('smoothstep( 0.28, 0.32,');
-    expect(main).not.toMatch(/fwidth\( DiffuseColor.w \)|pow\( sqrt\( max\(/);
-    // Unified card shader gates alphaHash via uAlphaHashEnabled (0 shader recompiles on Standard <-> Ultra).
-    expect(main).toContain('uAlphaHashEnabled');
-    expect(combed.uAlphaHashEnabled.value).toBe(0);
-    expect(main.match(/discard;/g)).toHaveLength(2);
+    expect(main).not.toMatch(/fwidth\( DiffuseColor.w \)|pixScale|pow\( sqrt\( max\(/);
+    expect(main.match(/discard;/g)).toHaveLength(1);
     expect(main.indexOf('discard;')).toBeLessThan(main.indexOf('textureSample('));
     const shadow = shader(combed, 'shadow').fragment;
     expect(shadow.match(/textureSample\(/g)).toHaveLength(1);
     expect(shadow.match(/discard;/g)).toHaveLength(1);
-    expect(shadow).toContain('uMaskCutoff');
-    expect(combed.uMaskCutoff.value).toBeCloseTo(0.25, 6);
+    expect(shadow).toContain('> 0.25');
     expect(shadow).not.toMatch(/textureSampleBias|uFiberDetail|pixScale|fwidth/);
     for (const name of ['HairScalp', 'HairBaby', 'HairFlyaways']) {
       raw.name = name;
@@ -292,9 +288,9 @@ describe('card coverage and depth', () => {
     expect(material.opacityNode?.isNode).toBe(true);
     expect(shader(mesh).fragment).toContain('fwidth( DiffuseColor.w )');
     const code = shader(mesh, 'shadow');
-    expect(code.fragment).toContain('uMaskCutoff');
+    expect(code.fragment.match(/textureSample\(/g)).toHaveLength(1);
     expect(code.vertex).toContain('color : vec4<f32>');
-    expect(code.fragment.match(/discard;/g)!.length).toBeGreaterThanOrEqual(1);
+    expect(code.fragment.match(/discard;/g)).toHaveLength(1);
     expect(code.fragment).not.toMatch(/uFiberDetail|pixScale|fwidth/);
     expect(new AvatarHairMaterial({ alphaToCoverage: true }).alphaToCoverage).toBe(false);
   });
@@ -354,7 +350,7 @@ describe('card coverage and depth', () => {
       const { fragment } = shader(new Mesh(geometry, material), 'shadow');
       expect(fragment.match(/textureLoad\(/g)).toHaveLength(1);
       expect(fragment).toContain('i32( vSlotLayer )');
-      expect(fragment.match(/discard;/g)!.length).toBeGreaterThanOrEqual(1);
+      expect(fragment.match(/discard;/g)).toHaveLength(1);
       expect(fragment).not.toMatch(/uFiberDetail|uTint/);
     }
   });

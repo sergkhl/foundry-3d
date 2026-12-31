@@ -5,10 +5,9 @@ import {
   type PhysicalLightingModel, type SkinnedMesh, type Texture, type UniformNode,
 } from 'three/webgpu';
 import {
-  Fn, If, abs, ambientOcclusion, atan, attribute, bool, ceil, clamp, cross, dFdx, dFdy, diffuseColor, diffuseContribution, dot, exp2,
-  float, floor, fract, fwidth, length, log2, luminance, materialOpacity, max, min, mix, modelViewMatrix, normalLocal, normalView,
-  normalViewGeometry, positionGeometry, positionLocal, positionView, positionViewDirection, reference, referenceBuffer, sin,
-  smoothstep, tangentGeometry, tangentLocal, texture, uint, uniform, uv, varying, vec2, vec3, vec4,
+  Fn, If, ambientOcclusion, atan, attribute, cross, diffuseContribution, dot, float, luminance, materialOpacity, mix, modelViewMatrix,
+  normalLocal, normalView, normalViewGeometry, positionGeometry, positionView, positionViewDirection,
+  reference, referenceBuffer, smoothstep, tangentGeometry, tangentLocal, texture, uint, uniform, uv, varying, vec2, vec3, vec4,
 } from 'three/tsl';
 import {
   DEFAULT_HAIR_ALPHA_CUTOFF,
@@ -406,41 +405,6 @@ class HairLightingModel extends AvatarLightingModel {
   }
 }
 
-const ALPHA_HASH_SCALE = 0.05;
-
-const alphaHash2D = /*@__PURE__*/ Fn(([value]: [Node<'vec2'>]) => {
-  return fract(
-    float(1.0e4).mul(sin(float(17.0).mul(value.x).add(float(0.1).mul(value.y))))
-      .mul(float(0.1).add(abs(sin(float(13.0).mul(value.y).add(value.x))))),
-  );
-});
-
-const alphaHash3D = /*@__PURE__*/ Fn(([value]: [Node<'vec3'>]) => {
-  return alphaHash2D(vec2(alphaHash2D(value.xy), value.z));
-});
-
-// Matches Three.js r188 Wyman 2017 hashed alpha testing so mask <-> alphaHash
-// switches live via uAlphaHashEnabled with 0 shader recompiles.
-const getHairAlphaHashThreshold = /*@__PURE__*/ Fn(([position]: [Node<'vec3'>]) => {
-  const maxDeriv = max(length(dFdx(position.xyz)), length(dFdy(position.xyz)));
-  const pixScale = float(1).div(float(ALPHA_HASH_SCALE).mul(maxDeriv)).toVar('pixScale');
-  const pixScales = vec2(exp2(floor(log2(pixScale))), exp2(ceil(log2(pixScale))));
-  const alpha = vec2(
-    alphaHash3D(floor(pixScales.x.mul(position.xyz))),
-    alphaHash3D(floor(pixScales.y.mul(position.xyz))),
-  );
-  const lerpFactor = fract(log2(pixScale));
-  const x = lerpFactor.oneMinus().mul(alpha.x).add(lerpFactor.mul(alpha.y));
-  const a = min(lerpFactor, lerpFactor.oneMinus());
-  const cases = vec3(
-    x.mul(x).div(float(2.0).mul(a).mul(a.oneMinus())),
-    x.sub(float(0.5).mul(a)).div(a.oneMinus()),
-    float(1.0).sub(x.oneMinus().mul(x.oneMinus()).div(float(2.0).mul(a).mul(a.oneMinus()))),
-  );
-  const threshold = x.lessThan(a.oneMinus()).select(x.lessThan(a).select(cases.x, cases.y), cases.z);
-  return clamp(threshold, 1.0e-6, 1.0);
-});
-
 export class AvatarHairMaterial extends AvatarMaterial {
   readonly uHairCenter = uniform(new Vector3()).setName('uHairCenter');
   readonly uHairRadii = uniform(new Vector3(0.1, 0.13, 0.11)).setName('uHairRadii');
@@ -455,18 +419,6 @@ export class AvatarHairMaterial extends AvatarMaterial {
   readonly uFiberDetail = uniform(0.35).setName('uFiberDetail');
   readonly uStrandIdVariation = uniform(0.14).setName('uStrandIdVariation');
   readonly uShadowAlphaCutoff = uniform(0.35).setName('uShadowAlphaCutoff');
-  /** Live uniform gate (`1` = alphaHash, `0` = mask) avoiding shader recompiles on Standard <-> Ultra toggles. */
-  readonly uAlphaHashEnabled = uniform(0).setName('uAlphaHashEnabled');
-  /** Active alphaTest cutoff for hard mask mode (`0` when using hashed/MSAA coverage ramp or alphaHash). */
-  readonly uAlphaMaskCutoff = uniform(DEFAULT_HAIR_ALPHA_CUTOFF).setName('uAlphaMaskCutoff');
-  /** Live uniform gate (`1` when using the 0.04-wide prefiltered coverage ramp, `0` for raw alpha). */
-  readonly uAlphaHashedRamp = uniform(0).setName('uAlphaHashedRamp');
-  /** Live uniform gate (`1` when hardware alpha-to-coverage is active on MSAA targets, `0` otherwise). */
-  readonly uAlphaToCoverageActive = uniform(0).setName('uAlphaToCoverageActive');
-  /** Authored mask cutoff shared by beauty mask mode and the shadow mask pass. */
-  readonly uMaskCutoff = uniform(DEFAULT_HAIR_ALPHA_CUTOFF).setName('uMaskCutoff');
-  /** Start of the 0.04-wide edge ramp for hash or MSAA coverage when `hashAlphaFloor > 0`. */
-  readonly uHashAlphaFloor = uniform(0).setName('uHashAlphaFloor');
   alphaMode: AvatarHairAlphaMode;
   readonly flowMap: Texture | null;
   readonly depthMap: Texture | null;
@@ -478,17 +430,17 @@ export class AvatarHairMaterial extends AvatarMaterial {
   private readonly surface: ReturnType<typeof fiberSurface>;
   private readonly baseAlphaNode: Node<'float'>;
   private readonly baseAlbedoNode: Node<'vec4'>;
-  private _hashAlphaFloorValue: number;
-  private _maskCutoffValue: number;
-  private _blendCoverageMultiplier: Node<'float'> | null = null;
-  private _alphaInitialized = false;
-  private _appliedHashFloor = -1;
-  private _appliedMaskCutoff = -1;
-  private _appliedCoverageFamily: 'none' | 'opaque' | 'card' | 'blend' = 'none';
-  private _appliedHasBiasedRamp = false;
+  private hashAlphaFloorValue: number;
+  private maskCutoffValue: number;
+  private blendCoverageMultiplier: Node<'float'> | null = null;
+  private alphaInitialized = false;
+  private appliedHashFloor = -1;
+  private appliedMaskCutoff = -1;
+  private readonly initOptions: AvatarHairMaterialOptions;
 
   constructor(options: AvatarHairMaterialOptions = {}) {
     super({ ...options, liveRegions: false });
+    this.initOptions = { ...options };
     this.name = 'AvatarHair';
     this.flowMap = options.flowMap ?? null;
     this.depthMap = options.depthMap ?? null;
@@ -496,10 +448,8 @@ export class AvatarHairMaterial extends AvatarMaterial {
     assertTextureFormat(this.flowMap, 'flowMap', { linear: true, unpremultiplied: true });
     assertTextureFormat(this.depthMap, 'depthMap', { linear: true, unpremultiplied: true });
     this.alphaMode = options.alphaMode ?? 'opaque';
-    this._hashAlphaFloorValue = clamp01(options.hashAlphaFloor ?? 0);
-    this._maskCutoffValue = clamp01(options.alphaCutoff ?? DEFAULT_HAIR_ALPHA_CUTOFF);
-    this.uMaskCutoff.value = this._maskCutoffValue;
-    this.uHashAlphaFloor.value = this._hashAlphaFloorValue;
+    this.hashAlphaFloorValue = clamp01(options.hashAlphaFloor ?? 0);
+    this.maskCutoffValue = clamp01(options.alphaCutoff ?? DEFAULT_HAIR_ALPHA_CUTOFF);
     this.tangentMode = options.tangentMode ?? 'auto';
     this.rootMode = options.rootMode ?? 'uv';
     this.hairMask = options.hairMask?.clamp() ?? null;
@@ -526,27 +476,26 @@ export class AvatarHairMaterial extends AvatarMaterial {
     this.baseAlbedoNode = this.colorNode as Node<'vec4'>;
     if (this.alphaMode !== 'opaque') {
       this.userData.hairGeometryStyle = 'cards';
-      this.userData.hairMaskCutoff = this._maskCutoffValue;
+      this.userData.hairMaskCutoff = this.maskCutoffValue;
       this.configureAlphaState(this.alphaMode, {
-        alphaCutoff: this._maskCutoffValue,
+        alphaCutoff: this.maskCutoffValue,
         alphaToCoverage: options.alphaToCoverage ?? false,
         doubleSide: true,
-        hashAlphaFloor: this._hashAlphaFloorValue,
+        hashAlphaFloor: this.hashAlphaFloorValue,
       });
     } else {
-      this._alphaInitialized = true;
-      this._appliedHashFloor = this._hashAlphaFloorValue;
-      this._appliedMaskCutoff = this._maskCutoffValue;
-      this._appliedCoverageFamily = 'opaque';
+      this.alphaInitialized = true;
+      this.appliedHashFloor = this.hashAlphaFloorValue;
+      this.appliedMaskCutoff = this.maskCutoffValue;
     }
   }
 
   get hashAlphaFloor(): number {
-    return this._hashAlphaFloorValue;
+    return this.hashAlphaFloorValue;
   }
 
   get maskCutoff(): number {
-    return this._maskCutoffValue;
+    return this.maskCutoffValue;
   }
 
   /**
@@ -555,9 +504,9 @@ export class AvatarHairMaterial extends AvatarMaterial {
    * in-place alpha mode transitions.
    */
   setBlendCoverageMultiplier(multiplier: Node<'float'> | null): void {
-    this._blendCoverageMultiplier = multiplier;
+    this.blendCoverageMultiplier = multiplier;
     if (this.alphaMode === 'blend') {
-      this.setupBlendCoverage(this.baseAlphaNode);
+      this.setupCoverage(this.baseAlphaNode, this.hashAlphaFloorValue, this.maskCutoffValue);
       this.needsUpdate = true;
     }
   }
@@ -565,7 +514,7 @@ export class AvatarHairMaterial extends AvatarMaterial {
   private configureAlphaState(
     mode: AvatarHairAlphaMode,
     options: { alphaCutoff: number; alphaToCoverage: boolean; doubleSide: boolean; hashAlphaFloor: number },
-  ): { changed: boolean; needsRebuild: boolean } {
+  ): boolean {
     const nextSide = options.doubleSide ? DoubleSide : FrontSide;
     const nextTransparent = mode === 'blend';
     const nextDepthWrite = mode !== 'blend';
@@ -577,10 +526,8 @@ export class AvatarHairMaterial extends AvatarMaterial {
     const nextHashFloor = clamp01(options.hashAlphaFloor);
     const useHashedRamp = (nextAlphaHash || nextAlphaToCoverage) && nextHashFloor > 0;
     const nextAlphaTest = mode === 'mask' && !useHashedRamp ? nextCutoff : 0;
-    const nextFamily: 'opaque' | 'card' | 'blend' = mode === 'opaque' ? 'opaque' : mode === 'blend' ? 'blend' : 'card';
-    const nextHasBiasedRamp = nextFamily === 'card' && nextHashFloor > 0;
 
-    const changed = !this._alphaInitialized
+    const changed = !this.alphaInitialized
       || this.alphaMode !== mode
       || this.side !== nextSide
       || this.transparent !== nextTransparent
@@ -590,21 +537,10 @@ export class AvatarHairMaterial extends AvatarMaterial {
       || this.alphaHash !== nextAlphaHash
       || this.alphaToCoverage !== nextAlphaToCoverage
       || this.alphaTest !== nextAlphaTest
-      || (mode !== 'opaque' && this._appliedHashFloor !== nextHashFloor)
-      || (mode === 'mask' && this._appliedMaskCutoff !== nextCutoff);
+      || (mode !== 'opaque' && this.appliedHashFloor !== nextHashFloor)
+      || (mode === 'mask' && this.appliedMaskCutoff !== nextCutoff);
 
-    if (!changed) return { changed: false, needsRebuild: false };
-
-    const canUpdateUniformsOnly = this._alphaInitialized
-      && this._appliedCoverageFamily === 'card'
-      && nextFamily === 'card'
-      && this.side === nextSide
-      && this.transparent === nextTransparent
-      && this.depthWrite === nextDepthWrite
-      && this.premultipliedAlpha === nextPremultiplied
-      && this.forceSinglePass === nextForceSinglePass
-      && this._appliedHasBiasedRamp === nextHasBiasedRamp
-      && (!nextHasBiasedRamp || this._appliedHashFloor === nextHashFloor);
+    if (!changed) return false;
 
     this.alphaMode = mode;
     this.side = nextSide;
@@ -614,46 +550,29 @@ export class AvatarHairMaterial extends AvatarMaterial {
     this.forceSinglePass = nextForceSinglePass;
     this.alphaHash = nextAlphaHash;
     this.alphaToCoverage = nextAlphaToCoverage;
-    // Update the underlying _alphaTest backing field directly on uniform-only switches so
-    // Three's Material.alphaTest setter does not bump material.version on mask <-> alphaHash.
-    if (canUpdateUniformsOnly) {
-      (this as unknown as { _alphaTest: number })._alphaTest = nextAlphaTest;
-    } else {
-      this.alphaTest = nextAlphaTest;
-    }
+    this.alphaTest = nextAlphaTest;
+    this.alphaInitialized = true;
+    this.appliedHashFloor = nextHashFloor;
+    this.appliedMaskCutoff = nextCutoff;
 
-    this.uAlphaHashEnabled.value = nextAlphaHash ? 1 : 0;
-    this.uAlphaMaskCutoff.value = mode === 'mask' && !useHashedRamp ? nextCutoff : 0;
-    this.uAlphaHashedRamp.value = useHashedRamp ? 1 : 0;
-    this.uAlphaToCoverageActive.value = nextAlphaToCoverage ? 1 : 0;
-    this.uMaskCutoff.value = nextCutoff;
-    this.uHashAlphaFloor.value = nextHashFloor;
-
-    this._alphaInitialized = true;
-    this._appliedHashFloor = nextHashFloor;
-    this._appliedMaskCutoff = nextCutoff;
-
-    if (canUpdateUniformsOnly) {
-      return { changed: true, needsRebuild: false };
-    }
-
-    this._appliedCoverageFamily = nextFamily;
-    this._appliedHasBiasedRamp = nextHasBiasedRamp;
-
-    if (nextFamily === 'opaque') {
+    if (mode === 'opaque') {
       this.colorNode = this.baseAlbedoNode;
       this.opacityNode = null;
       this.maskNode = null;
       this.maskShadowNode = null;
-    } else if (nextFamily === 'blend') {
-      this.setupBlendCoverage(this.baseAlphaNode);
     } else {
-      this.setupCardCoverage(this.baseAlphaNode, nextHashFloor);
+      this.setupCoverage(this.baseAlphaNode, nextHashFloor, nextCutoff);
     }
-    return { changed: true, needsRebuild: true };
+    return true;
   }
 
-  private buildShadowNodes(): { alpha: Node<'float'>; shadowFactor: Node<'float'> } {
+  private setupCoverage(baseAlpha: Node<'float'>, hashFloor: number, maskCutoff: number): void {
+    // Reset coverage nodes before rebuilding so in-place switches never leak stale pass hooks.
+    this.maskNode = null;
+    this.maskShadowNode = null;
+    // For alpha coverage Renderer._getShadowNodes multiplies map.a * colorNode.a but
+    // ignores opacityNode. Move the shared albedo alpha to opacityNode for
+    // the beauty pass, leaving the renderer's single map factor in shadows.
     const albedo = this.baseAlbedoNode;
     // Array textures stay on the layered path in AvatarMaterial. Sample
     // their coverage directly so shadow shaders never need the fiber BRDF.
@@ -670,94 +589,39 @@ export class AvatarHairMaterial extends AvatarMaterial {
       }
       return vec4(albedo.rgb, 1);
     })();
-    return { alpha, shadowFactor };
-  }
-
-  private setupCardCoverage(baseAlpha: Node<'float'>, hashFloor: number): void {
-    // Reset coverage nodes before rebuilding so structural switches never leak stale pass hooks.
-    this.maskNode = null;
-    this.maskShadowNode = null;
-    const { alpha, shadowFactor } = this.buildShadowNodes();
+    // Confine stochastic or MSAA coverage to the same narrow transition.
+    // The interior of a combed lock must cover every sample, even over white.
     let coverage = baseAlpha;
-    if (hashFloor > 0) {
+    if ((this.alphaHash || this.alphaToCoverage) && hashFloor > 0) {
       const start = Math.min(hashFloor, 0.96);
       // Prefilter the coverage by just under one mip. Color and strand
       // relief still use the original footprint, as does shadow coverage.
       const matte = this.map ? texture(this.map, uv()).bias(float(0.8)).a : baseAlpha;
-      const rampCoverage = smoothstep(start, start + 0.04, matte);
-      coverage = mix(baseAlpha, rampCoverage, this.uAlphaHashedRamp);
-      // Reject transparent gutters up front using only the prefiltered matte tap,
-      // before sampling full-resolution albedo/flow/depth textures or running the fiber BRDF.
-      this.maskNode = this.uAlphaHashedRamp.lessThanEqual(0.5).or(rampCoverage.greaterThan(0));
-    }
-    this.opacityNode = materialOpacity.mul(coverage);
-    // Drive both mask and alphaHash shadow rejection through one unified uniform cutoff
-    // so shadow pipelines never recompile when toggling Standard <-> Ultra.
-    const shadowCutoff = mix(this.uMaskCutoff, this.uShadowAlphaCutoff.clamp(), this.uAlphaHashEnabled);
-    this.maskShadowNode = alpha.mul(shadowFactor).greaterThan(shadowCutoff);
-  }
-
-  private setupBlendCoverage(baseAlpha: Node<'float'>): void {
-    this.maskNode = null;
-    this.maskShadowNode = null;
-    const { alpha, shadowFactor } = this.buildShadowNodes();
-    this.opacityNode = this._blendCoverageMultiplier
-      ? materialOpacity.mul(baseAlpha).mul(this._blendCoverageMultiplier)
-      : materialOpacity.mul(baseAlpha);
-    // MRT velocity does not blend. Empty texels must leave the visible
-    // surface's vector intact. Three applies COLOR_0.a to beauty separately.
-    this.maskNode = baseAlpha.mul(shadowFactor).greaterThan(1 / 255);
-    this.maskShadowNode = alpha.mul(shadowFactor).greaterThan(this.uShadowAlphaCutoff.clamp());
-  }
-
-  override setupDiffuseColor(builder: NodeBuilder): void {
-    if (this._appliedCoverageFamily !== 'card') {
-      super.setupDiffuseColor(builder);
-      return;
-    }
-    // Suppress Three.js's static alphaTest / alphaHash / opaque-alpha branches while running
-    // super.setupDiffuseColor so mask <-> alphaHash executes through one unified uniform-gated
-    // fragment shader with zero live shader recompiles.
-    const self = this as unknown as { _alphaTest: number };
-    const savedAlphaTest = self._alphaTest;
-    const savedAlphaHash = this.alphaHash;
-    const savedAlphaToCoverage = this.alphaToCoverage;
-    self._alphaTest = 0;
-    this.alphaHash = false;
-    this.alphaToCoverage = true;
-    try {
-      super.setupDiffuseColor(builder);
-    } finally {
-      self._alphaTest = savedAlphaTest;
-      this.alphaHash = savedAlphaHash;
-      this.alphaToCoverage = savedAlphaToCoverage;
-    }
-
-    const shouldDiscard = bool(false).toVar();
-    If(this.uAlphaHashEnabled.greaterThan(0.5), () => {
-      shouldDiscard.assign(diffuseColor.a.lessThan(getHairAlphaHashThreshold(positionLocal)));
-      diffuseColor.a.assign(1.0);
-    }).ElseIf(this.uAlphaMaskCutoff.greaterThan(0), () => {
-      if (!this._appliedHasBiasedRamp) {
-        If(this.uAlphaToCoverageActive.greaterThan(0.5), () => {
-          diffuseColor.a.assign(
-            smoothstep(this.uAlphaMaskCutoff, this.uAlphaMaskCutoff.add(fwidth(diffuseColor.a)), diffuseColor.a),
-          );
-          shouldDiscard.assign(diffuseColor.a.lessThanEqual(0));
-        }).Else(() => {
-          shouldDiscard.assign(diffuseColor.a.lessThanEqual(this.uAlphaMaskCutoff));
-          diffuseColor.a.assign(1.0);
-        });
-      } else {
-        shouldDiscard.assign(diffuseColor.a.lessThanEqual(this.uAlphaMaskCutoff));
-        diffuseColor.a.assign(1.0);
+      coverage = smoothstep(start, start + 0.04, matte);
+      // r188 runs maskNode before diffuse color and the stochastic threshold.
+      // Transparent gutters cannot pass either test, so reject them up front.
+      this.maskNode = coverage.greaterThan(0);
+      if (this.alphaMode === 'mask') {
+        // r188 would widen the ramp again with fwidth(alphaTest). Use the
+        // authored, unbiased cutoff only in the single-sample shadow pass.
+        this.maskShadowNode = alpha.mul(shadowFactor).greaterThan(maskCutoff);
+        this.alphaTest = 0;
       }
-    }).Else(() => {
-      If(this.uAlphaToCoverageActive.lessThanEqual(0.5), () => {
-        diffuseColor.a.assign(1.0);
-      });
-    });
-    shouldDiscard.discard();
+    }
+    this.opacityNode = this.alphaMode === 'blend' && this.blendCoverageMultiplier
+      ? materialOpacity.mul(coverage).mul(this.blendCoverageMultiplier)
+      : materialOpacity.mul(coverage);
+    if (this.alphaMode === 'blend') {
+      // MRT velocity does not blend. Empty texels must leave the visible
+      // surface's vector intact. Three applies COLOR_0.a to beauty separately.
+      this.maskNode = baseAlpha.mul(shadowFactor).greaterThan(1 / 255);
+    }
+    // The shadow override copies alphaTest, but neither alphaHash nor
+    // alphaToCoverage. maskShadowNode discards depth without requiring
+    // transmitted shadow maps, unlike castShadowNode.
+    if (this.alphaHash || this.alphaMode === 'blend') {
+      this.maskShadowNode = alpha.mul(shadowFactor).greaterThan(this.uShadowAlphaCutoff.clamp());
+    }
   }
 
   protected override setupBindNormal(builder: NodeBuilder): void {
@@ -779,26 +643,25 @@ export class AvatarHairMaterial extends AvatarMaterial {
   /**
    * Switch between `'opaque'`, `'mask'`, `'alphaHash'`, and `'blend'` in place on the
    * same `AvatarHairMaterial` instance (keeping borrowed textures and velocity hooks intact).
-   * Transitions between `'mask'` and `'alphaHash'` update live uniforms with zero `needsUpdate`
-   * / zero shader recompiles; structural transitions set `needsUpdate = true`.
+   * Returns true when any material state changed and sets `needsUpdate = true`.
    */
   setAlphaMode(mode: AvatarHairAlphaMode, options: AvatarHairAlphaModeOptions = {}): boolean {
     if (options.hashAlphaFloor !== undefined) {
-      this._hashAlphaFloorValue = clamp01(options.hashAlphaFloor);
+      this.hashAlphaFloorValue = clamp01(options.hashAlphaFloor);
     }
     if (options.alphaCutoff !== undefined) {
-      this._maskCutoffValue = clamp01(options.alphaCutoff);
+      this.maskCutoffValue = clamp01(options.alphaCutoff);
       if (this.userData?.hairGeometryStyle === 'cards' || mode !== 'opaque') {
-        this.userData.hairMaskCutoff = this._maskCutoffValue;
+        this.userData.hairMaskCutoff = this.maskCutoffValue;
       }
     }
-    const { changed, needsRebuild } = this.configureAlphaState(mode, {
-      alphaCutoff: this._maskCutoffValue,
+    const changed = this.configureAlphaState(mode, {
+      alphaCutoff: this.maskCutoffValue,
       alphaToCoverage: options.alphaToCoverage ?? (mode === 'mask' ? this.alphaToCoverage : false),
       doubleSide: options.doubleSide ?? (mode !== 'opaque'),
-      hashAlphaFloor: this._hashAlphaFloorValue,
+      hashAlphaFloor: this.hashAlphaFloorValue,
     });
-    if (needsRebuild) this.needsUpdate = true;
+    if (changed) this.needsUpdate = true;
     return changed;
   }
 
@@ -830,7 +693,7 @@ export class AvatarHairMaterial extends AvatarMaterial {
 
     const storedCutoff = typeof this.userData?.hairMaskCutoff === 'number'
       ? this.userData.hairMaskCutoff
-      : (this.alphaTest > 0 ? this.alphaTest : this._maskCutoffValue);
+      : (this.alphaTest > 0 ? this.alphaTest : this.maskCutoffValue);
     this.userData.hairGeometryStyle = 'cards';
     this.userData.hairMaskCutoff = storedCutoff;
 
@@ -862,6 +725,63 @@ export class AvatarHairMaterial extends AvatarMaterial {
       alphaToCoverage: resolution.alphaToCoverage ?? false,
       doubleSide: resolution.doubleSide,
     });
+  }
+
+  /**
+   * Copy live scalar/color uniforms from another `AvatarHairMaterial` without
+   * mutating shader graph structure or cloning textures.
+   */
+  syncParametersFrom(source: AvatarHairMaterial): void {
+    this.color.copy(source.color);
+    this.roughness = source.roughness;
+    this.metalness = source.metalness;
+    this.opacity = source.opacity;
+    this.uCelStrength.value = source.uCelStrength.value;
+    this.uHairCenter.value.copy(source.uHairCenter.value);
+    this.uHairRadii.value.copy(source.uHairRadii.value);
+    this.uNormalTransfer.value = source.uNormalTransfer.value;
+    this.uAnisotropy.value = source.uAnisotropy.value;
+    this.uPrimaryShift.value = source.uPrimaryShift.value;
+    this.uSpecSharpness.value = source.uSpecSharpness.value;
+    this.uSecondaryShift.value = source.uSecondaryShift.value;
+    this.uSecondaryStrength.value = source.uSecondaryStrength.value;
+    this.uRimTransmission.value = source.uRimTransmission.value;
+    this.uRootAO.value = source.uRootAO.value;
+    this.uFiberDetail.value = source.uFiberDetail.value;
+    this.uStrandIdVariation.value = source.uStrandIdVariation.value;
+    this.uShadowAlphaCutoff.value = source.uShadowAlphaCutoff.value;
+    this.uTintR.value.copy(source.uTintR.value);
+    this.uTintG.value.copy(source.uTintG.value);
+    this.uTintB.value.copy(source.uTintB.value);
+    this.uTintA.value.copy(source.uTintA.value);
+    this.uTintStrength.value = source.uTintStrength.value;
+    this.uUnmaskedTintColor.value.copy(source.uUnmaskedTintColor.value);
+    this.uUnmaskedTintReferenceColor.value.copy(source.uUnmaskedTintReferenceColor.value);
+    this.uUnmaskedTintStrength.value = source.uUnmaskedTintStrength.value;
+  }
+
+  /**
+   * Create a lean sibling `AvatarHairMaterial` compiled strictly for `resolution`
+   * while borrowing the exact same Texture instances (zero `texture.clone()`).
+   * Swapping cached siblings on a mesh avoids warm shader/pipeline recompiles
+   * across Standard (`mask`) <-> Ultra (`alphaHash`) toggles with zero fragment overhead.
+   */
+  cloneForAlphaResolution(resolution: AvatarHairAlphaResolution): AvatarHairMaterial {
+    const variant = new AvatarHairMaterial({
+      ...this.initOptions,
+      alphaMode: resolution.alphaMode,
+      alphaCutoff: this.maskCutoffValue,
+      alphaToCoverage: resolution.alphaToCoverage ?? false,
+      hashAlphaFloor: this.hashAlphaFloorValue,
+    });
+    variant.name = this.name;
+    variant.userData = { ...this.userData };
+    variant.syncParametersFrom(this);
+    if (this.blendCoverageMultiplier) {
+      variant.setBlendCoverageMultiplier(this.blendCoverageMultiplier);
+    }
+    variant.applyHairAlphaResolution(resolution);
+    return variant;
   }
 
   /** Static convenience helper delegating to `material.applyHairAlphaResolution(resolution)`. */

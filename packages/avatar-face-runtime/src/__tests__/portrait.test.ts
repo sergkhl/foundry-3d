@@ -1302,9 +1302,14 @@ describe('portraitBustBinder', () => {
     const oldDispose = vi.spyOn(oldCardMat, 'dispose');
     binding.setHairAlphaMode('alphaHash');
     expect(binding.alphaMode).toBe('alphaHash');
+    const hashedCardMat = cards.material as AvatarHairMaterial;
+    expect(hashedCardMat.alphaMode).toBe('alphaHash');
+    expect(hashedCardMat.alphaHash).toBe(true);
+    expect(hashedCardMat.map).toBe(oldCardMat.map);
+    expect(oldDispose).not.toHaveBeenCalled();
+    // Returning to mask reuses the exact cached original material with zero disposal.
+    binding.setHairAlphaMode('mask');
     expect(cards.material).toBe(oldCardMat);
-    expect((cards.material as AvatarHairMaterial).alphaMode).toBe('alphaHash');
-    expect((cards.material as AvatarHairMaterial).alphaHash).toBe(true);
     expect(oldDispose).not.toHaveBeenCalled();
 
     binding.dispose();
@@ -1688,8 +1693,22 @@ describe('lifted portrait engine helpers', () => {
         expect(skinKeyUltra1).not.toBe(skinKeyAfterStd);
         real.applyQuality(stdSettings, rig);
         expect(real.binding.skinMaterials[0]!.customProgramCacheKey()).toBe(skinKeyAfterStd);
+        const cardMesh = real.binding.hairCardMeshes.find(m => m.name === 'HairCombed')!;
+        const stdHairMat = cardMesh.material as AvatarHairMaterial;
+        const stdHairVersion = stdHairMat.version;
         real.applyQuality(ultraSettings, rig);
         expect(real.binding.skinMaterials[0]!.customProgramCacheKey()).toBe(skinKeyUltra1);
+        const ultraHairMat = cardMesh.material as AvatarHairMaterial;
+        const ultraHairVersion = ultraHairMat.version;
+        expect(ultraHairMat).not.toBe(stdHairMat);
+        expect(ultraHairMat.map).toBe(stdHairMat.map);
+        // Subsequent warm toggles swap between cached lean mask and alphaHash materials (0 version bumps).
+        real.applyQuality(stdSettings, rig);
+        expect(cardMesh.material).toBe(stdHairMat);
+        expect(stdHairMat.version).toBe(stdHairVersion);
+        real.applyQuality(ultraSettings, rig);
+        expect(cardMesh.material).toBe(ultraHairMat);
+        expect(ultraHairMat.version).toBe(ultraHairVersion);
       } finally {
         real.dispose();
       }
