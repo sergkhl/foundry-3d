@@ -54,6 +54,7 @@ export interface PortraitUltraPass {
   readonly forward: ForwardScenePassHandle;
   readonly pipeline: RenderPipeline;
   readonly realistic: UniformNode<'bool', boolean>;
+  activate?(): void;
   reset(): void;
   dispose(): void;
 }
@@ -138,11 +139,27 @@ export function createPortraitUltraPass(
     forward,
     pipeline,
     realistic,
+    activate() {
+      ultraPipelines.set(renderer, rig);
+    },
     reset() {
+      if (ultraPipelines.get(renderer) === rig) ultraPipelines.delete(renderer);
       // setSize releases the resident targets and invalidates temporal history.
       // Reuse the node graph so toggling Ultra never accumulates per-pass bindings.
       forward.setSize(1, 1);
       traa.setSize(1, 1);
+      const traaReproj = (traa as unknown as {
+        _reprojection?: {
+          _previousDepthRenderTarget?: {
+            setSize?: (w: number, h: number) => void;
+            dispose?: () => void;
+            depthTexture?: { dispose?: () => void };
+          };
+        };
+      })._reprojection;
+      traaReproj?._previousDepthRenderTarget?.setSize?.(1, 1);
+      traaReproj?._previousDepthRenderTarget?.depthTexture?.dispose?.();
+      traaReproj?._previousDepthRenderTarget?.dispose?.();
       toneMapped.setSize(1, 1);
       rcas.setSize(1, 1);
     },

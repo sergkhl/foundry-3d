@@ -561,15 +561,23 @@ export class AvatarMaterial extends StudioStandardNodeMaterial {
       const irisRgb = mix(this.uTintG.rgb.mul(irisShade), base.rgb, catchlight);
 
       // Normalize only when channels overlap (> 1), preserving zero bleed when a channel is 0.
+      // Channel B masks both eyebrows (upper face) and lips (lower face / cosmeticDecalMap.r):
+      // keep lips in natural rosy vermilion harmonized with skinRgb (avoiding eyebrow-brown lipstick)
+      // while tinting eyebrows with uTintB.
       const total = rgba.dot(vec4(1));
       const norm = total.max(1);
       const wR = rgba.r.div(norm).mul(strength);
       const wG = rgba.g.div(norm).mul(strength);
-      const baSum = rgba.b.add(rgba.a);
+      const isLip = uv().y.smoothstep(0.36, 0.42);
+      const wLip = rgba.b.mul(isLip).div(norm).mul(strength);
+      const bBrow = rgba.b.mul(isLip.oneMinus());
+      const baSum = bBrow.add(rgba.a);
       const wBA = baSum.div(norm).mul(strength);
-      const baDye = this.uTintB.mul(rgba.b).add(this.uTintA.mul(rgba.a)).div(baSum.max(1e-5)).mul(value ?? garmentShade);
-      const keep = float(1).sub(wR.add(wG).add(wBA)).clamp();
-      const blended = base.rgb.mul(keep).add(skinRgb.mul(wR)).add(irisRgb.mul(wG)).add(baDye.mul(wBA));
+      const baDye = this.uTintB.mul(bBrow).add(this.uTintA.mul(rgba.a)).div(baSum.max(1e-5)).mul(value ?? garmentShade);
+      const skinRatio = skinRgb.div(base.rgb.max(vec3(0.05))).clamp(0.08, 1.30);
+      const naturalLipRgb = base.rgb.mul(skinRatio).mul(vec3(1.06, 0.86, 0.84));
+      const keep = float(1).sub(wR.add(wG).add(wLip).add(wBA)).clamp();
+      const blended = base.rgb.mul(keep).add(skinRgb.mul(wR)).add(irisRgb.mul(wG)).add(naturalLipRgb.mul(wLip)).add(baDye.mul(wBA));
       return vec4(blended, base.a);
     }
     // Normalize filtered overlaps without amplifying near-zero atlas padding.

@@ -392,9 +392,9 @@ function freckleLayer(coord: Node<'vec2'>, freq: number, seedX: number, seedY: n
   const h2 = fract(sin(dot(cell, vec2(269.5, 183.3))).mul(43758.5453));
   const h3 = fract(sin(dot(cell, vec2(419.2, 371.9))).mul(43758.5453));
   const center = vec2(h1, h2).mul(0.5).add(0.25);
-  const radius = h3.mul(0.11).add(0.10);
+  const radius = h3.mul(0.15).add(0.16);
   const dist = f.sub(center).length();
-  const spot = smoothstep(radius, radius.mul(0.32), dist);
+  const spot = smoothstep(radius, radius.mul(0.35), dist);
   const present = smoothstep(threshold, threshold + 0.14, h3);
   return spot.mul(present);
 }
@@ -470,18 +470,19 @@ export function applyCosmeticAndScarDecal(input: CosmeticAndScarDecalInput): Cos
     blushWeight.mul(0.65),
   );
 
-  const nyquistFade = smoothstep(0.6, 2.4, coord.mul(185).fwidth().length()).oneMinus();
-  const dots = freckleLayer(coord, 115, 0, 0, 0.50)
-    .max(freckleLayer(coord, 185, 13.7, 29.3, 0.58).mul(0.85))
+  const nyquistFade = smoothstep(0.9, 2.8, coord.mul(92).fwidth().length()).oneMinus();
+  const dots = freckleLayer(coord, 58, 0, 0, 0.42)
+    .max(freckleLayer(coord, 92, 13.7, 29.3, 0.50).mul(0.85))
     .mul(nyquistFade);
-  const freckleWeight = zoneB.mul(freckles.clamp()).mul(dots).mul(0.78).clamp();
-  const frecklePigment = mix(vec3(0.50, 0.30, 0.19), vec3(0.30, 0.16, 0.10), melanin);
+  const freckleZone = zoneB.max(0).pow(0.55);
+  const freckleWeight = freckleZone.mul(freckles.clamp()).mul(dots).mul(0.92).clamp();
+  const frecklePigment = mix(vec3(0.42, 0.23, 0.13), vec3(0.24, 0.12, 0.07), melanin);
   rgb = rgb.mul(mix(vec3(1, 1, 1), frecklePigment, freckleWeight));
 
-  // Channel R: Lip vermilion tint preserving natural crease luminance.
+  // Channel R: Lip vermilion tint preserving natural melanin & crease luminance.
   const lipWeight = lipMask.mul(lipTintStrength.clamp());
   const lipLuma = rgb.dot(vec3(0.2126, 0.7152, 0.0722));
-  const lipMod = lipLuma.div(0.28).clamp(0.45, 1.35);
+  const lipMod = lipLuma.div(0.28).clamp(0.10, 1.35);
   rgb = mix(rgb, lipTintColor.mul(lipMod), lipWeight.mul(0.82));
 
   // Channel G: Lash-line / eye accent darkening.
@@ -504,10 +505,10 @@ export function applyCosmeticAndScarDecal(input: CosmeticAndScarDecalInput): Cos
   const bandMask = markAlpha.mul(uvBoxMask(markCoord, FACIAL_MARK_UV_BOXES.nose_bridge_band)).mul(selBand).clamp();
 
   // brow_scar & cheek_scar: subtle warm-pale/rosy scar tissue + roughness/normal ridge shift.
-  const fairScar = mix(rgb.mul(vec3(1.10, 0.94, 0.91)), vec3(0.76, 0.54, 0.50), float(0.28));
-  const deepScar = mix(rgb.mul(vec3(1.24, 1.10, 1.04)), vec3(0.46, 0.30, 0.26), float(0.22));
+  const fairScar = mix(rgb.mul(vec3(1.12, 0.92, 0.89)), vec3(0.78, 0.52, 0.48), float(0.32));
+  const deepScar = mix(rgb.mul(vec3(1.26, 1.12, 1.05)), vec3(0.48, 0.31, 0.27), float(0.25));
   const scarColor = mix(fairScar, deepScar, melanin);
-  rgb = mix(rgb, scarColor, scarMask.mul(0.85));
+  rgb = mix(rgb, scarColor, scarMask.mul(0.92));
 
   // nose_bridge_band: clean matte neutral athletic / survey tape strip over the nose bridge.
   const bandColor = vec3(0.74, 0.70, 0.64);
