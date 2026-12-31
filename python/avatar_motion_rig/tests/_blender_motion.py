@@ -541,6 +541,13 @@ def locomotion(path, tmp, preset, mode, rate):
     assert report["ok"], report
 
 
+def paired_strides(path, tmp, preset):
+    from avatar_motion_rig import bake_locomotion_cycle
+
+    for mode in ("walk", "run"):
+        bake_locomotion_cycle(_import(path), mode, str(preset), tmp / f"{mode}.npz")
+
+
 def transition(path, tmp, preset):
     rig_kit = str(Path(__file__).resolve().parents[2] / "avatar_rig_kit")
     if rig_kit not in sys.path:
@@ -642,12 +649,12 @@ def protagonist(path, tmp, *actions):
             assert clip.meta["author_tool"] == "avatar_motion_rig.locomotion"
             assert m["trunk_lean"]["ok"]
             if name == "walk":
-                assert 9 <= m["min_knee_flex_deg"] <= 18
+                assert 9 <= m["min_knee_flex_deg"] <= 22
                 assert 0.045 <= np.ptp(clip.root_pos[:, 0]) <= 0.055
             else:
                 assert 20 <= m["min_knee_flex_deg"] <= 38
-                assert len(clip.hips_pos) == 37
-                assert clip.foot_contacts[:10, 0].all() and not clip.foot_contacts[10, 0]
+                assert len(clip.hips_pos) == 31
+                assert clip.foot_contacts[:9, 0].all() and not clip.foot_contacts[9, 0]
 
             # The player uses the lower ankle on each frame, filters out
             # swing velocities and takes the upper median. Blender +Y is back.
@@ -659,8 +666,8 @@ def protagonist(path, tmp, *actions):
             speeds = np.sort(speeds[speeds > 0.1])
             captured = clip.meta["stride_m"] * clip.fps / (count - 1)
             np.testing.assert_allclose(captured, clip.meta["stride_speed_mps"])
-            # In a 60 Hz running stance with 45 deg forefoot rocker roll, the
-            # ankle joint advances over the planted toe while the sole stays locked.
+            # During push-off the ankle advances over the planted toe
+            # while the sole stays locked.
             assert abs(speeds[len(speeds) // 2] / captured - 1) < (0.01 if name == "walk" else 0.18)
             assert m["playback_skate_m"] < 0.002
         else:
@@ -692,6 +699,7 @@ if __name__ == "__main__":
         protagonist=protagonist,
         fk_controls=fk_controls,
         locomotion=locomotion,
+        paired_strides=paired_strides,
         transition=transition,
         soma_ik=soma_ik,
         override=override,

@@ -9,29 +9,29 @@
     {
       "role": "runtime_glb",
       "path": "bases/neko-scholar/companion_desktop.glb",
-      "sha256": "4c66be138235d69cb54f7552356544b3391e3b5a46d7f32408b1d29d7d4818b1",
-      "sizeBytes": 8300100,
+      "sha256": "01209bca3df250c25a6f5c13803353b2446d72c4c34446b7b0cb8102d37621dc",
+      "sizeBytes": 8298040,
       "tier": "desktop"
     },
     {
       "role": "runtime_glb",
       "path": "bases/neko-scholar/companion_mobile.glb",
-      "sha256": "3b66e7dc7a88f39a127a6f55449f433308e7d0cca6100ea72d4dcc0932b86c53",
-      "sizeBytes": 2509824,
+      "sha256": "518ce14f00d2864e5f2093fb5e9ed52e7f29912b9e67587bb665d76b4f3228bb",
+      "sizeBytes": 2507764,
       "tier": "mobile"
     },
     {
       "role": "walk_npz",
       "path": "bases/neko-scholar/clips/walk.npz",
-      "sha256": "eb6b7d8c7d14933ab821c0f5e4c375e3a2d57610d0f2e52f3b56dd44b269e32e",
-      "sizeBytes": 23758,
+      "sha256": "bcd58379984bcefe3c7ad1abc0150232c1095c948539093fb95bf75792ad39d1",
+      "sizeBytes": 20710,
       "tier": "shared"
     },
     {
       "role": "run_npz",
       "path": "bases/neko-scholar/clips/run.npz",
-      "sha256": "5f9a86a9b50ac81b3280e339e138514bacbd40147f58eb84a599446953ae3418",
-      "sizeBytes": 28491,
+      "sha256": "7f796808b426ec2651da8e57e1b5f44f9faa0a19d56edd6001afd4edde59daad",
+      "sizeBytes": 28483,
       "tier": "shared"
     }
   ],

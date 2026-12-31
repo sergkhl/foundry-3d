@@ -513,15 +513,19 @@ describe('portraitBustBinder in-place setHairAlphaMode', () => {
       expect(combedMat.alphaMode).toBe('alphaHash');
       expect(combedMat.alphaHash).toBe(true);
       expect(combedMat.alphaToCoverage).toBe(false);
-      expect(combedMat.version).toBeGreaterThan(v0);
+      expect(combedMat.uAlphaHashEnabled.value).toBe(1);
+      // mask <-> alphaHash toggles strictly via live uniforms with 0 material.version bump.
+      expect(combedMat.version).toBe(v0);
       expect(combedMesh.castShadow).toBe(true);
       expect(scalpMat.alphaMode).toBe('blend');
       expect(scalpMat.premultipliedAlpha).toBe(true);
       expect(scalpMesh.renderOrder).toBe(-3);
       expect(flyMesh.renderOrder).toBe(-1);
 
-      // Verify WGSL compiles cleanly after in-place switch to alphaHash.
-      expect(compileWgsl(combedMat).fragment).toContain('pixScale');
+      // Verify WGSL compiles cleanly with the unified uniform-gated alphaHash branch.
+      const wgslAlphaHash = compileWgsl(combedMat).fragment;
+      expect(wgslAlphaHash).toContain('pixScale');
+      expect(wgslAlphaHash).toContain('uAlphaHashEnabled');
 
       const v1 = combedMat.version;
       binding.setHairAlphaMode('mask', true);
@@ -530,21 +534,26 @@ describe('portraitBustBinder in-place setHairAlphaMode', () => {
       expect(combedMat.alphaHash).toBe(false);
       expect(combedMat.alphaToCoverage).toBe(true);
       expect(combedMat.alphaTest).toBe(0);
-      expect(combedMat.version).toBeGreaterThan(v1);
-      expect(compileWgsl(combedMat).fragment).not.toContain('pixScale');
+      expect(combedMat.uAlphaHashEnabled.value).toBe(0);
+      expect(combedMat.version).toBe(v1);
+      expect(compileWgsl(combedMat).fragment).toBe(wgslAlphaHash);
 
       binding.setHairAlphaMode('mask', false);
       assertIdentitiesPreserved();
       expect(combedMat.alphaMode).toBe('mask');
       expect(combedMat.alphaToCoverage).toBe(false);
       expect(combedMat.alphaTest).toBeCloseTo(0.25, 6);
+      expect(combedMat.uAlphaMaskCutoff.value).toBeCloseTo(0.25, 6);
+      expect(combedMat.version).toBe(v1);
 
+      // Structural switch to blend still rebuilds cleanly.
       binding.setHairAlphaMode('blend');
       assertIdentitiesPreserved();
       expect(combedMat.alphaMode).toBe('blend');
       expect(combedMat.transparent).toBe(true);
       expect(combedMat.depthWrite).toBe(false);
       expect(combedMat.premultipliedAlpha).toBe(true);
+      expect(combedMat.version).toBeGreaterThan(v1);
       expect(combedMesh.castShadow).toBe(false);
 
       binding.setHairAlphaMode('mask', true);

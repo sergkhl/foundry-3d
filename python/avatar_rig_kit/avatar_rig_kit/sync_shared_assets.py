@@ -50,11 +50,11 @@ _WAVE2_HAIR_MAX_SKIN_JOINTS = 30
 _RELEASE = "40f277d894f5e80ddcdf55eea81c3fd2f1e3cb9a"
 _UPDATED_AT = "2026-12-29T20:14:47Z"
 _MANIFEST_DIGESTS = {
-    "41581de1f9aae184ad3b12c08e16be80484943f809c24f36ba8429ada47c1793",
+    "99b82d8ce8e6a69fadadbbe99455df2804176b3296697c126f3f1138ecedfd65",
 }
 _EXTERNAL_SHA = {
-    "companion_desktop.glb": "4c66be138235d69cb54f7552356544b3391e3b5a46d7f32408b1d29d7d4818b1",
-    "companion_mobile.glb": "3b66e7dc7a88f39a127a6f55449f433308e7d0cca6100ea72d4dcc0932b86c53",
+    "companion_desktop.glb": "01209bca3df250c25a6f5c13803353b2446d72c4c34446b7b0cb8102d37621dc",
+    "companion_mobile.glb": "518ce14f00d2864e5f2093fb5e9ed52e7f29912b9e67587bb665d76b4f3228bb",
     "companion/walk.npz": "eb6b7d8c7d14933ab821c0f5e4c375e3a2d57610d0f2e52f3b56dd44b269e32e",
     "companion/run.npz": "5f9a86a9b50ac81b3280e339e138514bacbd40147f58eb84a599446953ae3418",
     "protagonist_hero/walk.npz": "8827f9c1643f5729b761ad4b388be449071d04f7376d0ac5effc7114ab83402f",

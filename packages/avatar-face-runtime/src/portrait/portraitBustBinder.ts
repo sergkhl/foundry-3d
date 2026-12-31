@@ -1,5 +1,5 @@
 import {
-  Box3, Color, DoubleSide, NoColorSpace, RepeatWrapping, Texture, Vector2, Vector3,
+  Box3, BufferAttribute, Color, DoubleSide, NoColorSpace, RepeatWrapping, Texture, Vector2, Vector3,
   type AnimationClip, type BufferGeometry, type Material, type MeshPhysicalNodeMaterial,
   type MeshStandardMaterial, type Node, type Object3D, type SkinnedMesh,
 } from 'three/webgpu';
@@ -460,6 +460,26 @@ export function decoupleZeroDeltaMorphs(mesh: PortraitSkinnedMesh, epsilon = 1e-
   mesh.morphTargetDictionary = undefined;
   // One RGBA32F texel per position per morph on the portrait primitives.
   return { reclaimed: true, vertexCount, morphCount, reclaimedBytes: vertexCount * morphCount * 16 };
+}
+
+/**
+ * Pre-widen standalone unnormalized 8/16-bit integer vertex attributes (such as glTF
+ * JOINTS_0 Uint8Array/Uint16Array skinIndex) to 32-bit before the first WebGPU upload.
+ * Three.js WebGPUAttributeUtils widens them in place during createAttribute(), after
+ * RenderObject has already hashed the pre-widened TypedArray name into initialCacheKey;
+ * doing it once at bind time prevents a spurious RenderObject dispose and pipeline
+ * recompile on the first material.version change with zero extra GPU or JS memory.
+ */
+function preWidenWebGpuIntAttributes(geometry: BufferGeometry): void {
+  for (const attr of Object.values(geometry.attributes)) {
+    if (!(attr instanceof BufferAttribute) || attr.normalized) continue;
+    const array = attr.array;
+    if (array instanceof Uint8Array || array instanceof Uint16Array) {
+      attr.array = new Uint32Array(array);
+    } else if (array instanceof Int8Array || array instanceof Int16Array) {
+      attr.array = new Int32Array(array);
+    }
+  }
 }
 
 export interface DynamicFaceOptions {
@@ -1200,6 +1220,12 @@ export class PortraitBustBinding {
     }
     for (const mesh of this.meshes) {
       if (mesh.morphTargetInfluences?.length) this.morphMeshes.push(mesh);
+    }
+    const widenedGeometries = new Set<BufferGeometry>();
+    for (const mesh of this.meshes) {
+      if (widenedGeometries.has(mesh.geometry)) continue;
+      widenedGeometries.add(mesh.geometry);
+      preWidenWebGpuIntAttributes(mesh.geometry);
     }
     for (const mesh of this.morphMeshes) {
       if (mesh.morphTargetInfluences?.length === ARKIT_COUNT) this.faceMeshes.push(mesh);

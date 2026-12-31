@@ -260,7 +260,9 @@ export class PortraitBustController<TManifest extends PortraitBustManifestLike =
   readonly rest: readonly number[];
   readonly calibrated: AudioFaceFrame;
   pose?: TutorFacePoseOutput;
-  rimPass?: RimDepthTransmissionPass;
+  private _rimPass?: RimDepthTransmissionPass;
+  private rimActive = false;
+  private rimForceRedraw = false;
   private readonly vorOffset = { pitchRad: 0, yawRad: 0 };
   private readonly eyePoseScratch = {
     leftEyePitchRad: 0,
@@ -348,6 +350,11 @@ export class PortraitBustController<TManifest extends PortraitBustManifestLike =
     if (options.appearance) {
       this.applyAppearanceOverrides(options.appearance);
     }
+  }
+
+  /** Active Desktop Ultra rim depth pass (`undefined` while parked in Standard or on stylized busts). */
+  get rimPass(): RimDepthTransmissionPass | undefined {
+    return this.rimActive ? this._rimPass : undefined;
   }
 
   /** Effective resolved portrait appearance (including active speech calibration). */
@@ -530,12 +537,14 @@ export class PortraitBustController<TManifest extends PortraitBustManifestLike =
 
   setRimEnabled(enabled: boolean, rig: PortraitStudioRig): void {
     if (!enabled || !this.real) {
-      this.disposeRim();
-    } else if (!this.rimPass) {
+      this.parkRim();
+      return;
+    }
+    if (!this._rimPass) {
       // Only the bound head (including ears) and neck skin can contribute
       // tissue thickness. Do not let unrelated meshes invalidate cached depth.
       const skinMeshes = new Set<Object3D>(this.binding.skinMeshes);
-      this.rimPass = createRimDepthTransmissionPass({
+      this._rimPass = createRimDepthTransmissionPass({
         ...this.updateRimView(rig),
         tier: 'ultra',
         radius: RIM_RADIUS,
@@ -544,12 +553,20 @@ export class PortraitBustController<TManifest extends PortraitBustManifestLike =
       });
       // One 1.33 mm sample across the 0.34 m frustum, before the first
       // allocation. The skin shader queries the actual depth dimensions.
-      this.rimPass.renderTarget.setSize(RIM_DEPTH_SIZE, RIM_DEPTH_SIZE);
+      this._rimPass.renderTarget.setSize(RIM_DEPTH_SIZE, RIM_DEPTH_SIZE);
       if (this.face.geometry.hasAttribute('portraitCurrent')) {
-        this.releaseRimPositions = bindRimPositions(this.face, this.rimPass.camera);
+        this.releaseRimPositions = bindRimPositions(this.face, this._rimPass.camera);
       }
-      this.binding.setRimDepthTransmission(this.rimPass.getShaderUniforms());
+    } else if (
+      this._rimPass.renderTarget.width !== RIM_DEPTH_SIZE
+      || this._rimPass.renderTarget.height !== RIM_DEPTH_SIZE
+    ) {
+      // Restore the parked depth target without recreating RimSkinEntry materials/pipelines.
+      this._rimPass.renderTarget.setSize(RIM_DEPTH_SIZE, RIM_DEPTH_SIZE);
+      this.rimForceRedraw = true;
     }
+    this.rimActive = true;
+    this.binding.setRimDepthTransmission(this._rimPass.getShaderUniforms());
   }
 
   /** Request this frame's depth before the Ultra beauty draw. Standalone
@@ -559,10 +576,12 @@ export class PortraitBustController<TManifest extends PortraitBustManifestLike =
     const pass = this.rimPass;
     if (!pass) return false;
     const view = this.updateRimView(rig), uniforms = pass.getShaderUniforms();
-    const moved = this.rimReady && !view.rimLightPos.equals(uniforms.rimLightPos);
+    const force = this.rimForceRedraw;
+    const moved = !force && this.rimReady && !view.rimLightPos.equals(uniforms.rimLightPos);
     return rig.keyShadow.renderRim(renderer, this.binding.microStrandRibbons?.mesh, () => {
-      const rendered = pass.render(renderer, rig.scene, view);
+      const rendered = pass.render(renderer, rig.scene, force ? { ...view, force: true } : view);
       this.binding.setRimDepthTransmission(uniforms);
+      this.rimForceRedraw = false;
       this.rimReady = true;
       return rendered;
     }, moved && (() => {
@@ -584,14 +603,31 @@ export class PortraitBustController<TManifest extends PortraitBustManifestLike =
     }));
   }
 
+  private parkRim(): void {
+    if (!this._rimPass) {
+      this.rimActive = false;
+      return;
+    }
+    this.rimActive = false;
+    this.rimReady = false;
+    this.rimForceRedraw = false;
+    this.depthRig?.keyShadow.cancelRim(this.binding.microStrandRibbons?.mesh);
+    this.binding.setRimDepthTransmission(null);
+    // Shrink the depth target to 1x1 (releasing GPU storage via RenderTarget.dispose)
+    // while keeping RimSkinEntry materials and WebGPU pipelines warm across Ultra toggles.
+    this._rimPass.renderTarget.setSize(1, 1);
+  }
+
   private disposeRim(): void {
-    if (!this.rimPass) return;
+    if (!this._rimPass) return;
+    this.rimActive = false;
+    this.rimForceRedraw = false;
     this.depthRig?.keyShadow.cancelRim(this.binding.microStrandRibbons?.mesh);
     this.releaseRimPositions?.();
     this.releaseRimPositions = undefined;
     this.binding.setRimDepthTransmission(null);
-    this.rimPass.dispose();
-    this.rimPass = undefined;
+    this._rimPass.dispose();
+    this._rimPass = undefined;
     this.rimReady = false;
   }
 

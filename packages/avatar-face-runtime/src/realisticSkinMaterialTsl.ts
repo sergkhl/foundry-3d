@@ -370,10 +370,11 @@ export class RealisticSkinMaterial extends StudioStandardNodeMaterial {
     .normalize().toVar('skinDiffuseNormal');
   lipZone!: Node<'float'>;
   rimDepthNode: TextureNode | null = null;
-  private rimStrength = 0.85;
-  private packed!: Node<'vec4'>;
-  private detail!: ReturnType<typeof detailNodes>;
-  private poresEnabled = true;
+  private _rimStrength = 0.85;
+  private _packed!: Node<'vec4'>;
+  private _detail!: ReturnType<typeof detailNodes>;
+  private _poresEnabled = true;
+  private _cachedRimDepthNodes = new WeakMap<Texture, TextureNode>();
 
   constructor(options: RealisticSkinMaterialOptions = {}) {
     super();
@@ -409,7 +410,7 @@ export class RealisticSkinMaterial extends StudioStandardNodeMaterial {
     this.uLipWetStrength.value = options.lipWetStrength ?? this.uLipWetStrength.value;
     this.uLipWetRoughness.value = options.lipWetRoughness ?? this.uLipWetRoughness.value;
     this.setJawOpen(options.jawOpen ?? 0);
-    this.rimStrength = options.rimTransmissionStrength ?? this.rimStrength;
+    this._rimStrength = options.rimTransmissionStrength ?? this._rimStrength;
     if (options.rimSigmaRgb) this.uRimSigmaRgb.value.copy(options.rimSigmaRgb);
     if (options.rimDepthMap) {
       this.setRimDepthTransmission({
@@ -426,12 +427,12 @@ export class RealisticSkinMaterial extends StudioStandardNodeMaterial {
   }
 
   private setupSkinNodes(): void {
-    const packed = this.packed = this.ormSssMap ? texture(this.ormSssMap, uv()).clamp() : vec4(1, 1, 0.32, 0.3);
+    const packed = this._packed = this.ormSssMap ? texture(this.ormSssMap, uv()).clamp() : vec4(1, 1, 0.32, 0.3);
     const albedo = uniform(this.color).rgb;
     const projected = this.map && texture(this.map, uv()).rgb;
     this.lipZone = lipMask(packed);
     const base = projected ? albedo.mul(projected) : albedo;
-    const detail = this.detail = detailNodes(this, packed, this.lipZone);
+    const detail = this._detail = detailNodes(this, packed, this.lipZone);
     const color = base.mul(mix(vec3(1), vec3(1.07, 1.01, 1.10), this.lipZone.mul(this.lipGlossScale)));
     this.colorNode = detail.creaseShade ? color.mul(detail.creaseShade) : color;
     this.applySkinDetail();
@@ -441,13 +442,13 @@ export class RealisticSkinMaterial extends StudioStandardNodeMaterial {
   }
 
   private applySkinDetail(): void {
-    this.normalNode = this.detail.normal;
-    this.aoNode = this.detail.ao;
-    this.roughnessNode = this.detail.surfaceRoughness.clamp();
+    this.normalNode = this._detail.normal;
+    this.aoNode = this._detail.ao;
+    this.roughnessNode = this._detail.surfaceRoughness.clamp();
   }
 
   get microPoreEnabled(): boolean {
-    return this.poresEnabled;
+    return this._poresEnabled;
   }
 
   /**
@@ -456,8 +457,8 @@ export class RealisticSkinMaterial extends StudioStandardNodeMaterial {
    */
   setMicroPoreEnabled(enabled: boolean): void {
     const next = enabled ? 1 : 0;
-    if (this.poresEnabled === enabled && this.uMicroPoreEnabled.value === next) return;
-    this.poresEnabled = enabled;
+    if (this._poresEnabled === enabled && this.uMicroPoreEnabled.value === next) return;
+    this._poresEnabled = enabled;
     this.uMicroPoreEnabled.value = next;
   }
 
@@ -487,9 +488,15 @@ export class RealisticSkinMaterial extends StudioStandardNodeMaterial {
     this.uRimLightColor.value.copy(source.uRimLightColor.value);
     this.uRimDepthNearFar.value.copy(source.uRimDepthNearFar.value);
     this.uRimLightViewProj.value.copy(source.uRimLightViewProj.value);
-    this.rimStrength = source.rimStrength;
-    this.poresEnabled = source.poresEnabled;
-    this.rimDepthNode = source.rimDepthMap && texture(source.rimDepthMap);
+    this._rimStrength = source._rimStrength;
+    this._poresEnabled = source._poresEnabled;
+    if (source.rimDepthMap) {
+      const clonedNode = texture(source.rimDepthMap);
+      this._cachedRimDepthNodes.set(source.rimDepthMap, clonedNode);
+      this.rimDepthNode = clonedNode;
+    } else {
+      this.rimDepthNode = null;
+    }
     this.setupSkinNodes();
     this.needsUpdate = true;
     return this;
@@ -516,8 +523,15 @@ export class RealisticSkinMaterial extends StudioStandardNodeMaterial {
       throw new RangeError('Invalid rimDepthNearFar for the rim camera');
     }
     if (this.rimDepthMap !== rimDepthMap) {
-      this.rimDepthNode = texture(rimDepthMap);
-      this.uRimTransmissionStrength.value = this.rimStrength;
+      // Reuse the same TextureNode per DepthTexture so re-attaching a parked rim pass
+      // produces an identical NodeMaterial program cache key (0 shader recompiles).
+      let cached = this._cachedRimDepthNodes.get(rimDepthMap);
+      if (!cached) {
+        cached = texture(rimDepthMap);
+        this._cachedRimDepthNodes.set(rimDepthMap, cached);
+      }
+      this.rimDepthNode = cached;
+      this.uRimTransmissionStrength.value = this._rimStrength;
       this.needsUpdate = true;
     }
     this.uRimLightViewProj.value.copy(config.rimLightViewProj);
@@ -538,7 +552,7 @@ export class RealisticSkinMaterial extends StudioStandardNodeMaterial {
   }
 
   override setupLightingModel(): RealisticSkinLightingModel {
-    return new RealisticSkinLightingModel(this, this.packed);
+    return new RealisticSkinLightingModel(this, this._packed);
   }
 }
 

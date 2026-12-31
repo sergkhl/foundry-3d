@@ -27,51 +27,64 @@ WALK_TARGET_HZ = 30.0
 RUN_TARGET_HZ = 60.0
 DEFAULT_STANCE_WINDOW = (0.11, 0.245)
 
-# Normalized-phase walk rocker (heel strike through double-support trailing-ankle
-# release and swing recovery). Calibrated at heel_deg=13.0, toe_deg=48.0.
-_DEFAULT_WALK_ROLL_KEYS: tuple[tuple[float, float], ...] = (
-    (0.0, -13.0),
-    (1.0 / 26.0, -6.0),
-    (2.0 / 26.0, 0.0),
-    (9.0 / 26.0, 0.0),
-    (10.0 / 26.0, 2.0),
-    (11.0 / 26.0, 6.0),
-    (12.0 / 26.0, 13.0),
-    (13.0 / 26.0, 23.0),
-    (14.0 / 26.0, 35.0),
-    (15.0 / 26.0, 48.0),
-    (16.5 / 26.0, 53.0),
-    (18.0 / 26.0, 43.0),
-    (20.0 / 26.0, 21.0),
-    (21.0 / 26.0, 12.0),
-    (22.0 / 26.0, 5.0),
-    (23.0 / 26.0, -2.0),
-    (24.5 / 26.0, -10.0),
-    (1.0, -13.0),
-)
 
-# Normalized-stance run rocker (p / stance -> roll deg). Calibrated at toe_deg=45.0.
+def _walk_rocker(rolls: tuple[float, ...]) -> tuple[tuple[float, float], ...]:
+    """Join flat mid-stance to push-off and recovery on a normalized 26-key grid."""
+    return (
+        (0.0, -13.0),
+        (1 / 26, -6.0),
+        (2 / 26, 0.0),
+        (7 / 26, 0.0),
+        *((key / 26, roll) for key, roll in enumerate(rolls, start=8)),
+        (20 / 26, 20.0),
+        (21 / 26, 12.0),
+        (22 / 26, 5.0),
+        (23 / 26, -2.0),
+        (24.5 / 26, -10.0),
+        (1.0, -13.0),
+    )
+
+
+# Roll is the foot's angle to the ground. The trailing shin follows the
+# rocker, keeping the ankle mobile through the second foot's touchdown.
+_DEFAULT_WALK_ROLL_KEYS = _walk_rocker((6, 16, 26, 36, 48, 60, 72, 84, 86, 69, 48, 31))
+_BOOT_WALK_ROLL_KEYS = _walk_rocker((6.5, 16.5, 26.5, 35, 44, 52, 60, 67, 71, 59, 46, 30))
+_SCHOLAR_WALK_ROLL_KEYS = _walk_rocker((3, 10, 18, 27, 37, 47, 58, 69, 74, 60, 46, 31))
+
+# Run rocker in fractions of stance. Load through the heel, transfer over
+# the whole sole and save the fast plantar flexion for the end of support.
 _DEFAULT_RUN_ROLL_KEYS: tuple[tuple[float, float], ...] = (
-    (-0.14, 7.5),
-    (0.0, 3.0),
-    (0.20, 0.0),
-    (0.41, 3.5),
-    (0.62, 12.0),
-    (0.82, 26.5),
-    (1.0, 45.0),
-    (1.15, 60.0),
+    (-0.15, -13.0),
+    (0.0, -13.5),
+    (0.124, -1.0),
+    (0.255, 0.0),
+    (0.65, 0.0),
+    (0.762, 2.8),
+    (0.871, 10.0),
+    (1.0, 27.0),
+    (1.14, 41.0),
 )
 
-# Interior run swing recovery knots: (swing_fraction, forward_m, foot_pitch_deg).
+# (swing fraction, forward metres, pitch degrees). The recovering ankle
+# stays behind the loaded foot through the weight transfer. Unfold the
+# lower leg after the knee has passed the supporting thigh.
 _DEFAULT_RUN_RECOVERY_KEYS: tuple[tuple[float, float, float], ...] = (
-    (0.18, -0.550, 77.0),
-    (0.30, -0.507, 90.0),
-    (0.41, -0.386, 91.0),
-    (0.51, -0.214, 78.0),
-    (0.60, -0.027, 57.0),
-    (0.72, 0.213, 28.0),
-    (0.82, 0.340, 9.0),
-    (0.90, 0.371, -2.0),
+    (0.18, -0.525, 76.0),
+    (0.30, -0.543, 87.0),
+    (0.41, -0.503, 87.0),
+    (0.51, -0.439, 79.0),
+    (0.60, -0.382, 62.0),
+    (0.67, -0.284, 39.0),
+    (0.75, -0.074, 14.0),
+)
+_SCHOLAR_RUN_RECOVERY_KEYS: tuple[tuple[float, float, float], ...] = (
+    (0.18, -0.492, 76.0),
+    (0.30, -0.510, 87.0),
+    (0.41, -0.465, 87.0),
+    (0.51, -0.380, 79.0),
+    (0.60, -0.345, 62.0),
+    (0.67, -0.290, 39.0),
+    (0.75, -0.115, 14.0),
 )
 
 
@@ -93,22 +106,22 @@ class LocomotionProfile:
     step_width_m: float = 0.156
     foot_yaw_deg: float = 4.0
     heel_deg: float = 13.0
-    toe_deg: float = 48.0
-    sway_m: float = 0.025
+    toe_deg: float = 84.0
+    sway_m: float = 0.0275
     lean_deg: float = 6.1
-    pelvis_yaw_deg: float = 6.0
-    pelvis_tilt_deg: float = 2.35
+    pelvis_yaw_deg: float = 15.0
+    pelvis_tilt_deg: float = 3.6
     arm_swing_deg: float = 20.0
     elbow_bend_deg: float = 25.0
     elbow_spread_deg: float = 21.0
     wrist_clearance_m: float = 0.29
-    min_knee_flex_deg: float = 13.0
+    min_knee_flex_deg: float = 20.0
     max_knee_step_deg: float = 8.7
     knee_out_m: float = 0.038
-    lead_ratio: float = 0.412
+    lead_ratio: float = 0.252
     lead_m: float | None = None
-    hip_drop_base: float = 0.008
-    hip_drop_amp: float = 0.060
+    hip_drop_base: float = 0.026
+    hip_drop_amp: float = 0.061
     recovery_scale: float = 1.0
     release_knee_deg: float = 36.0
     swing_knee_peak_deg: float = 62.0
@@ -117,6 +130,8 @@ class LocomotionProfile:
     walk_roll_keys: tuple[tuple[float, float], ...] = _DEFAULT_WALK_ROLL_KEYS
     run_roll_keys: tuple[tuple[float, float], ...] = _DEFAULT_RUN_ROLL_KEYS
     run_recovery_keys: tuple[tuple[float, float, float], ...] = _DEFAULT_RUN_RECOVERY_KEYS
+    pelvis_yaw_phase_rad: float = 0.0
+    hip_drop_phase_rad: float = 0.18
 
 
 def get_locomotion_profile(preset: str = "human", mode: str = "walk", **overrides) -> LocomotionProfile:
@@ -127,53 +142,70 @@ def get_locomotion_profile(preset: str = "human", mode: str = "walk", **override
         raise ValueError("Unknown locomotion preset: " + str(preset))
     run = mode == "run"
     profile = LocomotionProfile(preset=preset, mode=mode)
+    # Keep the two planted ground marks close at the middle of the transfer.
+    # At phase p the mark is lead - p * stride. A larger run stride needs a
+    # longer lead, or a phase-locked change pulls the support foot backward.
     if run:
         profile = replace(
             profile,
             speed_mps=5.05,
-            cycle_seconds=18.0 / 30.0,
+            cycle_seconds=16.0 / 30.0,
             default_fps=RUN_TARGET_HZ,
-            support_fraction=0.25,
+            support_fraction=0.272,
             step_width_m=0.146,
             foot_yaw_deg=2.0,
-            heel_deg=-3.0,
-            toe_deg=45.0,
+            heel_deg=14.85,
+            toe_deg=27.0,
             sway_m=0.0135,
             lean_deg=15.1,
-            pelvis_yaw_deg=8.8,
-            pelvis_tilt_deg=1.85,
+            pelvis_yaw_deg=17.0,
+            pelvis_yaw_phase_rad=-0.12,
+            pelvis_tilt_deg=2.35,
             arm_swing_deg=40.0,
             elbow_bend_deg=85.0,
             elbow_spread_deg=18.0,
-            min_knee_flex_deg=21.0,
+            min_knee_flex_deg=23.0,
             max_knee_step_deg=15.8,
-            lead_m=0.252,
-            hip_drop_base=0.071,
-            hip_drop_amp=0.023,
-            release_knee_deg=36.0,
-            swing_knee_peak_deg=62.0,
+            lead_m=0.374,
+            hip_drop_base=0.051,
+            hip_drop_amp=0.020,
+            hip_drop_phase_rad=0.83,
+            release_knee_deg=44.0,
+            swing_knee_peak_deg=64.0,
         )
     if preset == "explorer":
         profile = replace(
             profile,
             speed_mps=5.10 if run else 1.76,
+            cycle_seconds=(15.0 if run else 26.0) / 30.0,
             wrist_clearance_m=0.31,
         )
     elif preset == "scholar":
+        # Rotate out of the backswing sooner and keep the recovering calf
+        # below the coat tails. Shorter steps keep the forward knee inside
+        # the opening without driving the garment bones.
         profile = replace(
             profile,
             speed_mps=4.85 if run else 1.81,
-            cycle_seconds=(16.0 / 30.0) if run else (26.0 / 30.0),
+            cycle_seconds=(16.0 if run else 22.0) / 30.0,
+            support_fraction=0.28 if run else profile.support_fraction,
             step_width_m=0.130 if run else 0.128,
             elbow_spread_deg=38.5 if run else 41.5,
             wrist_clearance_m=0.335,
-            lead_ratio=0.419,
-            lead_m=0.223 if run else None,
-            hip_drop_base=0.071 if run else 0.016,
-            hip_drop_amp=0.023 if run else 0.088,
-            recovery_scale=0.87,
-            release_knee_deg=40.0,
-            swing_knee_peak_deg=56.0,
+            sway_m=0.0135 if run else 0.025,
+            pelvis_tilt_deg=1.85 if run else 2.35,
+            pelvis_yaw_deg=13.0,
+            pelvis_yaw_phase_rad=0.55 if run else 0.0,
+            heel_deg=12.4 if run else 13.0,
+            lead_m=0.343 if run else 0.196,
+            hip_drop_base=0.051 if run else 0.041,
+            hip_drop_amp=0.020 if run else 0.049,
+            hip_drop_phase_rad=0.76 if run else 0.10,
+            min_knee_flex_deg=24.2 if run else 18.5,
+            release_knee_deg=30.0,
+            swing_knee_peak_deg=51.0,
+            walk_roll_keys=_SCHOLAR_WALK_ROLL_KEYS,
+            run_recovery_keys=_SCHOLAR_RUN_RECOVERY_KEYS,
             coat_clearance=True,
         )
     return replace(profile, **overrides)
@@ -715,6 +747,7 @@ def _validate_profile(profile: LocomotionProfile, fps: float) -> None:
         "sway_m",
         "lean_deg",
         "pelvis_yaw_deg",
+        "pelvis_yaw_phase_rad",
         "pelvis_tilt_deg",
         "arm_swing_deg",
         "elbow_bend_deg",
@@ -726,6 +759,7 @@ def _validate_profile(profile: LocomotionProfile, fps: float) -> None:
         "lead_ratio",
         "hip_drop_base",
         "hip_drop_amp",
+        "hip_drop_phase_rad",
         "recovery_scale",
         "release_knee_deg",
         "swing_knee_peak_deg",
@@ -777,15 +811,43 @@ def _run_lead(profile: LocomotionProfile, stance: float, stride: float) -> float
 def _scaled_walk_roll_keys(profile: LocomotionProfile) -> np.ndarray:
     keys = np.asarray(profile.walk_roll_keys, dtype=np.float64).copy()
     heel_scale = profile.heel_deg / 13.0
-    toe_scale = profile.toe_deg / 48.0
+    toe_scale = profile.toe_deg / 84.0
     keys[:, 1] = np.where(keys[:, 1] < 0.0, keys[:, 1] * heel_scale, keys[:, 1] * toe_scale)
     return keys
 
 
 def _scaled_run_roll_keys(profile: LocomotionProfile) -> np.ndarray:
     keys = np.asarray(profile.run_roll_keys, dtype=np.float64).copy()
-    keys[:, 1] *= profile.toe_deg / 45.0
+    keys[:, 1] *= np.where(keys[:, 1] < 0.0, profile.heel_deg / 13.5, profile.toe_deg / 27.0)
     return keys
+
+
+def _run_recovery(profile: LocomotionProfile, release: float, arrival: float, stride: float, stance: float):
+    """Match the outgoing toe and the incoming heel at their own ground marks."""
+    stride_scale = stride / (profile.speed_mps * profile.cycle_seconds)
+    travel = stride * (1.0 - stance)
+    scale = profile.recovery_scale * stride_scale
+    heel = profile.heel_deg
+    trailing = 0.10 if profile.coat_clearance else 0.093
+    # A custom recovery may already specify some or all of the landing.
+    # Append only the remaining knots so the time grid stays increasing.
+    approach = (
+        (0.83, arrival * 0.47, 3.0 - 0.32 * heel),
+        (0.91, arrival + 0.003, -0.7 * heel),
+        (0.953, arrival + 0.022 * travel, -heel - 1.0),
+        (0.978, arrival + 0.015 * travel, -heel - 1.0),
+    )
+    recovery = profile.run_recovery_keys
+    last = recovery[-1][0] if recovery else 0.09
+    return (
+        (-0.05, release + 0.05 * travel, profile.toe_deg - 8.0),
+        (0.0, release, profile.toe_deg),
+        (0.09, release - trailing * stride_scale, 55.0),
+        *((t, z * scale, pitch) for t, z, pitch in recovery),
+        *(row for row in approach if row[0] > last),
+        (1.0, arrival, -heel),
+        (1.05, arrival - 0.05 * travel, 0.0),
+    )
 
 
 @dataclass(frozen=True)
@@ -830,7 +892,7 @@ class _GaitPlan:
                 return self._transition_distance(c) + np.where(c >= 2.5, r_lead, w_lead)
 
             mark, next_mark = _step(start), _step(start + 1.0)
-            trans_stance = 0.35 if self.walk.coat_clearance else 0.37
+            trans_stance = self.run_stance + 0.043
             stance = np.where(start < 2.0, self.walk_stance, np.where(start == 2.0, trans_stance, self.run_stance))
 
         plant = p <= stance + 1.0e-9
@@ -838,9 +900,14 @@ class _GaitPlan:
 
         # Walk curves with double-support trailing-ankle rocker release.
         (walk_roll,) = _eval_monotone_array(p, _scaled_walk_roll_keys(self.walk))
-        walk_lift = 0.062 * np.sin(np.pi * swing) * (1.0 + 0.26 * np.cos(np.pi * swing))
+        walk_lift = 0.054 * np.sin(np.pi * swing) * (1.0 + 0.26 * np.cos(np.pi * swing))
         walk_pitch = 3.5 * np.sin(np.pi * swing) ** 2
-        walk_forward = mark + (next_mark - mark) * smoothstep(swing) - self.distance
+        # Carry ankle velocity out of the toe rocker. Bias the middle of
+        # the swing forward without changing either planted ground mark.
+        advance, release_speed = (0.45, 0.04) if self.walk.coat_clearance else (0.75, 0.40)
+        reach = smoothstep(swing) + advance * (swing * (1.0 - swing)) ** 2
+        walk_forward = mark + (next_mark - mark) * reach - self.distance
+        walk_forward += release_speed * swing * (1.0 - swing) ** 7
 
         # Run curves with continuous plantar-flexion rocker and smooth recovery arc.
         (run_roll,) = _eval_monotone_array(p / stance, _scaled_run_roll_keys(self.run))
@@ -851,24 +918,12 @@ class _GaitPlan:
         else:
             release = r_lead - self.run_stride * self.run_stance
             arrival = r_lead
-        travel = self.run_stride * (1.0 - self.run_stance)
-        nominal_run_stride = (4.85 * 16.0 / 30.0) if self.run.coat_clearance else (5.10 * 18.0 / 30.0)
-        stride_scale = self.run_stride / max(nominal_run_stride, 1e-6)
-        scale = self.run.recovery_scale * stride_scale
-        recovery_rows = [
-            (-0.05, release + 0.05 * travel, release_roll - 8.0),
-            (0.0, release, release_roll),
-            (0.09, release - 0.127 * stride_scale, 60.0),
-            *((s_k, fwd_k * scale, pitch_k) for s_k, fwd_k, pitch_k in self.run.run_recovery_keys),
-            (0.978, arrival + 0.021 * travel, 4.5),
-            (1.0, arrival, 3.0),
-            (1.05, arrival - 0.05 * travel, 0.0),
-        ]
+        recovery_rows = _run_recovery(self.run, release, arrival, self.run_stride, self.run_stance)
         air, foot = _eval_monotone_array(swing, recovery_rows)
-        run_roll = np.where(plant, run_roll, release_roll * (1.0 - smoothstep(swing / 0.25)))
+        run_roll = np.where(plant, run_roll, release_roll * (1.0 - smoothstep(swing / 0.30)))
         run_pitch = np.where(plant, 0.0, foot - run_roll)
         run_forward = np.where(plant, mark - self.distance, air)
-        landing_bend = 34.0
+        landing_bend = 24.0
         knee = (
             _mix(self.run.release_knee_deg, landing_bend, smoothstep(swing))
             + self.run.swing_knee_peak_deg * np.sin(np.pi * swing) ** 2
@@ -882,29 +937,15 @@ class _GaitPlan:
         lift = walk_lift * (1.0 - blend)
 
         if not self.loop:
-            # Transition step adapts takeoff and acceleration toward the first run strike.
+            # Finish the outgoing rocker before the first run strike.
+            # Its next ground mark already includes the extra distance.
             right_free = (start == 1.5) & ~plant
             left_free = (start == 2.0) & ~plant
-            first_lift, first_pitch = _eval_monotone_array(
-                swing,
-                [
-                    (-0.1, -0.41, 37.0),
-                    (0.0, -0.535, 48.0),
-                    (0.15, -0.534, 54.0),
-                    (0.34, -0.34, 47.0),
-                    (0.54, -0.014, 19.0),
-                    (0.75, 0.288, 3.0),
-                    (0.87, 0.34, -3.0),
-                    (1.0, r_lead, 3.0),
-                    (1.1, r_lead - 0.11, 0.0),
-                ],
-            )
             first_knee = _mix(34.0 if self.walk.coat_clearance else 38.0, 34.0, smoothstep(swing))
             first_knee += (36.0 if self.walk.coat_clearance else 35.0) * np.sin(np.pi * swing) ** 2
-            first_roll = 48.0 * (1.0 - smoothstep(swing / 0.3))
-            roll = np.where(right_free, first_roll, roll)
-            pitch = np.where(right_free, first_pitch - first_roll, pitch)
-            forward = np.where(right_free, first_lift, forward)
+            roll = np.where(right_free, walk_roll, roll)
+            pitch = np.where(right_free, walk_pitch, pitch)
+            forward = np.where(right_free, walk_forward, forward)
             flex = np.where(right_free, first_knee, flex)
             delta = mark - self._transition_distance(start + stance) - release
             forward = np.where(left_free, forward + delta * (1.0 - smoothstep(swing / 0.33)), forward)
@@ -1022,7 +1063,7 @@ def _fair_leg_controls(
 
     degree = 180.0 / math.pi
     x = np.zeros(size, dtype=np.float64)
-    walk_floor = min(14.0, plan.walk.min_knee_flex_deg + 1.0)
+    walk_floor = plan.walk.min_knee_flex_deg
     run_floor = plan.run.min_knee_flex_deg
     for _ in range(6):
         A: list[np.ndarray] = []
@@ -1033,8 +1074,25 @@ def _fair_leg_controls(
             rows.append(mat / sigma)
             rhs_list.append(np.broadcast_to(target, (len(mat),)) / sigma)
 
-        prefer(m, 0.0, 5.0)
-        prefer(d2 @ m, -d2 @ h0, 4.0)
+        running = plan.loop and plan.name == "run"
+        prefer(m, 0.0, 3.2 if running else 5.0)
+        prefer(d2 @ m, -d2 @ h0, 2.25 if running else 4.0)
+        if running:
+            # Solve compression with knee reach. Smoothing an extended
+            # landing in isolation otherwise makes the pelvis rebound
+            # during loading. Both feet share this constraint at the seam.
+            strike = np.array([0, n // 2])
+            mid = int(np.count_nonzero(load[:, 0])) // 2
+            loaded = strike + mid
+            barriers.append((m[loaded] - m[strike], h0[strike] - h0[loaded] - 2.0, 0.075))
+            if mid > 1:
+                early = strike + mid // 2
+                weight = (mid // 2) / mid
+                prefer(
+                    m[early] - _mix(m[strike], m[loaded], weight),
+                    _mix(h0[strike], h0[loaded], weight) - h0[early],
+                    1.6,
+                )
         for col, (v, ab, k0, u, free, f_mat, d_z, foot) in enumerate(parts):
             h = x[:n]
             c_val = np.cos(k0 / degree) + (v * h + 0.5 * h * h) / ab
@@ -1045,8 +1103,8 @@ def _fair_leg_controls(
             K[free] = u[free]
             offset[free] = k0[free]
             prefer(K, k0 - offset, 3.1)
-            prefer(d2 @ K, -d2 @ offset, 2.6)
-            limit = np.where(plan.lower[: len(d1)] > 0.0, 15.4, 9.4)
+            prefer(d2 @ K, -d2 @ offset, 2.9)
+            limit = np.where(plan.lower[: len(d1)] > 0.0, 15.25, 9.4)
             floor = np.minimum(k0, np.where(plan.lower[:n] > 0.0, run_floor, walk_floor))
             barriers.extend(
                 (
@@ -1080,6 +1138,15 @@ def _fair_leg_controls(
             height[free] += off
             prefer(d2 @ qfull, -d2 @ height, 46.0)
             clearance_floor = np.minimum(7.0, np.maximum(2.8, gap[free, col] * 0.36))
+            if running:
+                # Limit toe rise to 1.5 m/s in the fraction of a frame after
+                # release. Otherwise interpolation to a swing knee target
+                # just after toe-off can lift the foot a full frame early.
+                elapsed = ((plan.cycles[free] - col * 0.5) % 1.0 - plan.run_stance) * n
+                first = (elapsed > 0.0) & (elapsed <= 1.0)
+                ceiling = gap[free[first] - 1, col] + 1500.0 * elapsed[first] / clip.fps
+                clearance_floor[first] = np.minimum(clearance_floor[first], ceiling)
+                barriers.append((q_mat[first], ceiling - off[first] - gap[free[first], col], 0.12))
             barriers.append((-q_mat, off + gap[free, col] - clearance_floor, 0.25))
 
         A_mat = np.vstack(A)
@@ -1171,6 +1238,33 @@ def _close_loop_exact(clip: AvatarClip) -> None:
     clip.hips_pos[-1] = clip.hips_pos[0]
 
 
+def _fit_footwear(plan: _GaitPlan, ankle_height: float, leg_length: float) -> _GaitPlan:
+    """Fit the default rocker to the ankle's lever arm above the sole."""
+    # Blend from low shoes to tall boots as the ankle pivot rises from
+    # 12 to 15 percent of leg length. A higher pivot sweeps farther forward
+    # over the same toe, so it needs less roll for the same step. Delay
+    # extension a little to keep load on that toe during double support.
+    boot = float(np.clip((ankle_height / leg_length - 0.12) / 0.03, 0.0, 1.0))
+    if not boot or plan.walk.walk_roll_keys != _DEFAULT_WALK_ROLL_KEYS:
+        return plan
+    rocker = tuple(
+        (t, _mix(roll, high, boot))
+        for (t, roll), (_, high) in zip(_DEFAULT_WALK_ROLL_KEYS, _BOOT_WALK_ROLL_KEYS, strict=True)
+    )
+    walk = replace(
+        plan.walk,
+        walk_roll_keys=rocker,
+        hip_drop_amp=plan.walk.hip_drop_amp - 0.005 * boot,
+        hip_drop_phase_rad=plan.walk.hip_drop_phase_rad + 0.13 * boot,
+        lead_ratio=plan.walk.lead_ratio + 0.010 * boot,
+        hip_drop_base=plan.walk.hip_drop_base + 0.006 * boot,
+    )
+    run = plan.run
+    if run.run_roll_keys == _DEFAULT_RUN_ROLL_KEYS:
+        run = replace(run, heel_deg=run.heel_deg * (1.0 - 0.51 * boot))
+    return replace(plan, walk=walk, run=run)
+
+
 def _bake_gait_plan(
     rig,
     plan: _GaitPlan,
@@ -1187,6 +1281,8 @@ def _bake_gait_plan(
     bones = rig.arm.data.bones
     hips = bones[rig.names["hips"]].head_local
     length = float(np.mean([sum(pair) for pair in rig.leg_lengths.values()]))
+    ankle = float(np.mean([bones[rig.names[side + "Foot"]].head_local.z for _, side, _ in _SIDES]))
+    plan = _fit_footwear(plan, ankle, length)
     a = math.tau * c
     sway = _mix(plan.walk.sway_m, plan.run.sway_m, lo) * np.sin(a)
     ground = np.column_stack((sway, -plan.distance, np.zeros_like(c)))
@@ -1218,14 +1314,21 @@ def _bake_gait_plan(
         track = sign * _mix(half_walk, half_run, lo) - sway
         offset = np.column_stack((track - foot.x, -forward - foot.y, lift + margin))
         yaw = sign * _mix(plan.walk.foot_yaw_deg, plan.run.foot_yaw_deg, lo)
+        if not plan.loop:
+            # Never turn an already planted sole when the stride changes.
+            yaw = np.where(plant & (c < 2.5), sign * plan.walk.foot_yaw_deg, yaw)
         knee_out = _mix(plan.walk.knee_out_m, plan.run.knee_out_m, lo)
         pole = np.column_stack((track + sign * knee_out, -np.ones_like(c), np.full_like(c, hips.z * 0.5)))
         pole -= bones["CTRL_Pole_Knee_" + letter].head_local
         targets[letter] = _FootTrack(offset, yaw, roll, pitch, pole)
 
-    walk_phase_lag = 0.12 if plan.walk.coat_clearance else 0.10
-    walk_drop = plan.walk.hip_drop_base + plan.walk.hip_drop_amp * np.cos(a - walk_phase_lag) ** 2
-    run_drop = plan.run.hip_drop_base + plan.run.hip_drop_amp * np.sin(2.0 * a)
+    # Rise into weight transfer while the two ankle paths still agree.
+    # Delaying extension here compounds knee flexion during a gait blend.
+    walk_drop = plan.walk.hip_drop_base + plan.walk.hip_drop_amp * np.cos(a - plan.walk.hip_drop_phase_rad) ** 2
+    if not plan.walk.coat_clearance:
+        # Leave extension in reserve when a change of speed lengthens the trailing step.
+        walk_drop += 0.006 * np.maximum(0.0, -np.sin(2.0 * a)) ** 2
+    run_drop = plan.run.hip_drop_base + plan.run.hip_drop_amp * np.cos(2.0 * a - plan.run.hip_drop_phase_rad)
     dz = -length * _mix(walk_drop, run_drop, lo)
     lean = _mix(
         plan.walk.lean_deg + 0.52 * np.sin(2.0 * a),
@@ -1233,7 +1336,11 @@ def _bake_gait_plan(
         up,
     )
     tilt = _mix(plan.walk.pelvis_tilt_deg, plan.run.pelvis_tilt_deg, lo) * np.sin(a)
-    yaw_curve = _mix(plan.walk.pelvis_yaw_deg * np.cos(a), plan.run.pelvis_yaw_deg * np.cos(a + 0.60), lo)
+    yaw_curve = _mix(
+        plan.walk.pelvis_yaw_deg * np.cos(a + plan.walk.pelvis_yaw_phase_rad),
+        plan.run.pelvis_yaw_deg * np.cos(a + plan.run.pelvis_yaw_phase_rad),
+        lo,
+    )
 
     def pose_body(i):
         t_val = float(tilt[i])
@@ -1395,8 +1502,7 @@ def bake_locomotion_cycle(
 ) -> AvatarClip:
     """Attach to a clean armature and bake one closed, +Z-traveling walk or run.
 
-    Defaults to 30 Hz for walk and 60 Hz for run (matching the locked Wave 1
-    gait curves with double-support trailing-ankle release). The last sample
+    Defaults to 30 Hz for walk and 60 Hz for run. The last sample
     repeats the first pose one stride farther forward. Lateral weight shift
     travels on root so hips stay in place per AvatarClipNPZ v1.
     """

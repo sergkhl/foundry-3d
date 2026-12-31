@@ -336,6 +336,7 @@ def _blender(case, tmp_path, *args, glb=None):
     log = result.stdout + result.stderr
     assert result.returncode == 0, log
     assert "MOTION_RIG_OK" in result.stdout and "Dependency cycle detected" not in log, log
+    return glb
 
 
 def test_blender_wave_bake_and_playback(tmp_path):
@@ -761,6 +762,74 @@ def test_blender_locomotion_bake_and_replay(preset, mode, fps, tmp_path):
     assert m["ground_substeps"] == 4 and m["lowest_vertex"]["clearance_m"] >= 0
     assert all(foot["source"] == "mesh" for foot in m["feet"].values())
     assert m["collision_frames"] == period + 1 and not any(m["peak_collisions"].values())
+
+
+def _assert_paired_strides(rig, clips):
+    from avatar_motion_rig.anim_rig_qa import compute_joint_fk
+    from avatar_motion_rig.clip_npz import sample_clip
+
+    walk, run = (load_clip_npz(clips / f"{mode}.npz") for mode in ("walk", "run"))
+    # Compare in-place FK including the ankle rocker. Comparing key indices
+    # instead of phases would sample different instants at 30 and 60 Hz.
+    phase = np.linspace(0.11, 0.245, 129)
+    for side, (support, swing) in enumerate((("left", "right"), ("right", "left"))):
+        heights, swings = [], []
+        for clip in (walk, run):
+            times = (phase + side * 0.5) * (len(clip.hips_pos) - 1)
+            sample = sample_clip(clip, times, clip.fps)
+            assert sample.foot_contacts[:, side].all() and not sample.foot_contacts[:, 1 - side].any()
+            pos, rot = compute_joint_fk(sample, rig)
+            ankle = pos[swing + "Foot"][:, 2]
+            assert np.min(pos[support + "Foot"][:, 2] - ankle) > 0.025
+            assert ankle[-1] - ankle[0] > 0.08
+            assert np.max(np.maximum.accumulate(ankle) - ankle) < 0.015
+            foot = rot[support + "Foot"]
+            pitch = np.degrees(np.arctan2(foot[:, 2, 1], foot[:, 2, 2]))
+            assert np.max(np.abs(pitch[phase <= 0.22])) < 10
+            heights.append(sample.hips_pos[:, 1])
+            swings.append(ankle)
+        assert np.max(np.abs(heights[1] - heights[0])) <= 0.030
+        assert np.max(np.abs(swings[1] - swings[0])) <= 0.090
+
+
+@pytest.mark.parametrize("preset", ["explorer", "human", "scholar"])
+def test_blender_paired_stride_alignment(tmp_path, preset):
+    from avatar_rig_kit._tooling import read_glb
+    from avatar_rig_kit._weights import Skeleton
+
+    glb = _blender("paired_strides", tmp_path, preset)
+    _assert_paired_strides(Skeleton.from_gltf(read_glb(glb), skin=0), tmp_path)
+
+
+@pytest.mark.parametrize(
+    "base", ["protagonist-masculine", "protagonist-feminine", "protagonist-human", "neko-scholar"]
+)
+@pytest.mark.parametrize("tier", ["desktop", "mobile"])
+def test_canonical_stride_alignment(base, tier):
+    from avatar_motion_rig.anim_rig_qa import check_foot_motion, compute_sole_clearances
+    from avatar_rig_kit._tooling import read_glb, read_primitive
+    from avatar_rig_kit._weights import Skeleton, unpack_weights
+
+    folder = ROOT / "assets-library" / "bases" / base
+    path = next(folder.glob(f"*_{tier}.glb"), None)
+    if path is None:
+        pytest.skip("Sync the canonical base to check its packaged gaits")
+    doc = read_glb(path)
+    rig = Skeleton.from_gltf(doc, skin=0)
+    _assert_paired_strides(rig, folder / "clips")
+
+    # Both meshes share a stride. A simplified sole can change which vertex
+    # bears weight as the ankle rolls, even with identical joint rotations.
+    body = read_primitive(doc, "Body")[0]
+    weights = unpack_weights(body["JOINTS_0"], body["WEIGHTS_0"], len(rig.names))
+    for mode in ("walk", "run"):
+        clip = load_clip_npz(folder / "clips" / f"{mode}.npz")
+        tracks = []
+        gaps = compute_sole_clearances(clip, rig, body["POSITION"], weights, tracks=tracks)
+        assert gaps.min() >= 0 and gaps[clip.foot_contacts].max() < 0.002
+        for foot, points in enumerate(tracks):
+            motion = check_foot_motion(points, clip.foot_contacts[:, foot], loop=True)
+            assert motion["max_skate_m"] < 0.0005
 
 
 def test_blender_gait_transition_and_stance_window(tmp_path):

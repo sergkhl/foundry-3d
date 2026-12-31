@@ -54,6 +54,8 @@ export interface PortraitUltraPass {
   readonly forward: ForwardScenePassHandle;
   readonly pipeline: RenderPipeline;
   readonly realistic: UniformNode<'bool', boolean>;
+  /** Mark this Ultra pass active/dormant for studio rim depth scheduling without disposing its pipelines. */
+  setActive(active: boolean): void;
   reset(): void;
   dispose(): void;
 }
@@ -138,6 +140,13 @@ export function createPortraitUltraPass(
     forward,
     pipeline,
     realistic,
+    setActive(active: boolean) {
+      if (active) {
+        ultraPipelines.set(renderer, rig);
+      } else if (ultraPipelines.get(renderer) === rig) {
+        ultraPipelines.delete(renderer);
+      }
+    },
     reset() {
       // setSize releases the resident targets and invalidates temporal history.
       // Reuse the node graph so toggling Ultra never accumulates per-pass bindings.

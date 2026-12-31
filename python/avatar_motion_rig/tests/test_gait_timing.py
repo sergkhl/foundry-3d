@@ -14,6 +14,35 @@ from avatar_motion_rig.gait_timing import (
 CADENCES = [(26 / 30, 18 / 30), (18 / 30, 26 / 30), (0.8, 0.8)]
 
 
+@pytest.mark.parametrize(
+    "preset, walk_speed, run_speed",
+    [("explorer", 1.76, 5.10), ("scholar", 1.81, 4.85), ("human", 1.80, 5.05)],
+)
+def test_paired_stride_ground_marks(preset, walk_speed, run_speed):
+    from avatar_motion_rig.locomotion import (
+        _run_lead,
+        _stride_path,
+        _walk_lead,
+        get_locomotion_profile,
+    )
+
+    walk, run = (get_locomotion_profile(preset, gait) for gait in ("walk", "run"))
+    assert (walk.speed_mps, run.speed_mps) == (walk_speed, run_speed)
+    assert (walk.default_fps, run.default_fps) == (30.0, 60.0)
+    assert walk.stance_window == run.stance_window == (0.11, 0.245)
+    _, _, w_end, w_stride = _stride_path(walk, walk.default_fps)
+    _, _, r_end, r_stride = _stride_path(run, run.default_fps)
+    assert w_end == pytest.approx(15 / 26)
+    assert 0.245 <= r_end <= 0.28
+
+    # A phase-locked handover inherits the outgoing foot's world position.
+    # Use the actual quantized stride in each gait, including both steps.
+    midpoint = 0.1775
+    walk_mark = _walk_lead(walk, w_end, w_stride) - midpoint * w_stride
+    run_mark = _run_lead(run, r_end, r_stride) - midpoint * r_stride
+    assert abs(run_mark - walk_mark) <= 0.09
+
+
 def test_smoothstep_clamps_at_flat_endpoints():
     u = np.array([-1.0, 0.0, 0.25, 0.5, 0.75, 1.0, 2.0])
     np.testing.assert_array_equal(smoothstep(u), [0, 0, 5 / 32, 0.5, 27 / 32, 1, 1])

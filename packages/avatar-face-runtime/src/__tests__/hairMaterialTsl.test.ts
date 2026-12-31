@@ -157,7 +157,10 @@ describe('AvatarHairMaterial', () => {
       expect(m.map).toBe(map);
       const { fragment } = shader(new Mesh(new PlaneGeometry(), m));
       expect(fragment.match(/discard;/g)).toHaveLength(1);
-      expect(fragment.includes('pixScale')).toBe(m === hash);
+      // Both mask and alphaHash share one unified uniform-gated shader (0 recompiles on warm toggle).
+      expect(fragment).toContain('pixScale');
+      expect(fragment).toContain('uAlphaHashEnabled');
+      expect(m.uAlphaHashEnabled.value).toBe(m === hash ? 1 : 0);
     }
     const opaque = createAvatarHairMaterial({ map, alphaCutoff: 0.7 });
     expect(shader(new Mesh(new PlaneGeometry(), opaque)).fragment).not.toContain('discard');
