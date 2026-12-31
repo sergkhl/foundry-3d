@@ -1,74 +1,173 @@
 {
   "id": "explorer-tech-jacket",
   "category": "wearable",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "license": "CC-BY-4.0",
-  "description": "Explorer tech jacket fitted to the canonical quad protagonist with bind-space cages, region deletion and linear RGBA tint masks.",
-  "source": "Foundry 3D / explorer tech jacket / Blender canonical fit",
+  "description": "Refitted explorer jacket with shoulder panels, centre zip, dual pockets and bound cuffs.",
+  "source": "Foundry 3D / Blender 5.3 / Data Transfer",
   "files": [
     {
       "role": "jacket_glb",
       "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_desktop.glb",
-      "sha256": "49d7e98afe561ed23eba1e2d9e3b1a71e337f14c100621c1f56bd9d77b5dcd9e",
-      "sizeBytes": 1031196,
+      "sha256": "b4ed4b78998426bfc7d7e4e114ef30f54360fee6344516c91d861bb219f39c8f",
+      "sizeBytes": 1255128,
       "tier": "desktop"
     },
     {
       "role": "cage_bin",
       "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_desktop.cage.bin",
-      "sha256": "048b0ca1897583d68215ff31f86772b97ad5ece4c3175c2e7f4841addd8c8433",
-      "sizeBytes": 103380,
+      "sha256": "7b9f0631f5b31bbf42d006a081e55e346607d516a4948c913e1c1b123694bf96",
+      "sizeBytes": 80720,
       "tier": "desktop"
     },
     {
       "role": "delete_json",
       "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_desktop.delete.json",
-      "sha256": "b4408fa9314f48d200c6118443d31c73d39327a4367255c8a3528e9198833e13",
-      "sizeBytes": 46499,
+      "sha256": "a850976fa079c668d080bf4bc1fca8e338eb20fea6408f9a07703402d754e64f",
+      "sizeBytes": 40467,
+      "tier": "desktop"
+    },
+    {
+      "role": "masculine_glb",
+      "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_masculine_desktop.glb",
+      "sha256": "348eef006f26ce7692e6727de9a6194afded102000bfb56352e564cd8b86f9d5",
+      "sizeBytes": 1254948,
+      "tier": "desktop"
+    },
+    {
+      "role": "masculine_cage_bin",
+      "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_masculine_desktop.cage.bin",
+      "sha256": "b936d998e5d59a2ee06d6a89fcaad1d79aa0479ca49ebc895a216e9e9550ea9f",
+      "sizeBytes": 80720,
+      "tier": "desktop"
+    },
+    {
+      "role": "masculine_delete_json",
+      "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_masculine_desktop.delete.json",
+      "sha256": "026f99b2342696036efa6f93a8112ec1fa460eedc1858900747135bd61273bea",
+      "sizeBytes": 40956,
+      "tier": "desktop"
+    },
+    {
+      "role": "feminine_glb",
+      "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_feminine_desktop.glb",
+      "sha256": "4e2189979f4b6e3157f75c8c0dd38c70d4e7d810c4f5601b6634eae725d450c8",
+      "sizeBytes": 1254152,
+      "tier": "desktop"
+    },
+    {
+      "role": "feminine_cage_bin",
+      "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_feminine_desktop.cage.bin",
+      "sha256": "bb72dd9636fadea13af7c47852830c10f6d4b29200788ce24005184b4dc0b294",
+      "sizeBytes": 80240,
+      "tier": "desktop"
+    },
+    {
+      "role": "feminine_delete_json",
+      "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_feminine_desktop.delete.json",
+      "sha256": "6618fc0e8bdf58fdc0a1efa06288e2f0dd1d0fe7137fc478b23d02f4b8f2eb07",
+      "sizeBytes": 40233,
       "tier": "desktop"
     },
     {
       "role": "tint_ktx2",
       "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_tint.ktx2",
-      "sha256": "7f22a7122e0bdb11bd40f5a787394723bd30a735a5726ea34f030774e4e56d13",
-      "sizeBytes": 157898,
+      "sha256": "f230e3eb0eb83d1edc4d390a3e5cb6f7bc627519fef18e08b32cd6c4b1d7cc83",
+      "sizeBytes": 50962,
       "tier": "desktop"
     },
     {
       "role": "jacket_glb",
       "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_mobile.glb",
-      "sha256": "f429c742e0cd37d3a2babf58baf0021784569d0dca4610f7f12447490a725275",
-      "sizeBytes": 585720,
+      "sha256": "93ec6094cc76a1a52f1faf097d3e3bdb0553af552fb767e63a26224403ba5b10",
+      "sizeBytes": 427796,
       "tier": "mobile"
     },
     {
       "role": "cage_bin",
       "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_mobile.cage.bin",
-      "sha256": "f3c7388649d0ba1d2107758b447689562e3ced1d9e486d048fed820654f7bd59",
-      "sizeBytes": 81760,
+      "sha256": "29ea27962f17dfbb4a50024a0c9d45c65b8894fc9e451d059c360c8e1f03f228",
+      "sizeBytes": 30360,
       "tier": "mobile"
     },
     {
       "role": "delete_json",
       "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_mobile.delete.json",
-      "sha256": "cc17a4db48facad86cdcd1fde54e3ad05e08ac5dc19ff2fb0291fb127cc5e8c1",
-      "sizeBytes": 29926,
+      "sha256": "194f03558f610403a26f82e3478f8d28dba222ceeacac2ddc7d3e9865c354da6",
+      "sizeBytes": 21935,
+      "tier": "mobile"
+    },
+    {
+      "role": "masculine_glb",
+      "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_masculine_mobile.glb",
+      "sha256": "6be64a67a6f6f41b49a7019d977a746550fe753333b188e621552d88cf93af72",
+      "sizeBytes": 427752,
+      "tier": "mobile"
+    },
+    {
+      "role": "masculine_cage_bin",
+      "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_masculine_mobile.cage.bin",
+      "sha256": "776b54cb8ce3fbf3c6c954ddd9ce3a8c645b6d7b4ad76253bc55192e72f4cca6",
+      "sizeBytes": 30360,
+      "tier": "mobile"
+    },
+    {
+      "role": "masculine_delete_json",
+      "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_masculine_mobile.delete.json",
+      "sha256": "5418f42c9941ce80f4cb5a2d69ffc72d9ce618f79bb6327a0dbd61967d89946b",
+      "sizeBytes": 22067,
+      "tier": "mobile"
+    },
+    {
+      "role": "feminine_glb",
+      "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_feminine_mobile.glb",
+      "sha256": "7653a1e5b098c42f12e1b7eacc7067e0928c2fda2ccf00eb4cbf1034fcc6ac7d",
+      "sizeBytes": 427464,
+      "tier": "mobile"
+    },
+    {
+      "role": "feminine_cage_bin",
+      "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_feminine_mobile.cage.bin",
+      "sha256": "a7c2e58035afa627d348415e25db6ac0db5c346d22dbe98a162d101039289204",
+      "sizeBytes": 29880,
+      "tier": "mobile"
+    },
+    {
+      "role": "feminine_delete_json",
+      "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_feminine_mobile.delete.json",
+      "sha256": "fa365376776786214dae501f72e22fb4cb3a8aaa5f3cea6f5669ff739470f7bb",
+      "sizeBytes": 21171,
       "tier": "mobile"
     },
     {
       "role": "tint_ktx2",
       "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_tint_mobile.ktx2",
-      "sha256": "cf0aa94c09d24cf5d34db92337149f9863155c81926549c8e35c13abfb9b9fc0",
-      "sizeBytes": 79562,
+      "sha256": "df2975c2c3bae7143e2f46ea15e569fd957e0f9c181253607b59fbbf1936d5bd",
+      "sizeBytes": 28129,
       "tier": "mobile"
     }
   ],
   "metadata": {
+    "slot": "outerwear",
     "fits": {
-      "hero_tripo_p2": "protagonist-human"
+      "hero_tripo_p2": "protagonist-human",
+      "masculine": "protagonist-masculine",
+      "feminine": "protagonist-feminine"
     },
-    "cageRecordBytes": 20,
-    "tintMode": "linear-luma",
+    "tintMode": "garment-rgba",
+    "tintMaskRole": "tint_ktx2",
+    "tintChannels": {
+      "R": "suitPrimaryHex",
+      "G": "suitSecondaryHex",
+      "B": "suitAccentHex",
+      "A": "metalTrimHex"
+    },
+    "defaultTints": {
+      "suitPrimaryHex": "#263647",
+      "suitSecondaryHex": "#e2e9e9",
+      "suitAccentHex": "#e1b86f",
+      "metalTrimHex": "#7d858f"
+    },
     "fabricDeformation": {
       "sourceTopology": "manifold, welded",
       "loosePanels": "Keep separable by material, region or pin weight before merging.",
@@ -85,7 +184,59 @@
       },
       "tier2": "Optional offline multi-layer cloth simulation on separable panels."
     },
+    "regionCount": 32,
     "bodyTopology": "canonical-quad-v1",
-    "regionCount": 32
+    "cageRecordBytes": 20,
+    "cageMesh": "Explorer_Tech_Jacket",
+    "fitFiles": {
+      "protagonist-human": {
+        "desktop": {
+          "glb": "wearables/explorer-tech-jacket/explorer_tech_jacket_desktop.glb",
+          "cage": "wearables/explorer-tech-jacket/explorer_tech_jacket_desktop.cage.bin",
+          "deleteGroup": "wearables/explorer-tech-jacket/explorer_tech_jacket_desktop.delete.json",
+          "tintMask": "wearables/explorer-tech-jacket/explorer_tech_jacket_tint.ktx2",
+          "triangles": 6648
+        },
+        "mobile": {
+          "glb": "wearables/explorer-tech-jacket/explorer_tech_jacket_mobile.glb",
+          "cage": "wearables/explorer-tech-jacket/explorer_tech_jacket_mobile.cage.bin",
+          "deleteGroup": "wearables/explorer-tech-jacket/explorer_tech_jacket_mobile.delete.json",
+          "tintMask": "wearables/explorer-tech-jacket/explorer_tech_jacket_tint_mobile.ktx2",
+          "triangles": 2204
+        }
+      },
+      "protagonist-masculine": {
+        "desktop": {
+          "glb": "wearables/explorer-tech-jacket/explorer_tech_jacket_masculine_desktop.glb",
+          "cage": "wearables/explorer-tech-jacket/explorer_tech_jacket_masculine_desktop.cage.bin",
+          "deleteGroup": "wearables/explorer-tech-jacket/explorer_tech_jacket_masculine_desktop.delete.json",
+          "tintMask": "wearables/explorer-tech-jacket/explorer_tech_jacket_tint.ktx2",
+          "triangles": 6648
+        },
+        "mobile": {
+          "glb": "wearables/explorer-tech-jacket/explorer_tech_jacket_masculine_mobile.glb",
+          "cage": "wearables/explorer-tech-jacket/explorer_tech_jacket_masculine_mobile.cage.bin",
+          "deleteGroup": "wearables/explorer-tech-jacket/explorer_tech_jacket_masculine_mobile.delete.json",
+          "tintMask": "wearables/explorer-tech-jacket/explorer_tech_jacket_tint_mobile.ktx2",
+          "triangles": 2204
+        }
+      },
+      "protagonist-feminine": {
+        "desktop": {
+          "glb": "wearables/explorer-tech-jacket/explorer_tech_jacket_feminine_desktop.glb",
+          "cage": "wearables/explorer-tech-jacket/explorer_tech_jacket_feminine_desktop.cage.bin",
+          "deleteGroup": "wearables/explorer-tech-jacket/explorer_tech_jacket_feminine_desktop.delete.json",
+          "tintMask": "wearables/explorer-tech-jacket/explorer_tech_jacket_tint.ktx2",
+          "triangles": 6616
+        },
+        "mobile": {
+          "glb": "wearables/explorer-tech-jacket/explorer_tech_jacket_feminine_mobile.glb",
+          "cage": "wearables/explorer-tech-jacket/explorer_tech_jacket_feminine_mobile.cage.bin",
+          "deleteGroup": "wearables/explorer-tech-jacket/explorer_tech_jacket_feminine_mobile.delete.json",
+          "tintMask": "wearables/explorer-tech-jacket/explorer_tech_jacket_tint_mobile.ktx2",
+          "triangles": 2172
+        }
+      }
+    }
   }
 }

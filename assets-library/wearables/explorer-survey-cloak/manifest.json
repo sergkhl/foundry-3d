@@ -1,0 +1,198 @@
+{
+  "id": "explorer-survey-cloak",
+  "category": "wearable",
+  "version": "1.0.0",
+  "license": "CC-BY-4.0",
+  "description": "Open-front survey cloak with a folded hood, shoulder insignia and one independent drape panel.",
+  "source": "Foundry 3D / Blender 5.3 / Data Transfer",
+  "files": [
+    {
+      "role": "masculine_glb",
+      "path": "wearables/explorer-survey-cloak/explorer_survey_cloak_masculine_desktop.glb",
+      "sha256": "35f561b8be26d116953c39ec42cccf2b0c5d7e5f74394065d3ede69c7172003a",
+      "sizeBytes": 2559492,
+      "tier": "desktop"
+    },
+    {
+      "role": "masculine_cage_bin",
+      "path": "wearables/explorer-survey-cloak/explorer_survey_cloak_masculine_desktop.cage.bin",
+      "sha256": "0477d1bd068037b886475c601c0ebc1c160d1047c3dbcdb378586efb35e1fe58",
+      "sizeBytes": 50440,
+      "tier": "desktop"
+    },
+    {
+      "role": "masculine_delete_json",
+      "path": "wearables/explorer-survey-cloak/explorer_survey_cloak_masculine_desktop.delete.json",
+      "sha256": "5c67bb02fba2bd054819d7627d452f768632439042ea97d6786404c7e2c08828",
+      "sizeBytes": 340,
+      "tier": "desktop"
+    },
+    {
+      "role": "feminine_glb",
+      "path": "wearables/explorer-survey-cloak/explorer_survey_cloak_feminine_desktop.glb",
+      "sha256": "22eaa3d9d6aa776a783853cc818042266fe904b4ef0fa8430444ed7467edf9f9",
+      "sizeBytes": 2560236,
+      "tier": "desktop"
+    },
+    {
+      "role": "feminine_cage_bin",
+      "path": "wearables/explorer-survey-cloak/explorer_survey_cloak_feminine_desktop.cage.bin",
+      "sha256": "21a4c8b042c9fae49adc0ee968894ba0eaba738617924411f60af20529cdcce0",
+      "sizeBytes": 50440,
+      "tier": "desktop"
+    },
+    {
+      "role": "feminine_delete_json",
+      "path": "wearables/explorer-survey-cloak/explorer_survey_cloak_feminine_desktop.delete.json",
+      "sha256": "e8eafcf8894791faaf4cb6f86e73f568a0bcd7dd55d231c0d8358861307d39c5",
+      "sizeBytes": 339,
+      "tier": "desktop"
+    },
+    {
+      "role": "tint_ktx2",
+      "path": "wearables/explorer-survey-cloak/explorer_survey_cloak_tint.ktx2",
+      "sha256": "5fd466c594ea8b355197296d7c75017d53ea44917acd6ff6d29456bbe4f5e97f",
+      "sizeBytes": 32129,
+      "tier": "desktop"
+    },
+    {
+      "role": "masculine_glb",
+      "path": "wearables/explorer-survey-cloak/explorer_survey_cloak_masculine_mobile.glb",
+      "sha256": "d203802db218c2ec63ab5473bf61527e1cec1f08a9f55f123104985be132e07a",
+      "sizeBytes": 729160,
+      "tier": "mobile"
+    },
+    {
+      "role": "masculine_cage_bin",
+      "path": "wearables/explorer-survey-cloak/explorer_survey_cloak_masculine_mobile.cage.bin",
+      "sha256": "85c48b8594f99a4822a078772c3eba6716ec0adc4f17b0cb68fa8a289698894e",
+      "sizeBytes": 18540,
+      "tier": "mobile"
+    },
+    {
+      "role": "masculine_delete_json",
+      "path": "wearables/explorer-survey-cloak/explorer_survey_cloak_masculine_mobile.delete.json",
+      "sha256": "2f3436f27f594825423722033c269763e0e4ab60e1ab6cd5d7d93d44f8b329ea",
+      "sizeBytes": 337,
+      "tier": "mobile"
+    },
+    {
+      "role": "feminine_glb",
+      "path": "wearables/explorer-survey-cloak/explorer_survey_cloak_feminine_mobile.glb",
+      "sha256": "a802088df47cfa4af9b6bf640d0c3f550d707d3fd323ddff9f3a884e0828292b",
+      "sizeBytes": 729836,
+      "tier": "mobile"
+    },
+    {
+      "role": "feminine_cage_bin",
+      "path": "wearables/explorer-survey-cloak/explorer_survey_cloak_feminine_mobile.cage.bin",
+      "sha256": "26d290e39474cb0cb26344ef4623365f06d9066be60636cffbd1b0896add64c3",
+      "sizeBytes": 18540,
+      "tier": "mobile"
+    },
+    {
+      "role": "feminine_delete_json",
+      "path": "wearables/explorer-survey-cloak/explorer_survey_cloak_feminine_mobile.delete.json",
+      "sha256": "6a41af7c8b045ad4842d68f3f2e9a3da7b6024e44cdba9e8a8595d8bdc4e71d8",
+      "sizeBytes": 336,
+      "tier": "mobile"
+    },
+    {
+      "role": "tint_ktx2",
+      "path": "wearables/explorer-survey-cloak/explorer_survey_cloak_tint_mobile.ktx2",
+      "sha256": "51d472c7034a4e3ca9f68cf57a1d2f51d0be838b045e9ac1e1b50d468152dd7b",
+      "sizeBytes": 16277,
+      "tier": "mobile"
+    }
+  ],
+  "metadata": {
+    "slot": "backAccessory",
+    "fits": {
+      "masculine": "protagonist-masculine",
+      "feminine": "protagonist-feminine"
+    },
+    "tintMode": "garment-rgba",
+    "tintMaskRole": "tint_ktx2",
+    "tintChannels": {
+      "R": "suitPrimaryHex",
+      "G": "suitSecondaryHex",
+      "B": "suitAccentHex",
+      "A": "metalTrimHex"
+    },
+    "defaultTints": {
+      "suitPrimaryHex": "#888981",
+      "suitSecondaryHex": "#272928",
+      "suitAccentHex": "#d9b468",
+      "metalTrimHex": "#4d5151"
+    },
+    "clothSim": {
+      "panelMesh": "Cloak_Panel",
+      "yokeMesh": "Cloak_Yoke",
+      "anchorBone": "upperChest",
+      "vertexCount": 256,
+      "pinUvVThreshold": 0.93,
+      "maxDistanceM": 0.034,
+      "particleRadiusM": 0.009,
+      "damping": 0.036,
+      "poseDamping": 0.168,
+      "friction": 0.14,
+      "substeps": 1,
+      "iterations": 2,
+      "stretchCompliance": 1e-05,
+      "bendCompliance": 1.18,
+      "hullBones": [
+        "hips",
+        "spine",
+        "chest",
+        "upperChest",
+        "leftUpperLeg",
+        "rightUpperLeg",
+        "leftLowerLeg",
+        "rightLowerLeg",
+        "leftUpperArm",
+        "rightUpperArm"
+      ],
+      "skinMarginM": 0.024,
+      "fallback": "VRMC_springBone",
+      "maxActivePanels": 1
+    },
+    "regionCount": 32,
+    "bodyTopology": "canonical-quad-v1",
+    "cageRecordBytes": 20,
+    "cageMesh": "Cloak_Yoke",
+    "fitFiles": {
+      "protagonist-masculine": {
+        "desktop": {
+          "glb": "wearables/explorer-survey-cloak/explorer_survey_cloak_masculine_desktop.glb",
+          "cage": "wearables/explorer-survey-cloak/explorer_survey_cloak_masculine_desktop.cage.bin",
+          "deleteGroup": "wearables/explorer-survey-cloak/explorer_survey_cloak_masculine_desktop.delete.json",
+          "tintMask": "wearables/explorer-survey-cloak/explorer_survey_cloak_tint.ktx2",
+          "triangles": 3959
+        },
+        "mobile": {
+          "glb": "wearables/explorer-survey-cloak/explorer_survey_cloak_masculine_mobile.glb",
+          "cage": "wearables/explorer-survey-cloak/explorer_survey_cloak_masculine_mobile.cage.bin",
+          "deleteGroup": "wearables/explorer-survey-cloak/explorer_survey_cloak_masculine_mobile.delete.json",
+          "tintMask": "wearables/explorer-survey-cloak/explorer_survey_cloak_tint_mobile.ktx2",
+          "triangles": 1587
+        }
+      },
+      "protagonist-feminine": {
+        "desktop": {
+          "glb": "wearables/explorer-survey-cloak/explorer_survey_cloak_feminine_desktop.glb",
+          "cage": "wearables/explorer-survey-cloak/explorer_survey_cloak_feminine_desktop.cage.bin",
+          "deleteGroup": "wearables/explorer-survey-cloak/explorer_survey_cloak_feminine_desktop.delete.json",
+          "tintMask": "wearables/explorer-survey-cloak/explorer_survey_cloak_tint.ktx2",
+          "triangles": 3959
+        },
+        "mobile": {
+          "glb": "wearables/explorer-survey-cloak/explorer_survey_cloak_feminine_mobile.glb",
+          "cage": "wearables/explorer-survey-cloak/explorer_survey_cloak_feminine_mobile.cage.bin",
+          "deleteGroup": "wearables/explorer-survey-cloak/explorer_survey_cloak_feminine_mobile.delete.json",
+          "tintMask": "wearables/explorer-survey-cloak/explorer_survey_cloak_tint_mobile.ktx2",
+          "triangles": 1587
+        }
+      }
+    }
+  }
+}

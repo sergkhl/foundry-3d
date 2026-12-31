@@ -1,0 +1,177 @@
+{
+  "id": "explorer-ceramic-suit",
+  "category": "wearable",
+  "version": "1.0.0",
+  "license": "CC-BY-4.0",
+  "description": "Articulated ceramic explorer armour with a ribbed pressure suit, a gold chest dart and steel fasteners.",
+  "source": "Foundry 3D / Blender 5.3 / Data Transfer",
+  "files": [
+    {
+      "role": "masculine_glb",
+      "path": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_masculine_desktop.glb",
+      "sha256": "2ed645935f8318b0935ca59ab6721d8a09f9fd13cda254d23749ebbfbc0e9bdc",
+      "sizeBytes": 1767472,
+      "tier": "desktop"
+    },
+    {
+      "role": "masculine_cage_bin",
+      "path": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_masculine_desktop.cage.bin",
+      "sha256": "d68ed0abb49cf497460b2d602ee5c0378105ad659a9fe233ff9fc7a9197ccbf9",
+      "sizeBytes": 209700,
+      "tier": "desktop"
+    },
+    {
+      "role": "masculine_delete_json",
+      "path": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_masculine_desktop.delete.json",
+      "sha256": "c8a2250e8436f0c24b2bc8e5ab9f64b722ee24b6f719419af6965b4056cde0a5",
+      "sizeBytes": 112065,
+      "tier": "desktop"
+    },
+    {
+      "role": "feminine_glb",
+      "path": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_feminine_desktop.glb",
+      "sha256": "b3e1df541cff4fa8fe8ed9208e4d987421a5e8698032f524822fdead5e1d5906",
+      "sizeBytes": 1768804,
+      "tier": "desktop"
+    },
+    {
+      "role": "feminine_cage_bin",
+      "path": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_feminine_desktop.cage.bin",
+      "sha256": "790f2ebdaa83a6dfc4c3bda09f068898e376b53016ededb319147adfb8bb67df",
+      "sizeBytes": 209700,
+      "tier": "desktop"
+    },
+    {
+      "role": "feminine_delete_json",
+      "path": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_feminine_desktop.delete.json",
+      "sha256": "643fa104a3075c314db5e56c3d41b29d43b2e947d0a26e2ac41cc8c2e6860f4e",
+      "sizeBytes": 111934,
+      "tier": "desktop"
+    },
+    {
+      "role": "tint_ktx2",
+      "path": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_tint.ktx2",
+      "sha256": "6526b4feba02b59f5b9a528427bec064d6a8885ab0f584dee0a40e5f35c9fbd5",
+      "sizeBytes": 115559,
+      "tier": "desktop"
+    },
+    {
+      "role": "masculine_glb",
+      "path": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_masculine_mobile.glb",
+      "sha256": "ca17ae08f17ce0a46e6e4f4431978d59495041a8a3bced84e1949f12f9db1ecc",
+      "sizeBytes": 496704,
+      "tier": "mobile"
+    },
+    {
+      "role": "masculine_cage_bin",
+      "path": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_masculine_mobile.cage.bin",
+      "sha256": "1f5e46bab237d76e4eee26e19d33874d0140800b3c3650d92879014d07a12a1a",
+      "sizeBytes": 77580,
+      "tier": "mobile"
+    },
+    {
+      "role": "masculine_delete_json",
+      "path": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_masculine_mobile.delete.json",
+      "sha256": "4942b87305b80093cc11c3fc0b3d57b949f9ffa8a903c353614bf6ea1a971116",
+      "sizeBytes": 54265,
+      "tier": "mobile"
+    },
+    {
+      "role": "feminine_glb",
+      "path": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_feminine_mobile.glb",
+      "sha256": "53905c087a15f22a34e75a154599fd2bc9b8b98269de759b50c34195ff1c0618",
+      "sizeBytes": 498720,
+      "tier": "mobile"
+    },
+    {
+      "role": "feminine_cage_bin",
+      "path": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_feminine_mobile.cage.bin",
+      "sha256": "48fa2e760e0eca212467feec123315790915ef13c7736689b02c84ce85c137b1",
+      "sizeBytes": 77580,
+      "tier": "mobile"
+    },
+    {
+      "role": "feminine_delete_json",
+      "path": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_feminine_mobile.delete.json",
+      "sha256": "43f8536d2336a1039a2278387491a7bce0aee8b513532ff7f8d358a59ce09d79",
+      "sizeBytes": 53889,
+      "tier": "mobile"
+    },
+    {
+      "role": "tint_ktx2",
+      "path": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_tint_mobile.ktx2",
+      "sha256": "93f3feacaa19754115e6bddd3118f8cdccf2cb05af0614cafc9cee8e5543a0eb",
+      "sizeBytes": 60556,
+      "tier": "mobile"
+    }
+  ],
+  "metadata": {
+    "slot": "suit",
+    "fits": {
+      "masculine": "protagonist-masculine",
+      "feminine": "protagonist-feminine"
+    },
+    "tintMode": "garment-rgba",
+    "tintMaskRole": "tint_ktx2",
+    "tintChannels": {
+      "R": "suitPrimaryHex",
+      "G": "suitSecondaryHex",
+      "B": "suitAccentHex",
+      "A": "metalTrimHex"
+    },
+    "defaultTints": {
+      "suitPrimaryHex": "#24313f",
+      "suitSecondaryHex": "#f5f4f0",
+      "suitAccentHex": "#e5c37a",
+      "metalTrimHex": "#6c7176"
+    },
+    "broadcastWhite": {
+      "ceramicChannel": "G",
+      "neutralAlbedo": 240,
+      "palette": {
+        "suitPrimaryHex": "#24313f",
+        "suitSecondaryHex": "#f5f4f0",
+        "suitAccentHex": "#e5c37a",
+        "metalTrimHex": "#6c7176"
+      }
+    },
+    "regionCount": 32,
+    "bodyTopology": "canonical-quad-v1",
+    "cageRecordBytes": 20,
+    "cageMesh": "Explorer_Ceramic_Suit",
+    "fitFiles": {
+      "protagonist-masculine": {
+        "desktop": {
+          "glb": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_masculine_desktop.glb",
+          "cage": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_masculine_desktop.cage.bin",
+          "deleteGroup": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_masculine_desktop.delete.json",
+          "tintMask": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_tint.ktx2",
+          "triangles": 13484
+        },
+        "mobile": {
+          "glb": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_masculine_mobile.glb",
+          "cage": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_masculine_mobile.cage.bin",
+          "deleteGroup": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_masculine_mobile.delete.json",
+          "tintMask": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_tint_mobile.ktx2",
+          "triangles": 5008
+        }
+      },
+      "protagonist-feminine": {
+        "desktop": {
+          "glb": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_feminine_desktop.glb",
+          "cage": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_feminine_desktop.cage.bin",
+          "deleteGroup": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_feminine_desktop.delete.json",
+          "tintMask": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_tint.ktx2",
+          "triangles": 13484
+        },
+        "mobile": {
+          "glb": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_feminine_mobile.glb",
+          "cage": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_feminine_mobile.cage.bin",
+          "deleteGroup": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_feminine_mobile.delete.json",
+          "tintMask": "wearables/explorer-ceramic-suit/explorer_ceramic_suit_tint_mobile.ktx2",
+          "triangles": 5008
+        }
+      }
+    }
+  }
+}

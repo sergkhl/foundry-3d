@@ -37,15 +37,15 @@
     {
       "role": "hair_feathered_layers_glb",
       "path": "wearables/protagonist-hair/hair_feathered_layers_desktop.glb",
-      "sha256": "6fe1ef08de497d1559c273c9ba9d4b35d6a3b8ed51548801d1e9ba3a9aa40e0c",
-      "sizeBytes": 733936,
+      "sha256": "6621bb61ba60acc897aa1bcf7018625b49520d5acc2af21ff0f699756bbdef91",
+      "sizeBytes": 769212,
       "tier": "desktop"
     },
     {
       "role": "hair_feathered_layers_glb",
       "path": "wearables/protagonist-hair/hair_feathered_layers_mobile.glb",
-      "sha256": "a3f0900fb194a491b39a8aae1bb1bad834c8b4c565de9cf530c3126bc73204e0",
-      "sizeBytes": 405248,
+      "sha256": "1b8b37340ff3ec7bfaae971b303066affa2a1cf3dbe4a1707f174f929156c638",
+      "sizeBytes": 423804,
       "tier": "mobile"
     },
     {

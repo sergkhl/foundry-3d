@@ -46,8 +46,9 @@ all downstream stages when changing an input.
    editable blends contain the full 2K maps.
 6. `pack` writes the glTF skin, sparse facial targets, motion and humanoid
    extensions. It calls the workspace packer for meshopt and LDR UASTC.
-   Desktop Body uses 1536 px colour and 1152 px normals to retain the
-   binding at close range. Both remain 1024 px on mobile. The resident
+   Body maps use uniform Commit Bake tier sizes (1024 px desktop, 512 px
+   mobile) across albedo, normal, ORM and tint masks so Body + wearables pack
+   natively into CompressedArrayTexture without resampling. The resident
    buffer check enforces 22,000,000 bytes including the studio reserve.
 7. `traits` encodes F3DT using the final packed vertex order. It derives
    joint and socket offsets from the decoded deltas, then writes the

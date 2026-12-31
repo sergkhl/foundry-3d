@@ -7,6 +7,7 @@ export {
   AvatarMaterial,
   createAvatarMaterial,
   createInkOutlineMaterial,
+  evaluateGarmentShade,
   type AvatarMaterialOptions,
   type AvatarSlotFactors,
   type AvatarTintMode,

@@ -1,0 +1,167 @@
+{
+  "id": "explorer-tshirt",
+  "category": "wearable",
+  "version": "1.0.0",
+  "license": "CC-BY-4.0",
+  "description": "Unbranded heavyweight cotton crewneck with dropped shoulders and a relaxed, turned hem.",
+  "source": "Foundry 3D / Blender 5.3 / Data Transfer",
+  "files": [
+    {
+      "role": "masculine_glb",
+      "path": "wearables/explorer-tshirt/explorer_tshirt_masculine_desktop.glb",
+      "sha256": "427b39cafbc12148b1309e16bf811840811770eb70673cbc91c38338b10472a6",
+      "sizeBytes": 847688,
+      "tier": "desktop"
+    },
+    {
+      "role": "masculine_cage_bin",
+      "path": "wearables/explorer-tshirt/explorer_tshirt_masculine_desktop.cage.bin",
+      "sha256": "002e24971f24199362cede26d5aa3f945a09ac48385ca425245e794f8a31b5d6",
+      "sizeBytes": 51160,
+      "tier": "desktop"
+    },
+    {
+      "role": "masculine_delete_json",
+      "path": "wearables/explorer-tshirt/explorer_tshirt_masculine_desktop.delete.json",
+      "sha256": "5ac4521ac8bf21160f25e210ce703388513784ef3bffff5c3dd4ac9692fbb3dd",
+      "sizeBytes": 25878,
+      "tier": "desktop"
+    },
+    {
+      "role": "feminine_glb",
+      "path": "wearables/explorer-tshirt/explorer_tshirt_feminine_desktop.glb",
+      "sha256": "9b67b4b261da22ca1e922d3f519e60d58cce5b7c3f2232871c5b478e7972657b",
+      "sizeBytes": 847668,
+      "tier": "desktop"
+    },
+    {
+      "role": "feminine_cage_bin",
+      "path": "wearables/explorer-tshirt/explorer_tshirt_feminine_desktop.cage.bin",
+      "sha256": "ca7f1ba93de0fa1c2ed51d1355e8640c9314e95e106080fa5f115d2be5ad9fb8",
+      "sizeBytes": 51160,
+      "tier": "desktop"
+    },
+    {
+      "role": "feminine_delete_json",
+      "path": "wearables/explorer-tshirt/explorer_tshirt_feminine_desktop.delete.json",
+      "sha256": "1169e89b5d8ce8b2606d74aebfdd8eacaf2a5ed6e1b1c6b5929b2e7a680927b0",
+      "sizeBytes": 25302,
+      "tier": "desktop"
+    },
+    {
+      "role": "tint_ktx2",
+      "path": "wearables/explorer-tshirt/explorer_tshirt_tint.ktx2",
+      "sha256": "b02dac211c0831585f02ee10df24bcb74e54046b1f455206d123df670bae74fa",
+      "sizeBytes": 33641,
+      "tier": "desktop"
+    },
+    {
+      "role": "masculine_glb",
+      "path": "wearables/explorer-tshirt/explorer_tshirt_masculine_mobile.glb",
+      "sha256": "b3bf26127bac64fae296517c916fb693cc4ccecda4e832049f02991098ab5355",
+      "sizeBytes": 276060,
+      "tier": "mobile"
+    },
+    {
+      "role": "masculine_cage_bin",
+      "path": "wearables/explorer-tshirt/explorer_tshirt_masculine_mobile.cage.bin",
+      "sha256": "93909d4dc74152df2b468b1473a4adddb04037ec8757905fbfb3c5cbe159b251",
+      "sizeBytes": 15900,
+      "tier": "mobile"
+    },
+    {
+      "role": "masculine_delete_json",
+      "path": "wearables/explorer-tshirt/explorer_tshirt_masculine_mobile.delete.json",
+      "sha256": "585d3bba35ecd45058633e244c86c7fedf92b7c1559f68c1cfd43b2ef94bbcfd",
+      "sizeBytes": 14269,
+      "tier": "mobile"
+    },
+    {
+      "role": "feminine_glb",
+      "path": "wearables/explorer-tshirt/explorer_tshirt_feminine_mobile.glb",
+      "sha256": "9c2429ab93a1dec9bfd59ba2d9b1c0a2596c9844e65354a967dfa20e8367ff27",
+      "sizeBytes": 276344,
+      "tier": "mobile"
+    },
+    {
+      "role": "feminine_cage_bin",
+      "path": "wearables/explorer-tshirt/explorer_tshirt_feminine_mobile.cage.bin",
+      "sha256": "3bf04cdd04463e631f4262d12b7d6ad25dcb50198581c603c2d4a5508ab24f9d",
+      "sizeBytes": 15900,
+      "tier": "mobile"
+    },
+    {
+      "role": "feminine_delete_json",
+      "path": "wearables/explorer-tshirt/explorer_tshirt_feminine_mobile.delete.json",
+      "sha256": "580e5a31b3b5dab66b2b9c532a6beca4189eb44871e97c5cb391f1e968a64a5c",
+      "sizeBytes": 13202,
+      "tier": "mobile"
+    },
+    {
+      "role": "tint_ktx2",
+      "path": "wearables/explorer-tshirt/explorer_tshirt_tint_mobile.ktx2",
+      "sha256": "49b3c1453a319614802719e291be315fdb8f153d89cc5534b9d4f4da32b91669",
+      "sizeBytes": 18869,
+      "tier": "mobile"
+    }
+  ],
+  "metadata": {
+    "slot": "tops",
+    "fits": {
+      "masculine": "protagonist-masculine",
+      "feminine": "protagonist-feminine"
+    },
+    "tintMode": "garment-rgba",
+    "tintMaskRole": "tint_ktx2",
+    "tintChannels": {
+      "R": "suitPrimaryHex",
+      "G": "suitSecondaryHex",
+      "B": "suitAccentHex",
+      "A": "metalTrimHex"
+    },
+    "defaultTints": {
+      "suitPrimaryHex": "#ede8d8",
+      "suitSecondaryHex": "#d5cdbb",
+      "suitAccentHex": "#b98c4d",
+      "metalTrimHex": "#49545b"
+    },
+    "regionCount": 32,
+    "bodyTopology": "canonical-quad-v1",
+    "cageRecordBytes": 20,
+    "cageMesh": "Explorer_Tshirt",
+    "fitFiles": {
+      "protagonist-masculine": {
+        "desktop": {
+          "glb": "wearables/explorer-tshirt/explorer_tshirt_masculine_desktop.glb",
+          "cage": "wearables/explorer-tshirt/explorer_tshirt_masculine_desktop.cage.bin",
+          "deleteGroup": "wearables/explorer-tshirt/explorer_tshirt_masculine_desktop.delete.json",
+          "tintMask": "wearables/explorer-tshirt/explorer_tshirt_tint.ktx2",
+          "triangles": 3904
+        },
+        "mobile": {
+          "glb": "wearables/explorer-tshirt/explorer_tshirt_masculine_mobile.glb",
+          "cage": "wearables/explorer-tshirt/explorer_tshirt_masculine_mobile.cage.bin",
+          "deleteGroup": "wearables/explorer-tshirt/explorer_tshirt_masculine_mobile.delete.json",
+          "tintMask": "wearables/explorer-tshirt/explorer_tshirt_tint_mobile.ktx2",
+          "triangles": 1104
+        }
+      },
+      "protagonist-feminine": {
+        "desktop": {
+          "glb": "wearables/explorer-tshirt/explorer_tshirt_feminine_desktop.glb",
+          "cage": "wearables/explorer-tshirt/explorer_tshirt_feminine_desktop.cage.bin",
+          "deleteGroup": "wearables/explorer-tshirt/explorer_tshirt_feminine_desktop.delete.json",
+          "tintMask": "wearables/explorer-tshirt/explorer_tshirt_tint.ktx2",
+          "triangles": 3904
+        },
+        "mobile": {
+          "glb": "wearables/explorer-tshirt/explorer_tshirt_feminine_mobile.glb",
+          "cage": "wearables/explorer-tshirt/explorer_tshirt_feminine_mobile.cage.bin",
+          "deleteGroup": "wearables/explorer-tshirt/explorer_tshirt_feminine_mobile.delete.json",
+          "tintMask": "wearables/explorer-tshirt/explorer_tshirt_tint_mobile.ktx2",
+          "triangles": 1104
+        }
+      }
+    }
+  }
+}

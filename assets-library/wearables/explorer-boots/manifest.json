@@ -1,0 +1,187 @@
+{
+  "id": "explorer-boots",
+  "category": "wearable",
+  "version": "1.1.0",
+  "license": "CC-BY-4.0",
+  "description": "Mirrored leather ranger boots with twin side buckles, instep straps and lugged soles.",
+  "source": "Foundry 3D / Tripo PBR / Blender 5.3 / Data Transfer",
+  "files": [
+    {
+      "role": "masculine_glb",
+      "path": "wearables/explorer-boots/explorer_boots_masculine_desktop.glb",
+      "sha256": "709a64d75cf1110512ddf3cf5ee84fc17882ca08e733e6aabbf9cc97d017f721",
+      "sizeBytes": 3107784,
+      "tier": "desktop"
+    },
+    {
+      "role": "masculine_cage_bin",
+      "path": "wearables/explorer-boots/explorer_boots_masculine_desktop.cage.bin",
+      "sha256": "e9a5ef5f59161ba331e465ee48b7a39a6f20052e36037b40740601f1cd05f6b5",
+      "sizeBytes": 29440,
+      "tier": "desktop"
+    },
+    {
+      "role": "masculine_delete_json",
+      "path": "wearables/explorer-boots/explorer_boots_masculine_desktop.delete.json",
+      "sha256": "4622bacf50d92f0799e0ee7ec38b23383e0dc954b3a3a68a173645ebc5902ee5",
+      "sizeBytes": 35319,
+      "tier": "desktop"
+    },
+    {
+      "role": "feminine_glb",
+      "path": "wearables/explorer-boots/explorer_boots_feminine_desktop.glb",
+      "sha256": "692a76e927b78538342c23c9c7078a681bf56bbf24dfe5aee23b523f1141aa7a",
+      "sizeBytes": 3108060,
+      "tier": "desktop"
+    },
+    {
+      "role": "feminine_cage_bin",
+      "path": "wearables/explorer-boots/explorer_boots_feminine_desktop.cage.bin",
+      "sha256": "97c175a6757aea4f4b4bdc984827bd87af0f07998e7c5dfcaf3898866f4c0d19",
+      "sizeBytes": 29440,
+      "tier": "desktop"
+    },
+    {
+      "role": "feminine_delete_json",
+      "path": "wearables/explorer-boots/explorer_boots_feminine_desktop.delete.json",
+      "sha256": "06c8e364ce4724968b494b1a51034c846d17a9fc5394b60097ad4b906dcac134",
+      "sizeBytes": 36099,
+      "tier": "desktop"
+    },
+    {
+      "role": "tint_ktx2",
+      "path": "wearables/explorer-boots/explorer_boots_tint.ktx2",
+      "sha256": "93be6552ef9857d6d0c12b78652617fecd9641aedff6f116d4542530f7110edb",
+      "sizeBytes": 63852,
+      "tier": "desktop"
+    },
+    {
+      "role": "masculine_glb",
+      "path": "wearables/explorer-boots/explorer_boots_masculine_mobile.glb",
+      "sha256": "5953bd1979f16443d2b95d9ed6c974a25246c0f442ec7d223e08dc1c5ee96146",
+      "sizeBytes": 852304,
+      "tier": "mobile"
+    },
+    {
+      "role": "masculine_cage_bin",
+      "path": "wearables/explorer-boots/explorer_boots_masculine_mobile.cage.bin",
+      "sha256": "28e556b273a792cfc32a78d73c45e43032aee77e8502ffaa3f7362afea6f9008",
+      "sizeBytes": 13760,
+      "tier": "mobile"
+    },
+    {
+      "role": "masculine_delete_json",
+      "path": "wearables/explorer-boots/explorer_boots_masculine_mobile.delete.json",
+      "sha256": "f580f5786e2470d87f46e1acc07624ff6b2e235ad070a788cfdf31c96d9ab9e9",
+      "sizeBytes": 14771,
+      "tier": "mobile"
+    },
+    {
+      "role": "feminine_glb",
+      "path": "wearables/explorer-boots/explorer_boots_feminine_mobile.glb",
+      "sha256": "08f24eba38ea0cfd729affa315697a6a47720833949f023cc429ddd5cee63617",
+      "sizeBytes": 852556,
+      "tier": "mobile"
+    },
+    {
+      "role": "feminine_cage_bin",
+      "path": "wearables/explorer-boots/explorer_boots_feminine_mobile.cage.bin",
+      "sha256": "5108d93eedf129de606bff0a8c27de74b7466c869859334014b9c100217ce4a6",
+      "sizeBytes": 13760,
+      "tier": "mobile"
+    },
+    {
+      "role": "feminine_delete_json",
+      "path": "wearables/explorer-boots/explorer_boots_feminine_mobile.delete.json",
+      "sha256": "bb8b497681bbafd1971efd37a7200240e69ed9d9368ab901d95a9b56e6a53640",
+      "sizeBytes": 15325,
+      "tier": "mobile"
+    },
+    {
+      "role": "tint_ktx2",
+      "path": "wearables/explorer-boots/explorer_boots_tint_mobile.ktx2",
+      "sha256": "426b3796f16c6e3b402b3317efc6bda71451fbad74f09378f2e980742dc0ba8a",
+      "sizeBytes": 24651,
+      "tier": "mobile"
+    }
+  ],
+  "metadata": {
+    "slot": "boots",
+    "fits": {
+      "masculine": "protagonist-masculine",
+      "feminine": "protagonist-feminine"
+    },
+    "tintMode": "garment-rgba",
+    "tintMaskRole": "tint_ktx2",
+    "tintChannels": {
+      "R": "suitPrimaryHex",
+      "G": "suitSecondaryHex",
+      "B": "suitAccentHex",
+      "A": "metalTrimHex"
+    },
+    "defaultTints": {
+      "suitPrimaryHex": "#242731",
+      "suitSecondaryHex": "#463c38",
+      "suitAccentHex": "#c59b51",
+      "metalTrimHex": "#969997"
+    },
+    "regionCount": 32,
+    "bodyTopology": "canonical-quad-v1",
+    "cageRecordBytes": 20,
+    "cageMesh": "Explorer_Boots",
+    "fitFiles": {
+      "protagonist-masculine": {
+        "desktop": {
+          "glb": "wearables/explorer-boots/explorer_boots_masculine_desktop.glb",
+          "cage": "wearables/explorer-boots/explorer_boots_masculine_desktop.cage.bin",
+          "deleteGroup": "wearables/explorer-boots/explorer_boots_masculine_desktop.delete.json",
+          "tintMask": "wearables/explorer-boots/explorer_boots_tint.ktx2",
+          "triangles": 2252
+        },
+        "mobile": {
+          "glb": "wearables/explorer-boots/explorer_boots_masculine_mobile.glb",
+          "cage": "wearables/explorer-boots/explorer_boots_masculine_mobile.cage.bin",
+          "deleteGroup": "wearables/explorer-boots/explorer_boots_masculine_mobile.delete.json",
+          "tintMask": "wearables/explorer-boots/explorer_boots_tint_mobile.ktx2",
+          "triangles": 968
+        }
+      },
+      "protagonist-feminine": {
+        "desktop": {
+          "glb": "wearables/explorer-boots/explorer_boots_feminine_desktop.glb",
+          "cage": "wearables/explorer-boots/explorer_boots_feminine_desktop.cage.bin",
+          "deleteGroup": "wearables/explorer-boots/explorer_boots_feminine_desktop.delete.json",
+          "tintMask": "wearables/explorer-boots/explorer_boots_tint.ktx2",
+          "triangles": 2252
+        },
+        "mobile": {
+          "glb": "wearables/explorer-boots/explorer_boots_feminine_mobile.glb",
+          "cage": "wearables/explorer-boots/explorer_boots_feminine_mobile.cage.bin",
+          "deleteGroup": "wearables/explorer-boots/explorer_boots_feminine_mobile.delete.json",
+          "tintMask": "wearables/explorer-boots/explorer_boots_tint_mobile.ktx2",
+          "triangles": 968
+        }
+      }
+    },
+    "construction": {
+      "surface": {
+        "source": "explorer_boots_pbr_source.glb",
+        "sha256": "de03e6b67bca35df755ea5f73587cf8fe69163d9841ebc8da9d8fd5ec65c218c",
+        "vertices": 3464,
+        "triangles": 6777
+      },
+      "skinTransfer": "POLYINTERP_NEAREST",
+      "albedo": "UASTC",
+      "maps": {
+        "normal": "UASTC",
+        "orm": "UASTC",
+        "tint": "UASTC"
+      },
+      "ao": "Cycles",
+      "atlas": {
+        "desktop": 1024,
+        "mobile": 512
+      }
+    }
+  }
+}

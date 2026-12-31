@@ -24,15 +24,15 @@
     {
       "role": "runtime_glb",
       "path": "bases/protagonist-feminine/protagonist_feminine_desktop.glb",
-      "sha256": "bfa9abbc789775c7f6d2d73259ddd528c486885e241485372d0c082a177b9c8b",
-      "sizeBytes": 6827212,
+      "sha256": "b79f56302c076c1a465e65ec90a869adcde0beef04cf37bb6e66bedc49c8ddf0",
+      "sizeBytes": 6490576,
       "tier": "desktop"
     },
     {
       "role": "runtime_glb",
       "path": "bases/protagonist-feminine/protagonist_feminine_mobile.glb",
-      "sha256": "160b98e16590ddc184489ebf9073df810aac61d100386d115493d910a06e5943",
-      "sizeBytes": 4262348,
+      "sha256": "29cf58dd1ec8c7bc417fc251e2babb3d81656a445007fd2d255f1e19016ab89d",
+      "sizeBytes": 3159000,
       "tier": "mobile"
     },
     {
@@ -87,8 +87,8 @@
     {
       "role": "body_tint_ktx2",
       "path": "bases/protagonist-feminine/protagonist_feminine_body_tint_mobile.ktx2",
-      "sha256": "b47e2d496e684dea658eb94e1ea95849750b6a63d6e12ab4abe57311ab64d808",
-      "sizeBytes": 38833,
+      "sha256": "c2e066fd08b265222957f49ef7fdb4d78d1392f6fcafb6f2157b4e612ffadea0",
+      "sizeBytes": 16026,
       "tier": "mobile"
     },
     {

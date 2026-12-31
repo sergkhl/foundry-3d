@@ -23,5 +23,10 @@ if __name__ == "__main__":
         print(f"Validated {len(report)} packed grooms")
     elif stage == "guides":
         build.native(Path(library), Path(work) / "guides", styles or STYLES, save_curves=True)
+        if not styles or "hair_feathered_layers" in styles:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from feathered import finish
+
+            finish(Path(library), Path(work) / "guides")
     else:
         raise ValueError(f"Unknown Blender worker stage {stage!r}")

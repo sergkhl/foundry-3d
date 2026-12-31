@@ -1,9 +1,9 @@
 {
   "id": "forehead-goggles",
   "category": "wearable",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "license": "CC-BY-4.0",
-  "description": "Brass and slate survey goggles with a continuous curved strap shared by all four hairstyles.",
+  "description": "Brass survey goggles with a curved strap fitted over all six modular hairstyles.",
   "source": "Foundry 3D / Blender 5.3 / Socket_Head",
   "files": [
     {
@@ -23,11 +23,57 @@
   ],
   "metadata": {
     "fits": {
-      "hero_tripo_p2": "protagonist-human"
+      "hero_tripo_p2": "protagonist-human",
+      "masculine": "protagonist-masculine",
+      "feminine": "protagonist-feminine"
     },
     "mount": "rigid",
     "socket": "Socket_Head",
     "parentBone": "head",
-    "positioning": "socket_plus_hair_clearance"
+    "positioning": "socket_plus_hair_clearance",
+    "slot": "headAccessory",
+    "foreheadOffsetM": [
+      0,
+      0.008,
+      0.0015
+    ],
+    "headFits": {
+      "protagonist-human": {
+        "scale": [
+          1,
+          1,
+          1
+        ],
+        "offsetM": [
+          0,
+          0,
+          0
+        ]
+      },
+      "protagonist-masculine": {
+        "scale": [
+          1,
+          1,
+          1
+        ],
+        "offsetM": [
+          0,
+          0,
+          0
+        ]
+      },
+      "protagonist-feminine": {
+        "scale": [
+          0.9131,
+          0.8849,
+          0.8927
+        ],
+        "offsetM": [
+          0,
+          0.000267,
+          0.00167
+        ]
+      }
+    }
   }
 }

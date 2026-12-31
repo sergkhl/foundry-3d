@@ -137,6 +137,22 @@ interface AvatarSkinDetailBranch {
 }
 
 const DEFAULT_LIP_TINT_HEX = '#b85c5e';
+/** Exact normalization factor 1 / (1 / 1.06)^0.55 so garmentShade(1.0) === 1.0 with zero ceramic white blowout. */
+const GARMENT_SHADE_NORM = Math.pow(1.06, 0.55);
+
+/**
+ * Evaluate the scalar luminance shading factor applied to RGBA garment dyes in `AvatarMaterial.tintAlbedo()`.
+ * Strictly bounded to [0, 1] so bright neutral ceramic whites (e.g. `#f5f4f0`, `#f4eee4`) stay crisp with
+ * zero clipping, blowout, or hue shift while dark-to-mid fabrics retain smooth luminance lift.
+ */
+export function evaluateGarmentShade(
+  luma: number,
+  mode: Exclude<AvatarTintMode, 'head-skin-iris'> = 'garment-rgba',
+): number {
+  const safeLuma = Number.isFinite(luma) ? Math.max(0, luma) : 0;
+  if (mode === 'linear-luma') return Math.min(1, safeLuma);
+  return Math.min(1, Math.pow(safeLuma / (safeLuma + 0.06), 0.55) * GARMENT_SHADE_NORM);
+}
 
 export class AvatarMaterial extends StudioStandardNodeMaterial {
   readonly uCelStrength: UniformNode<'float', number>;
@@ -520,9 +536,9 @@ export class AvatarMaterial extends StudioStandardNodeMaterial {
 
   protected tintAlbedo(base: Node<'vec4'>, rgba: Node<'vec4'>, value?: Node<'float'>): Node<'vec4'> {
     const luma = base.rgb.dot(vec3(0.2126, 0.7152, 0.0722)).max(0);
-    // Lift dark-to-mid fabric luminance smoothly while keeping deep black seams dark
-    // and preserving surface crease/normal detail across the full dye luminance range.
-    const garmentShade = luma.div(luma.add(0.06)).pow(0.55).mul(1.12);
+    // Lift dark-to-mid fabric luminance smoothly while keeping deep black seams dark and
+    // normalizing the bright end to <= 1.0 so crisp ceramic whites never blow out or hue-shift.
+    const garmentShade = luma.div(luma.add(0.06)).pow(0.55).mul(GARMENT_SHADE_NORM).clamp(0, 1);
     const strength = this.uTintStrength.clamp();
     if (this.tintMode === 'head-skin-iris') {
       // R = skin tone calibrated relative to neutral peach base with cool/neutral/warm
@@ -566,7 +582,7 @@ export class AvatarMaterial extends StudioStandardNodeMaterial {
     const dye = tintR.mul(rgba.r).add(tintG.mul(rgba.g))
       .add(tintB.mul(rgba.b)).add(tintA.mul(rgba.a)).div(total.max(1e-5));
     const amount = total.clamp().mul(strength);
-    const shade = value ?? (this.tintMode === 'linear-luma' ? luma : garmentShade);
+    const shade = value ?? (this.tintMode === 'linear-luma' ? luma.clamp(0, 1) : garmentShade);
     const unmaskedRefLuma = this.uUnmaskedTintReferenceColor.rgb.dot(vec3(0.2126, 0.7152, 0.0722)).max(0.05);
     const unmaskedRgb = this.uUnmaskedTintColor.rgb.mul(luma.div(unmaskedRefLuma).clamp(0, 2.2));
     const unmaskedWeight = this.uUnmaskedTintStrength.clamp().mul(this.slotUnmasked ?? 1);

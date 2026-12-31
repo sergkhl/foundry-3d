@@ -174,17 +174,21 @@ class Constraints {
   }
 
   stretch(p: Float32Array, w: Float32Array): void {
-    const edges = this.edges, lambda = this.stretchLambda, alpha = this.stretchAlpha;
-    for (let i = 0; i < lambda.length; i++) {
-      const a = edges[2 * i]!, b = edges[2 * i + 1]!, wa = w[a]!, wb = w[b]!;
-      if (!wa && !wb) continue;
+    const edges = this.edges, rest = this.restLengths, lambda = this.stretchLambda;
+    const alpha = this.stretchAlpha, count = lambda.length;
+    for (let i = 0; i < count; i++) {
+      const e = i << 1;
+      const a = edges[e]!, b = edges[e + 1]!, wa = w[a]!, wb = w[b]!;
+      const wSum = wa + wb;
+      if (wSum === 0) continue;
       const j = 3 * a, k = 3 * b;
       const x = p[j]! - p[k]!, y = p[j + 1]! - p[k + 1]!, z = p[j + 2]! - p[k + 2]!;
       const len = Math.sqrt(x * x + y * y + z * z);
       if (!(len > 1e-9)) continue;
-      const delta = (this.restLengths[i]! - len - alpha * lambda[i]!) / (wa + wb + alpha);
+      const delta = (rest[i]! - len - alpha * lambda[i]!) / (wSum + alpha);
       lambda[i]! += delta;
-      const u = wa * delta / len, v = wb * delta / len;
+      const inv = delta / len;
+      const u = wa * inv, v = wb * inv;
       p[j]! += u * x;
       p[j + 1]! += u * y;
       p[j + 2]! += u * z;
@@ -215,26 +219,61 @@ class Constraints {
   }
 
   bend(p: Float32Array, w: Float32Array): void {
-    const hinges = this.hinges, lambda = this.bendLambda, alpha = this.bendAlpha;
-    const ga = this.ga, gb = this.gb, gc = this.gc, gd = this.gd;
-    for (let i = 0; i < lambda.length; i++) {
-      const j = i * 4;
+    const hinges = this.hinges, lambda = this.bendLambda, restAngles = this.restAngles;
+    const alpha = this.bendAlpha, count = lambda.length;
+    for (let i = 0; i < count; i++) {
+      const j = i << 2;
       const a = hinges[j]!, b = hinges[j + 1]!, c = hinges[j + 2]!, d = hinges[j + 3]!;
       const wa = w[a]!, wb = w[b]!, wc = w[c]!, wd = w[d]!;
-      if (!wa && !wb && !wc && !wd) continue;
-      this.dihedral(p, a, b, c, d);
-      let error = this.angle - this.restAngles[i]!;
+      if (wa + wb + wc + wd === 0) continue;
+      const ia = 3 * a, ib = 3 * b, ic = 3 * c, id = 3 * d;
+      const ox = p[ia]!, oy = p[ia + 1]!, oz = p[ia + 2]!;
+      const ex = p[ib]! - ox, ey = p[ib + 1]! - oy, ez = p[ib + 2]! - oz;
+      const rx = p[ic]! - ox, ry = p[ic + 1]! - oy, rz = p[ic + 2]! - oz;
+      const sx = p[id]! - ox, sy = p[id + 1]! - oy, sz = p[id + 2]! - oz;
+      let gcx = ey * rz - ez * ry, gcy = ez * rx - ex * rz, gcz = ex * ry - ey * rx;
+      let gdx = sy * ez - sz * ey, gdy = sz * ex - sx * ez, gdz = sx * ey - sy * ex;
+      const e2 = ex * ex + ey * ey + ez * ez;
+      const c2 = gcx * gcx + gcy * gcy + gcz * gcz;
+      const d2 = gdx * gdx + gdy * gdy + gdz * gdz;
+      if (e2 < 1e-16 || c2 < 1e-20 || d2 < 1e-20) continue;
+      const length = Math.sqrt(e2);
+      const angle = Math.atan2(-length * (gcx * sx + gcy * sy + gcz * sz), gcx * gdx + gcy * gdy + gcz * gdz);
+      let error = angle - restAngles[i]!;
       if (!Number.isFinite(error)) continue;
       if (error > Math.PI) error -= 2 * Math.PI;
       if (error < -Math.PI) error += 2 * Math.PI;
-      const mass = wa * ga.lengthSq() + wb * gb.lengthSq() + wc * gc.lengthSq() + wd * gd.lengthSq();
+      const invC = -length / c2, invD = -length / d2, invE2 = -1 / e2;
+      gcx *= invC;
+      gcy *= invC;
+      gcz *= invC;
+      gdx *= invD;
+      gdy *= invD;
+      gdz *= invD;
+      const re = (rx * ex + ry * ey + rz * ez) * invE2;
+      const se = (sx * ex + sy * ey + sz * ez) * invE2;
+      const gbx = gcx * re + gdx * se, gby = gcy * re + gdy * se, gbz = gcz * re + gdz * se;
+      const gax = -(gcx + gdx + gbx), gay = -(gcy + gdy + gby), gaz = -(gcz + gdz + gbz);
+      const mass = wa * (gax * gax + gay * gay + gaz * gaz)
+        + wb * (gbx * gbx + gby * gby + gbz * gbz)
+        + wc * (gcx * gcx + gcy * gcy + gcz * gcz)
+        + wd * (gdx * gdx + gdy * gdy + gdz * gdz);
       if (!(mass > 0)) continue;
       const delta = (-error - alpha * lambda[i]!) / (mass + alpha);
       lambda[i]! += delta;
-      offset(p, 3 * a, ga, wa * delta);
-      offset(p, 3 * b, gb, wb * delta);
-      offset(p, 3 * c, gc, wc * delta);
-      offset(p, 3 * d, gd, wd * delta);
+      const ua = wa * delta, ub = wb * delta, uc = wc * delta, ud = wd * delta;
+      p[ia]! += gax * ua;
+      p[ia + 1]! += gay * ua;
+      p[ia + 2]! += gaz * ua;
+      p[ib]! += gbx * ub;
+      p[ib + 1]! += gby * ub;
+      p[ib + 2]! += gbz * ub;
+      p[ic]! += gcx * uc;
+      p[ic + 1]! += gcy * uc;
+      p[ic + 2]! += gcz * uc;
+      p[id]! += gdx * ud;
+      p[id + 1]! += gdy * ud;
+      p[id + 2]! += gdz * ud;
     }
   }
 }

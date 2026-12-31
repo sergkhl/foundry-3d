@@ -1,7 +1,7 @@
 {
   "id": "explorer-helmet",
   "category": "wearable",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "license": "CC-BY-4.0",
   "description": "Open-neck ceramic explorer helmet with twin ear sensors, recessed crown vents and a curved electrochromic HUD visor.",
   "source": "Foundry 3D / Blender 5.3 / Socket_Head",
@@ -9,8 +9,8 @@
     {
       "role": "helmet_glb",
       "path": "wearables/explorer-helmet/explorer_helmet_desktop.glb",
-      "sha256": "b8919f9bad41386b6a50a6b6ff048b4f096126e10caee169327486e167626ebd",
-      "sizeBytes": 600796,
+      "sha256": "ef0e3030e7acb8450ad08e0d30dd6a6f9508afc4b41d6fd7700b443458b6218a",
+      "sizeBytes": 568132,
       "tier": "desktop"
     },
     {
@@ -23,8 +23,8 @@
     {
       "role": "helmet_glb",
       "path": "wearables/explorer-helmet/explorer_helmet_mobile.glb",
-      "sha256": "e8b1444ed7301ff5c186aea52b094d496598482d44aafd4b8a3cb1dafa4b95c9",
-      "sizeBytes": 332792,
+      "sha256": "966fd6e86f28368593a967fc1dc254aba208f558e61b1aaa219df85587240f5f",
+      "sizeBytes": 313044,
       "tier": "mobile"
     },
     {
@@ -37,7 +37,9 @@
   ],
   "metadata": {
     "fits": {
-      "hero_tripo_p2": "protagonist-human"
+      "hero_tripo_p2": "protagonist-human",
+      "masculine": "protagonist-masculine",
+      "feminine": "protagonist-feminine"
     },
     "mount": "rigid",
     "socket": "Socket_Head",
@@ -66,6 +68,61 @@
       "defaultOpacity": 0.25,
       "hudMask": "emissiveTexture",
       "hudEmissiveHexSource": "suitAccentHex"
+    },
+    "slot": "headAccessory",
+    "defaultTints": {
+      "suitPrimaryHex": "#24313f",
+      "suitSecondaryHex": "#f5f4f0",
+      "suitAccentHex": "#e5c37a",
+      "metalTrimHex": "#6c7176"
+    },
+    "broadcastWhite": {
+      "ceramicChannel": "G",
+      "neutralAlbedo": 240,
+      "palette": {
+        "suitPrimaryHex": "#24313f",
+        "suitSecondaryHex": "#f5f4f0",
+        "suitAccentHex": "#e5c37a",
+        "metalTrimHex": "#6c7176"
+      }
+    },
+    "headFits": {
+      "protagonist-human": {
+        "scale": [
+          1,
+          1,
+          1
+        ],
+        "offsetM": [
+          0,
+          0,
+          0
+        ]
+      },
+      "protagonist-masculine": {
+        "scale": [
+          1,
+          1,
+          1
+        ],
+        "offsetM": [
+          0,
+          0,
+          0
+        ]
+      },
+      "protagonist-feminine": {
+        "scale": [
+          0.9131,
+          0.8849,
+          0.8927
+        ],
+        "offsetM": [
+          0,
+          0.000267,
+          0.00167
+        ]
+      }
     }
   }
 }

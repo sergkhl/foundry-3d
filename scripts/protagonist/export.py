@@ -33,11 +33,11 @@ TIERS = {"desktop": 2048, "mobile": 1024}
 
 
 def dimension(tier, name):
-    """Budget fine eyebrow strokes, binding edges and knitted seam relief."""
+    """Match Commit Bake CompressedArrayTexture tiers (1024px desktop, 512px mobile) for Body."""
+    if name.startswith("body_"):
+        return 1024 if tier == "desktop" else 512
     if name.endswith("_orm"):
         return 512
-    if tier == "desktop" and name in ("body_albedo", "body_nrm"):
-        return 1536 if name == "body_albedo" else 1152
     return TIERS[tier] if name == "head_albedo" else 1024
 
 

@@ -10,6 +10,10 @@ import type { TriangleIndices } from './cage.ts';
 export type DeleteGroup = Iterable<number> | {
   triangle_indices: Iterable<number>;
   source_triangles?: number;
+  hideRegionMask?: number;
+  hide_region_mask?: number;
+  hiddenRegions?: Iterable<number>;
+  hidden_regions?: Iterable<number>;
 };
 
 export function validateSkeleton(skeleton: Skeleton): void {

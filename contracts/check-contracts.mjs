@@ -1343,29 +1343,460 @@ const MARK_BOXES = {
   nose_bridge_band: [0.42, 0.36, 0.58, 0.44],
 };
 
-function validateLdrTexture(path, width, height, { color = false, rgba = false, standalone = false } = {}) {
-  const bytes = readFileSync(path);
+function validateLdrTexture(path, width, height, { color = false, rgba = false, standalone = false, etc1s = false, bytes = readFileSync(path) } = {}) {
   assert(bytes.length >= 104 && bytes.subarray(0, 12).toString('hex') === 'ab4b5458203230bb0d0a1a0a',
     `${path}: expected a KTX2 texture`);
   const levels = Math.floor(Math.log2(Math.max(width, height))) + 1;
-  const header = [0, 1, width, height, 0, 0, 1, levels, 2];
+  const header = [0, 1, width, height, 0, 0, 1, levels, etc1s ? 1 : 2];
   assert(header.every((value, i) => bytes.readUInt32LE(12 + i * 4) === value),
-    `${path}: expected ${width}x${height} UASTC with a complete Zstd mip chain`);
+    `${path}: expected ${width}x${height} with a complete LDR mip chain`);
   const dfd = bytes.readUInt32LE(48);
   assert(dfd >= 80 + 24 * levels && dfd + 44 <= bytes.length && bytes.readUInt32LE(52) === 44,
     `${path}: bad DFD range`);
-  const format = [166, color || standalone ? 1 : 0, color ? 2 : 1, 0, 3, 3, 0, 0, 16];
+  const format = etc1s ? [163, 1, 2, 0, 3, 3, 0, 0, 8] : [166, color || standalone ? 1 : 0, color ? 2 : 1, 0, 3, 3, 0, 0, 16];
   assert(format.every((v, i) => bytes[dfd + 12 + i] === v) && bytes[dfd + 31] === (rgba ? 3 : 0),
-    `${path}: invalid LDR UASTC channel or color space descriptor`);
+    `${path}: invalid LDR channel or color space descriptor`);
   let limit = bytes.length;
   for (let i = 0; i < levels; i++) {
     const [offset, length, raw] = [0, 8, 16].map(k => Number(bytes.readBigUInt64LE(80 + 24 * i + k)));
     const blocks = size => Math.ceil(Math.max(1, size >> i) / 4);
-    assert(raw === 16 * blocks(width) * blocks(height) && length >= 4 && offset >= dfd + 44 &&
-      offset + length <= limit && bytes.readUInt32LE(offset) === 0xfd2fb528,
+    const validEncoding = etc1s ? (raw === 0 && length > 0) :
+      (raw === 16 * blocks(width) * blocks(height) && length >= 4 && bytes.readUInt32LE(offset) === 0xfd2fb528);
+    assert(validEncoding && offset >= dfd + 44 && offset + length <= limit,
     `${path}: bad KTX2 level ${i}`);
     limit = offset;
   }
+}
+
+const WARDROBE = {
+  'explorer-tshirt': ['tops', 'Explorer_Tshirt', 2200],
+  'explorer-field-pants': ['bottoms', 'Explorer_Field_Pants', 2600],
+  'explorer-boots': ['boots', 'Explorer_Boots', 1800],
+  'explorer-tech-jacket': ['outerwear', 'Explorer_Tech_Jacket'],
+  'explorer-ceramic-suit': ['suit', 'Explorer_Ceramic_Suit'],
+  'explorer-survey-cloak': ['backAccessory', 'Cloak_Yoke'],
+  'forehead-goggles': ['headAccessory', 'Forehead_Goggles'],
+  'explorer-helmet': ['headAccessory', 'Helmet_Shell'],
+};
+const GARMENT_DYES = { R: 'suitPrimaryHex', G: 'suitSecondaryHex', B: 'suitAccentHex', A: 'metalTrimHex' };
+const BROADCAST_WHITE = ['#24313f', '#f5f4f0', '#e5c37a', '#6c7176'];
+const SURVEY_CLOTH = {
+  panelMesh: 'Cloak_Panel', yokeMesh: 'Cloak_Yoke', anchorBone: 'upperChest', vertexCount: 256,
+  pinUvVThreshold: 0.93, maxDistanceM: 0.034, particleRadiusM: 0.009, damping: 0.036,
+  poseDamping: 0.168, friction: 0.14, substeps: 1, iterations: 2, stretchCompliance: 1e-5,
+  bendCompliance: 1.18, hullBones: ['hips', 'spine', 'chest', 'upperChest', 'leftUpperLeg',
+    'rightUpperLeg', 'leftLowerLeg', 'rightLowerLeg', 'leftUpperArm', 'rightUpperArm'],
+  skinMarginM: 0.024, fallback: 'VRMC_springBone', maxActivePanels: 1,
+};
+
+export function validateSurveyCloth(config, label = 'explorer-survey-cloak') {
+  for (const [key, expected] of Object.entries(SURVEY_CLOTH)) {
+    assert(JSON.stringify(config?.[key]) === JSON.stringify(expected), label + ': invalid clothSim.' + key);
+  }
+}
+
+export function validateWardrobeEntry(entry) {
+  const id = entry?.id;
+  assert(Object.hasOwn(WARDROBE, id) && entry.category === 'wearable', 'Invalid wardrobe identity');
+  const [slot, mesh] = WARDROBE[id], meta = entry.metadata;
+  const rigid = slot === 'headAccessory';
+  assert(meta?.slot === slot && isRecord(meta.fits), id + ': incorrect slot or missing fits');
+  const bases = [...MODULAR_BASE_ASSET_IDS];
+  if (rigid || id === 'explorer-tech-jacket') bases.push('protagonist-human');
+  for (const base of bases) {
+    const alias = base === 'protagonist-human' ? 'hero_tripo_p2' : base.slice('protagonist-'.length);
+    assert(meta.fits[alias] === base, id + ': missing fit for ' + base);
+    if (rigid) {
+      const fit = meta.headFits?.[base];
+      assert(meta.socket === 'Socket_Head' && meta.mount === 'rigid' && meta.parentBone === 'head' &&
+        isVec3(fit?.scale) && fit.scale.every(x => x > 0) && isVec3(fit.offsetM), id + ': invalid head fit');
+    } else {
+      assert(meta.cageMesh === mesh && meta.cageRecordBytes === 20 && meta.regionCount === 32 &&
+        isRecord(meta.fitFiles?.[base]), id + ': invalid caged fit for ' + base);
+    }
+  }
+  if (id !== 'forehead-goggles') {
+    assert(meta.tintMode === 'garment-rgba' && meta.tintMaskRole === 'tint_ktx2' &&
+      Object.entries(GARMENT_DYES).every(([k, v]) => meta.tintChannels?.[k] === v),
+    id + ': expected independent linear RGBA dyes');
+  }
+  if (id === 'explorer-ceramic-suit' || id === 'explorer-helmet') {
+    const calibration = meta.broadcastWhite;
+    assert(calibration?.ceramicChannel === 'G' && calibration.neutralAlbedo === 240 &&
+      Object.values(GARMENT_DYES).every((k, i) => calibration.palette?.[k] === BROADCAST_WHITE[i] &&
+        meta.defaultTints?.[k] === BROADCAST_WHITE[i]), id + ': invalid Broadcast White calibration');
+  }
+  if (id === 'explorer-survey-cloak') validateSurveyCloth(meta.clothSim);
+  const files = entry.files;
+  assert(new Set(files.map(f => f.path)).size === files.length &&
+    new Set(files.map(f => f.role + '/' + f.tier)).size === files.length, id + ': duplicate delivery');
+  for (const tier of ['desktop', 'mobile']) {
+    const lookup = role => files.find(f => f.role === role && f.tier === tier);
+    const tint = lookup('tint_ktx2');
+    if (id !== 'forehead-goggles') assert(tint?.path.endsWith('.ktx2'), id + ': missing ' + tier + ' tint');
+    if (rigid) {
+      assert(lookup(id === 'forehead-goggles' ? 'goggles_glb' : 'helmet_glb')?.path.endsWith('.glb'),
+        id + ': missing shared rigid ' + tier + ' GLB');
+      continue;
+    }
+    for (const base of bases) {
+      const prefix = base === 'protagonist-human' ? '' : base.slice('protagonist-'.length) + '_';
+      const fit = meta.fitFiles[base][tier];
+      assert(fit?.glb?.endsWith('.glb') && fit.glb === lookup(prefix ? prefix + 'glb' : 'jacket_glb')?.path &&
+        fit.cage === lookup(prefix + 'cage_bin')?.path && fit.cage === fit.glb.replace(/\.glb$/, '.cage.bin') &&
+        fit.deleteGroup === lookup(prefix + 'delete_json')?.path &&
+        fit.deleteGroup === fit.glb.replace(/\.glb$/, '.delete.json') && fit.tintMask === tint.path &&
+        Number.isInteger(fit.triangles) && fit.triangles > 0,
+      id + ': incomplete or mismatched sidecars for ' + base + '/' + tier);
+      const limit = WARDROBE[id][2];
+      if (tier === 'mobile' && limit) assert(fit.triangles <= limit, id + ': mobile triangle budget exceeded');
+    }
+  }
+  return { bases, rigid };
+}
+
+function packedWardrobeMesh(file) {
+  const bytes = readFileSync(resolve(ASSETS_DIR, file));
+  const gltf = parseGlbJsonChunk(bytes, file);
+  const offset = 28 + bytes.readUInt32LE(12);
+  function payload(start, length) {
+    const i = offset + (start ?? 0);
+    assert(i >= offset && length > 0 && i + length <= bytes.length, file + ': truncated BIN view');
+    return bytes.subarray(i, i + length);
+  }
+  function stream(index, width, Type = Float32Array) {
+    const a = gltf.accessors[index];
+    const v = gltf.bufferViews[a.bufferView];
+    const ext = v.extensions?.EXT_meshopt_compression;
+    const components = { 5121: Uint8Array, 5123: Uint16Array, 5126: Float32Array };
+    const stride = width * Type.BYTES_PER_ELEMENT, start = a.byteOffset ?? 0;
+    assert(components[a.componentType] === Type && a.type === (width === 1 ? 'SCALAR' : 'VEC' + width) &&
+      ext?.buffer === 0 && ext.mode === (width === 1 && stride === 2 ? 'TRIANGLES' : 'ATTRIBUTES') &&
+      start >= 0 && start % ext.byteStride === 0 && start + a.count * ext.byteStride <= v.byteLength &&
+      ext.byteStride === Math.max(stride, ext.mode === 'ATTRIBUTES' ? 4 : 2) &&
+      v.byteLength === ext.count * ext.byteStride,
+    file + ': bad Meshopt stream ' + index);
+    const decoded = new Uint8Array(v.byteLength);
+    MeshoptDecoder.decodeGltfBuffer(decoded, ext.count, ext.byteStride,
+      payload(ext.byteOffset, ext.byteLength), ext.mode, ext.filter);
+    if (stride === 1) return Uint8Array.from({length: a.count}, (_,i) => decoded[start + ext.byteStride*i]);
+    const values = new Type(decoded.buffer, start, a.count * width);
+    assert(values.every(Number.isFinite), file + ': non-finite data in accessor ' + index);
+    return values;
+  }
+  function primitive(name) {
+    const objects = gltf.meshes.filter(m => m.name === name);
+    assert(objects.length === 1 && objects[0].primitives.length === 1,
+      file + ': expected one ' + name + ' primitive');
+    const p = objects[0].primitives[0];
+    assert((p.mode ?? 4) === 4 && gltf.accessors[p.indices]?.count % 3 === 0, file + ': expected triangles');
+    return p;
+  }
+  function image(texture) {
+    const img = gltf.images[gltf.textures[texture.index].extensions.KHR_texture_basisu.source];
+    const v = gltf.bufferViews[img.bufferView];
+    assert(v.buffer === 0 && img.mimeType === 'image/ktx2', file + ': expected embedded KTX2');
+    return payload(v.byteOffset, v.byteLength);
+  }
+  return { gltf, stream, primitive, image, file };
+}
+
+export function validateWardrobeDelete(cut, base, tier, body) {
+  const label = base + '/' + tier;
+  assert(cut.asset === base && cut.tier === tier && cut.primitive === 'Body' && cut.index_space === 'packed',
+    label + ': wrong deletion target');
+  for (const [key, plural] of [['triangle', 'triangles'], ['vertex', 'vertices']]) {
+    const count = cut['source_' + plural], ids = cut[key + '_indices'];
+    assert(Number.isSafeInteger(count) && count > 0 && Array.isArray(ids) &&
+      ids.length === cut[plural + '_pruned'] && count - ids.length === cut[plural + '_after_bake'] &&
+      ids.every((i, j) => Number.isInteger(i) && i >= 0 && i < count && (!j || i > ids[j - 1])),
+    label + ': invalid packed ' + key + ' indices');
+  }
+  assert(Array.isArray(cut.hiddenRegions) && cut.hiddenRegions.every((i, j, a) =>
+    Number.isInteger(i) && i >= 1 && i < 32 && (!j || i > a[j - 1])) &&
+    cut.hideRegionMask === cut.hiddenRegions.reduce((v, i) => v + 2 ** i, 0), label + ': bad region mask');
+  if (body) {
+    const { regions, indices } = body;
+    assert(cut.source_vertices === regions.length && cut.source_triangles * 3 === indices.length,
+      label + ': stale Body topology');
+    const visible = new Uint8Array(regions.length);
+    const deleted = new Set(cut.triangle_indices);
+    const whole = new Set(regions);
+    for (let i = 0; i < indices.length; i += 3) {
+      if (deleted.has(i / 3)) continue;
+      whole.delete(regions[indices[i]]);
+      visible[indices[i]] = visible[indices[i+1]] = visible[indices[i+2]] = 1;
+    }
+    assert(cut.vertex_indices.every(i => !visible[i]) && visible.reduce((a,b) => a+b, 0) === cut.vertices_after_bake &&
+      whole.size === cut.hiddenRegions.length && cut.hiddenRegions.every(i => whole.has(i)),
+    label + ': delete group does not match the remaining region triangles');
+  }
+}
+
+function validateCage(bytes, count, sourceCount, label) {
+  assert(bytes.length === 20 * count, label + ': expected one cage record per packed vertex');
+  for (let i = 0; i < bytes.length; i += 20) {
+    const a = bytes.readFloatLE(i + 4), b = bytes.readFloatLE(i + 8), c = bytes.readFloatLE(i + 12);
+    assert(bytes.readUInt32LE(i) < sourceCount && Math.min(a, b, c) >= 0 && Math.max(a, b, c) <= 1 &&
+      Math.abs(a + b + c - 1) <= 5e-7 && Number.isFinite(bytes.readFloatLE(i + 16)),
+    label + ': invalid cage record ' + i/20);
+  }
+}
+
+function validateWardrobeSkin(model, name) {
+  const { gltf, stream, primitive, file } = model;
+  const p = primitive(name), a = p.attributes;
+  const n = gltf.accessors[a.POSITION].count;
+  const nodes = gltf.nodes.filter(node => gltf.meshes[node.mesh]?.name === name);
+  assert(nodes.length === 1 && nodes[0].skin === 0 && gltf.skins.length === 1 &&
+    gltf.skins[0].joints.length <= 96 && a.JOINTS_1 === undefined && a.WEIGHTS_1 === undefined,
+  file + ': invalid skin palette or influence count');
+  const joints = stream(a.JOINTS_0, 4, Uint16Array), weights = stream(a.WEIGHTS_0, 4);
+  const indices = stream(p.indices, 1, Uint16Array);
+  const positions = stream(a.POSITION, 3);
+  const uv = stream(a.TEXCOORD_0, 2);
+  assert(indices.every(i => i < n) && joints.length === n*4 && weights.length === n*4 && uv.length === n*2 &&
+    stream(a.NORMAL, 3).length === n*3 && stream(a.TANGENT, 4).length === n*4 &&
+    joints.every(i => i < gltf.skins[0].joints.length) && weights.every(w => w >= 0 && w <= 1),
+  file + ': invalid skin or shading stream');
+  for (let k = 0; k < weights.length; k += 4) {
+    assert(Math.abs(weights[k] + weights[k+1] + weights[k+2] + weights[k+3] - 1) <= 1e-5,
+      file + ': unnormalized skin weights');
+  }
+  return { p, n, uv, indices, positions, weights, joints, extras: nodes[0].extras };
+}
+
+function validateDrape(model, yoke) {
+  const { gltf, stream, file } = model;
+  const panel = validateWardrobeSkin(model, 'Cloak_Panel');
+  validateSurveyCloth(gltf.scenes[gltf.scene ?? 0].extras?.clothSim, file);
+  const spring = gltf.extensions?.VRMC_springBone;
+  const used = gltf.extensionsUsed;
+  const names = gltf.skins[0].joints.map(i => gltf.nodes[i].name);
+  assert(used.includes('VRMC_springBone') && used.includes('VRMC_springBone_limit') &&
+    spring?.specVersion === '1.0' && spring.springs.length >= 4 && spring.springs.length <= 6 &&
+    gltf.meshes.length === 2 && panel.n === SURVEY_CLOTH.vertexCount && panel.n >= 240 && panel.n <= 280 &&
+    panel.extras?.clothPanel === true && !panel.extras.cage && !panel.extras.deleteGroup &&
+    gltf.nodes.filter(node => node.extras?.clothPanel).length === 1 &&
+    names.length > 64 && names.length <= 82, file + ': invalid survey drape');
+  const colliders = new Set();
+  for (const { node, shape } of spring.colliders) {
+    const body = gltf.nodes[node]?.name, geom = shape.capsule ?? shape.sphere;
+    assert(names.slice(0,64).includes(body) && isVec3(geom?.offset) && geom.radius > 0 &&
+      (!shape.capsule || isVec3(geom.tail)), file + ': malformed spring collider');
+    colliders.add(body);
+  }
+  for (const name of ['hips','upperChest','leftUpperLeg','rightUpperLeg','leftLowerLeg','rightLowerLeg',
+    'leftFoot', 'rightFoot']) {
+    assert(colliders.has(name), file + ': missing collider for ' + name);
+  }
+  const springNodes = new Set();
+  for (const chain of spring.springs) {
+    assert(chain.joints.length >= 3 && chain.joints.length <= 4 &&
+      gltf.nodes[gltf.skins[0].joints[names.indexOf('upperChest')]].children.includes(chain.joints[0].node),
+    file + ': drape chain must hang from upperChest');
+    const active = new Set(chain.colliderGroups.flatMap(i => spring.colliderGroups[i].colliders));
+    assert(spring.colliders.every((_,i) => active.has(i)), file + ': disconnected drape collider');
+    for (const [j,joint] of chain.joints.entries()) {
+      const limit = joint.extensions?.VRMC_springBone_limit;
+      const swing = limit?.limit?.spherical;
+      const pitch = j === 0 ? [-.065,.641] : [-.049,.405];
+      assert(!springNodes.has(joint.node) && gltf.nodes[joint.node] &&
+        (j === 0 || gltf.nodes[chain.joints[j-1].node].children.includes(joint.node)) &&
+        limit?.specVersion === '1.0' && JSON.stringify(swing?.pitch) === JSON.stringify(pitch) &&
+        JSON.stringify(swing.yaw) === '[-0.017,0.017]' && joint.gravityPower > 0 &&
+        JSON.stringify(joint.gravityDir) === '[0,-1,0]',
+      file + ': invalid spring joint or missing VRMC_springBone_limit');
+      springNodes.add(joint.node);
+    }
+  }
+  assert(springNodes.size <= 18 && gltf.skins[0].joints.slice(64).every(i => springNodes.has(i)),
+    file + ': spring budget exceeded or disconnected joints');
+  const color = stream(panel.p.attributes.COLOR_0, 3);
+  const vertices = new Set(), levels = new Map();
+  const activeBones = new Set();
+  const seam = new Set();
+  for (let i = 0; i < yoke.n; i++) {
+    if (names[yoke.joints[4*i]] === 'upperChest' && yoke.weights[4*i] === 1) {
+      seam.add(yoke.positions.subarray(3*i,3*i+3).join(','));
+    }
+  }
+  for (let i = 0; i < panel.n; i++) {
+    const v = panel.uv[2*i+1], w = color[3*i];
+    const fixed = v >= SURVEY_CLOTH.pinUvVThreshold;
+    assert(v >= 0 && v <= 1 && w >= 0 && w <= 1 && (w === 0) === fixed &&
+      (!fixed || (names[panel.joints[4*i]] === 'upperChest' && panel.weights[4*i] === 1)) &&
+      (v !== 0 || w === 1), file + ': invalid collar, free edge or pin ramp');
+    for (let k = 4*i; k < 4*i+4; k++) if (panel.weights[k] > 0) activeBones.add(panel.joints[k]);
+    const point = panel.positions.subarray(3*i,3*i+3).join(',');
+    vertices.add(point);
+    if (v === 1) assert(seam.has(point), file + ': open yoke seam');
+    if (v === 0 && Math.abs(panel.positions[3*i]) < .11) {
+      const [,height,z] = panel.positions.subarray(3*i,3*i+3);
+      assert(height >= .14 && height < .26 && z > -.255 && z < -.14,
+        file + ': expected a vertical ankle-length bind drape');
+    }
+    const u = panel.uv[2*i];
+    if (!levels.has(u)) levels.set(u, []);
+    levels.get(u).push([v,w]);
+  }
+  assert(vertices.size === panel.n && panel.indices.length === 450 * 3 && levels.size === 16 &&
+    names.slice(64).every((_,i) => activeBones.has(64+i)), file + ': split mesh or idle drape chains');
+  for (const strip of levels.values()) {
+    strip.sort(([a],[b]) => b-a);
+    assert(strip.length === 16 && strip[0][0] === 1 && strip[1][1] === 0 && strip.at(-1)[0] === 0 &&
+      strip.every(([v,w],i) => !i || (v < strip[i-1][0] && w >= strip[i-1][1])),
+    file + ': non-monotone drape');
+  }
+  return panel.indices.length / 3;
+}
+
+function decodeRgba(data, size) {
+  const pixels = execFileSync('ktx', ['extract','--transcode','rgba8','--raw','-','-'],
+    { input: data, maxBuffer: size * size * 4 + 65536 });
+  assert(pixels.length === size * size * 4, 'Expected a complete RGBA8 texture');
+  return pixels;
+}
+
+export function validateCeramicCalibration(mask, rgb, label = 'Broadcast White') {
+  assert(mask.length && mask.length === rgb.length && mask.length % 4 === 0, label + ': mismatched atlases');
+  let count = 0, gold = 0, maxDrift = 0, sum = 0;
+  for (let i = 0; i < mask.length; i += 4) {
+    if (mask[i+2] > 224) gold++;
+    if (mask[i] !== 0 || mask[i+1] !== 255 || mask[i+2] !== 0 || mask[i+3] !== 0) continue;
+    const lo = Math.min(rgb[i], rgb[i+1], rgb[i+2]), hi = Math.max(rgb[i],rgb[i+1],rgb[i+2]);
+    assert(lo >= 224 && hi <= 243 && hi - lo <= 4, label + ': non-neutral Channel G ceramic');
+    maxDrift = Math.max(maxDrift, Math.abs(rgb[i] - rgb[i+2]));
+    sum += rgb[i+1];
+    count++;
+  }
+  assert(count > mask.length / 40 && gold > 0 && gold < count / 4, label + ': missing G plates or excessive B');
+  return { count, maxDrift, grey: sum / count };
+}
+
+function plateCoverage(model, p, tint, size) {
+  const { stream, file } = model;
+  const uv = stream(p.attributes.TEXCOORD_0, 2), positions = stream(p.attributes.POSITION, 3);
+  const indices = stream(p.indices, 1, Uint16Array);
+  let area = 0, plate = 0, accent = 0;
+  // Weight actual triangle-centroid samples by surface area. Unused islands
+  // or a large green patch in a gutter cannot stand in for white plates.
+  for (let i = 0; i < indices.length; i += 3) {
+    const a = indices[i], b = indices[i+1], c = indices[i+2];
+    const at = k => Math.floor(size * (uv[a*2+k] + uv[b*2+k] + uv[c*2+k]) / 3);
+    const texel = 4 * (at(1)*size + at(0));
+    const x = positions[3*b]-positions[3*a], y = positions[3*b+1]-positions[3*a+1], z = positions[3*b+2]-positions[3*a+2];
+    const u = positions[3*c]-positions[3*a], v = positions[3*c+1]-positions[3*a+1], w = positions[3*c+2]-positions[3*a+2];
+    const weight = Math.hypot(y*w-z*v, z*u-x*w, x*v-y*u);
+    area += weight;
+    plate += weight * tint[texel+1] / 255;
+    accent += weight * tint[texel+2] / 255;
+  }
+  assert(plate > .20 * area && accent > 0 && accent < .05 * area,
+    file + ': ceramic plates must use G and narrow accents B');
+}
+
+function checkWardrobeMaps(model, p, id, tint, size, decoded) {
+  const material = model.gltf.materials[p.material];
+  const color = model.image(material.pbrMetallicRoughness.baseColorTexture);
+  validateLdrTexture(model.file + ' albedo', size, size, { color: true, etc1s: id === 'explorer-helmet' || id === 'explorer-field-pants', bytes: color });
+  for (const map of [material.normalTexture, material.pbrMetallicRoughness.metallicRoughnessTexture]) {
+    validateLdrTexture(model.file + ' PBR',size,size,{ bytes: model.image(map) });
+  }
+  if (id === 'explorer-ceramic-suit' || id === 'explorer-helmet') {
+    const key = createHash('sha256').update(color).digest('hex');
+    if (!decoded.has(key)) decoded.set(key, decodeRgba(color, size));
+    validateCeramicCalibration(tint, decoded.get(key), model.file);
+    plateCoverage(model, p, tint, size);
+  }
+}
+
+function wardrobeBase(assets, base, tier) {
+  const file = assets[base].files.find(f => f.role === 'runtime_glb' && f.tier === tier).path;
+  const model = packedWardrobeMesh(file), p = model.primitive('Body');
+  const indices = model.stream(p.indices, 1, Uint16Array), regions = model.stream(p.attributes._REGION_ID, 1, Uint8Array);
+  const head = model.gltf.accessors[model.primitive('Head').indices].count / 3;
+  const names = model.gltf.skins[0].joints.map(i => model.gltf.nodes[i].name);
+  return { indices, regions, head, names };
+}
+
+export function validateWardrobeCatalog(assets) {
+  const inventory = new Map();
+  const decoded = new Map(), bodies = new Map();
+  const synced = Object.keys(WARDROBE).some(key => assets[key]?.files.some(f =>
+    !f.path.endsWith('.json') && existsSync(resolve(ASSETS_DIR, f.path))));
+  for (const [id, [, mesh]] of Object.entries(WARDROBE)) {
+    const entry = assets[id];
+    const { bases, rigid } = validateWardrobeEntry(entry);
+    if (synced) {
+      for (const f of entry.files) assert(existsSync(resolve(ASSETS_DIR, f.path)), 'Missing wardrobe payload ' + f.path);
+    }
+    for (const tier of ['desktop','mobile']) {
+      const size = tier === 'mobile' ? 512 : 1024;
+      let tint;
+      if (synced && id !== 'forehead-goggles') {
+        const mask = resolve(ASSETS_DIR, entry.files.find(f => f.tier === tier && f.role === 'tint_ktx2').path);
+        validateLdrTexture(mask,size,size,{ rgba: true, standalone: true });
+        tint = decodeRgba(readFileSync(mask),size);
+        const active = new Set();
+        for (let i = 0; i < tint.length && active.size < 4; i++) if (tint[i] === 255) active.add(i % 4);
+        assert(active.size === 4, id + ': inactive dye channel');
+      }
+      if (rigid) {
+        if (synced && id === 'explorer-helmet') {
+          const model = packedWardrobeMesh(entry.files.find(f => f.tier === tier && f.role === 'helmet_glb').path);
+          checkWardrobeMaps(model,model.primitive(mesh),id,tint,size,decoded);
+          const visor = model.gltf.materials[model.primitive('Helmet_Visor').material];
+          assert(visor.alphaMode === 'BLEND' && visor.emissiveTexture && visor.extras?.visorMaterial &&
+            visor.extras.minOpacity === .15 && visor.extras.maxOpacity === .95 &&
+            visor.extras.defaultOpacity === .25, 'Lost electrochromic visor');
+        }
+        continue;
+      }
+      for (const base of bases) {
+        const key = base + '/' + tier;
+        const fit = entry.metadata.fitFiles[base][tier], cut = readJson(resolve(ASSETS_DIR, fit.deleteGroup));
+        if (synced && !bodies.has(key)) bodies.set(key,wardrobeBase(assets,base,tier));
+        const body = bodies.get(key);
+        validateWardrobeDelete(cut,base,tier,body);
+        assert((id === 'explorer-survey-cloak') === (cut.triangles_pruned === 0), id + ': unexpected deletion');
+        inventory.set(id + '/' + key,{ cut, triangles: fit.triangles });
+        if (!synced) continue;
+        const model = packedWardrobeMesh(fit.glb);
+        const main = validateWardrobeSkin(model,mesh);
+        const skin = model.gltf.skins[0];
+        assert(body.names.length === 64 && body.names.every((n,i) => model.gltf.nodes[skin.joints[i]].name === n),
+          fit.glb + ': stale base skeleton');
+        for (const [field, path] of [['cage',fit.cage],['deleteGroup',fit.deleteGroup],['tintMask',fit.tintMask]]) {
+          assert(main.extras?.[field] === path.split('/').at(-1), fit.glb + ': wrong ' + field + ' reference');
+        }
+        validateCage(readFileSync(resolve(ASSETS_DIR,fit.cage)),main.n,cut.source_triangles,fit.glb);
+        let triangles = main.indices.length / 3;
+        if (id === 'explorer-survey-cloak') triangles += validateDrape(model, main);
+        else assert(model.gltf.meshes.length === 1 && skin.joints.length === 64, fit.glb + ': unexpected mesh or rig');
+        assert(triangles === fit.triangles, fit.glb + ': triangle mismatch');
+        checkWardrobeMaps(model,main.p,id,tint,size,decoded);
+      }
+    }
+  }
+  const totals = {};
+  for (const base of MODULAR_BASE_ASSET_IDS) {
+    const body = bodies.get(base + '/mobile');
+    for (const top of ['tshirt','tech-jacket','ceramic-suit']) {
+      const outfit = top === 'ceramic-suit' ? [top] : [top,'field-pants','boots'];
+      for (const cloak of [false,true]) {
+        const pieces = (cloak ? [...outfit,'survey-cloak'] : outfit)
+          .map(name => inventory.get('explorer-' + name + '/' + base + '/mobile'));
+        const hidden = new Set(pieces.flatMap(item => item.cut.triangle_indices));
+        const count = (body?.head ?? 7456) + pieces[0].cut.source_triangles - hidden.size +
+          pieces.reduce((n,item) => n+item.triangles,0);
+        const label = base + '/' + top + (cloak ? '+cloak' : '');
+        assert(count <= 15000, label + ': dressed mobile budget exceeded (' + count + ')');
+        totals[label] = count;
+      }
+    }
+  }
+  return totals;
 }
 
 function validateSharedFaceMaps(assets) {
@@ -2134,6 +2565,8 @@ export function runContractsCheck() {
   const baseParityContexts = new Map();
   const sharedFacePaths = validateSharedFaceMaps(catalogAssets);
   validateHairCatalog(catalogAssets['protagonist-hair']);
+  const wardrobeTotals = validateWardrobeCatalog(catalogAssets);
+  console.log('OK Wave 3 wardrobe (dressed mobile triangles)', wardrobeTotals);
   // A metadata-only checkout has no binary deliveries. Once present,
   // validate the release atomically, including all shared dependencies.
   const release = [...sharedFacePaths, ...catalogAssets['protagonist-hair'].files.map(f => f.path)];

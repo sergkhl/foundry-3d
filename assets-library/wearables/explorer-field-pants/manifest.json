@@ -1,0 +1,206 @@
+{
+  "id": "explorer-field-pants",
+  "category": "wearable",
+  "version": "1.1.0",
+  "license": "CC-BY-4.0",
+  "description": "Tapered utility trousers with knee folds, compass belt, two sample canisters, sling and satchel.",
+  "source": "Foundry 3D / Tripo PBR / Blender 5.3 / Data Transfer",
+  "files": [
+    {
+      "role": "masculine_glb",
+      "path": "wearables/explorer-field-pants/explorer_field_pants_masculine_desktop.glb",
+      "sha256": "f005701f50f40dac4ea5b28e7a499f6a128f931ced8bd1cd7b4bea5653faa5d8",
+      "sizeBytes": 2449236,
+      "tier": "desktop"
+    },
+    {
+      "role": "masculine_cage_bin",
+      "path": "wearables/explorer-field-pants/explorer_field_pants_masculine_desktop.cage.bin",
+      "sha256": "3118c99fd6940735d5f35f04163045b8c381545f879aed2784c5ff3577ba93da",
+      "sizeBytes": 60500,
+      "tier": "desktop"
+    },
+    {
+      "role": "masculine_delete_json",
+      "path": "wearables/explorer-field-pants/explorer_field_pants_masculine_desktop.delete.json",
+      "sha256": "9ddb65cd48ee2b26e92031214bd71bd4c917342bb4ad3b604c3663cce3d7fee2",
+      "sizeBytes": 43110,
+      "tier": "desktop"
+    },
+    {
+      "role": "feminine_glb",
+      "path": "wearables/explorer-field-pants/explorer_field_pants_feminine_desktop.glb",
+      "sha256": "bd211610b553743a74745383b0ea0aa06b754bb918ffe7afb37eee41b70664c3",
+      "sizeBytes": 2449588,
+      "tier": "desktop"
+    },
+    {
+      "role": "feminine_cage_bin",
+      "path": "wearables/explorer-field-pants/explorer_field_pants_feminine_desktop.cage.bin",
+      "sha256": "313efea54c700ea7d38bb99d69689ff2c53f099991836f717f06ab486bd8e52b",
+      "sizeBytes": 60500,
+      "tier": "desktop"
+    },
+    {
+      "role": "feminine_delete_json",
+      "path": "wearables/explorer-field-pants/explorer_field_pants_feminine_desktop.delete.json",
+      "sha256": "3c25e7be7d435b382fdc790b1265d1f3450250a192b591bd0a1cd66e91747db3",
+      "sizeBytes": 43633,
+      "tier": "desktop"
+    },
+    {
+      "role": "tint_ktx2",
+      "path": "wearables/explorer-field-pants/explorer_field_pants_tint.ktx2",
+      "sha256": "27a6b1dc6a8f72e8b9279f348454358681f7686010c082ec5cffacc4ec34376d",
+      "sizeBytes": 39919,
+      "tier": "desktop"
+    },
+    {
+      "role": "masculine_glb",
+      "path": "wearables/explorer-field-pants/explorer_field_pants_masculine_mobile.glb",
+      "sha256": "0c2cab94ba82e4a8d365fe238159d201f86b4b18c8af273410771362f37b299b",
+      "sizeBytes": 721416,
+      "tier": "mobile"
+    },
+    {
+      "role": "masculine_cage_bin",
+      "path": "wearables/explorer-field-pants/explorer_field_pants_masculine_mobile.cage.bin",
+      "sha256": "c9ae0b90b2401a32905d473debf2e4a4d9b36e16572210f484752c407cf9ecc4",
+      "sizeBytes": 26420,
+      "tier": "mobile"
+    },
+    {
+      "role": "masculine_delete_json",
+      "path": "wearables/explorer-field-pants/explorer_field_pants_masculine_mobile.delete.json",
+      "sha256": "cce30717af11f66b43e65170aa6d9e61047a478f15efd3c803dfd9f80143ac7d",
+      "sizeBytes": 20379,
+      "tier": "mobile"
+    },
+    {
+      "role": "feminine_glb",
+      "path": "wearables/explorer-field-pants/explorer_field_pants_feminine_mobile.glb",
+      "sha256": "a80e96eb848d42e97c8050f3eeab81e3bf5d8f4078cede162f774b5c2b4eefeb",
+      "sizeBytes": 721784,
+      "tier": "mobile"
+    },
+    {
+      "role": "feminine_cage_bin",
+      "path": "wearables/explorer-field-pants/explorer_field_pants_feminine_mobile.cage.bin",
+      "sha256": "a3574eebc94ede59ec1abe55bb316019b512e07187e23e464223f703ce1d65ae",
+      "sizeBytes": 26420,
+      "tier": "mobile"
+    },
+    {
+      "role": "feminine_delete_json",
+      "path": "wearables/explorer-field-pants/explorer_field_pants_feminine_mobile.delete.json",
+      "sha256": "b753f701e4e1a56429d271f59371b70d72853dfa0191b4857f190615b789a30b",
+      "sizeBytes": 20748,
+      "tier": "mobile"
+    },
+    {
+      "role": "tint_ktx2",
+      "path": "wearables/explorer-field-pants/explorer_field_pants_tint_mobile.ktx2",
+      "sha256": "01206c00b425b7b8a54056b6d0c5e307a5d7fae78658570cf79c22160b699212",
+      "sizeBytes": 18831,
+      "tier": "mobile"
+    }
+  ],
+  "metadata": {
+    "slot": "bottoms",
+    "fits": {
+      "masculine": "protagonist-masculine",
+      "feminine": "protagonist-feminine"
+    },
+    "tintMode": "garment-rgba",
+    "tintMaskRole": "tint_ktx2",
+    "tintChannels": {
+      "R": "suitPrimaryHex",
+      "G": "suitSecondaryHex",
+      "B": "suitAccentHex",
+      "A": "metalTrimHex"
+    },
+    "defaultTints": {
+      "suitPrimaryHex": "#383b41",
+      "suitSecondaryHex": "#845337",
+      "suitAccentHex": "#d7b470",
+      "metalTrimHex": "#879096"
+    },
+    "regionCount": 32,
+    "bodyTopology": "canonical-quad-v1",
+    "cageRecordBytes": 20,
+    "cageMesh": "Explorer_Field_Pants",
+    "fitFiles": {
+      "protagonist-masculine": {
+        "desktop": {
+          "glb": "wearables/explorer-field-pants/explorer_field_pants_masculine_desktop.glb",
+          "cage": "wearables/explorer-field-pants/explorer_field_pants_masculine_desktop.cage.bin",
+          "deleteGroup": "wearables/explorer-field-pants/explorer_field_pants_masculine_desktop.delete.json",
+          "tintMask": "wearables/explorer-field-pants/explorer_field_pants_tint.ktx2",
+          "triangles": 4576,
+          "harnessTriangles": 1704
+        },
+        "mobile": {
+          "glb": "wearables/explorer-field-pants/explorer_field_pants_masculine_mobile.glb",
+          "cage": "wearables/explorer-field-pants/explorer_field_pants_masculine_mobile.cage.bin",
+          "deleteGroup": "wearables/explorer-field-pants/explorer_field_pants_masculine_mobile.delete.json",
+          "tintMask": "wearables/explorer-field-pants/explorer_field_pants_tint_mobile.ktx2",
+          "triangles": 1788,
+          "harnessTriangles": 700
+        }
+      },
+      "protagonist-feminine": {
+        "desktop": {
+          "glb": "wearables/explorer-field-pants/explorer_field_pants_feminine_desktop.glb",
+          "cage": "wearables/explorer-field-pants/explorer_field_pants_feminine_desktop.cage.bin",
+          "deleteGroup": "wearables/explorer-field-pants/explorer_field_pants_feminine_desktop.delete.json",
+          "tintMask": "wearables/explorer-field-pants/explorer_field_pants_tint.ktx2",
+          "triangles": 4576,
+          "harnessTriangles": 1704
+        },
+        "mobile": {
+          "glb": "wearables/explorer-field-pants/explorer_field_pants_feminine_mobile.glb",
+          "cage": "wearables/explorer-field-pants/explorer_field_pants_feminine_mobile.cage.bin",
+          "deleteGroup": "wearables/explorer-field-pants/explorer_field_pants_feminine_mobile.delete.json",
+          "tintMask": "wearables/explorer-field-pants/explorer_field_pants_tint_mobile.ktx2",
+          "triangles": 1788,
+          "harnessTriangles": 700
+        }
+      }
+    },
+    "construction": {
+      "surface": {
+        "source": "explorer_field_pants_pbr_source.glb",
+        "sha256": "2f1a8448562450dcf7911b9e5fb5da7b0857f5fb608d64588d38b132036b4946",
+        "vertices": 5628,
+        "triangles": 10766
+      },
+      "skinTransfer": "POLYINTERP_NEAREST",
+      "albedo": "ETC1S",
+      "maps": {
+        "normal": "UASTC",
+        "orm": "UASTC",
+        "tint": "UASTC"
+      },
+      "ao": "Cycles",
+      "atlas": {
+        "desktop": 1024,
+        "mobile": 512
+      },
+      "harness": {
+        "source": "explorer_field_belt.blend",
+        "sha256": "f1e51ddf1676decf716adb19863ea710032297d50eae1291e2b46b7c1f908387",
+        "mountsSHA256": "24317d4e1ad58bfc98d3af159a8388866c929114d8e3f0bf8bcea061d1404a35",
+        "masculine": {
+          "vertices": 74818,
+          "quads": 72154,
+          "objects": 36
+        },
+        "feminine": {
+          "vertices": 74212,
+          "quads": 71608,
+          "objects": 36
+        }
+      }
+    }
+  }
+}

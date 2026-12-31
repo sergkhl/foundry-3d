@@ -32,6 +32,22 @@ export type { DeleteGroup } from './skinGeometry.ts';
 const roles = ['map', 'normalMap', 'ormMap', 'tintMaskMap'] as const;
 export type AvatarTextureLayers<T = CompressedTexture> = Partial<Record<typeof roles[number], T>>;
 
+/** Canonical modular wardrobe slots matching AvatarRecipe.wearables (including legacy undersuit). */
+export const MODULAR_WEARABLE_SLOTS = Object.freeze([
+  'undersuit',
+  'tops',
+  'bottoms',
+  'suit',
+  'outerwear',
+  'boots',
+  'gloves',
+  'backAccessory',
+  'headAccessory',
+  'faceAccessory',
+  'hair',
+] as const);
+export type ModularWearableSlot = (typeof MODULAR_WEARABLE_SLOTS)[number];
+
 export interface AvatarPartOptions {
   /** Original bind-body triangle IDs, before deduplication, LOD or splitting. */
   deleteGroup?: DeleteGroup;
@@ -42,6 +58,8 @@ export interface AvatarPartOptions {
   sourceToRest?: RestPoseTransforms;
   /** Override KTX2Loader maps inferred from a single PBR source material. */
   textures?: AvatarTextureLayers;
+  /** Keep this wearable separable during Commit Bake (never merged into Body_Wearables; <= 1 active cloth draw). */
+  clothPanel?: boolean;
 }
 export interface AvatarPart extends AvatarPartOptions { mesh: SkinnedMesh }
 
@@ -131,14 +149,61 @@ export interface BakedAvatar {
   head: SkinnedMesh;
   /** Dedicated draw 3 for alpha-tested / alpha-hash hair cards (preserving hatTuck and goggleTuck morph targets). */
   readonly hairCards?: SkinnedMesh<BufferGeometry, AvatarHairMaterial>;
-  /** Exact committed avatar draw calls: 2 (opaque cel hair or no card hair) or 3 (with Hair_Cards). */
-  readonly drawCalls: 2 | 3;
+  /** Dedicated separable draw for <= 1 active cloth panel (e.g. Cloak_Panel), driven by openClothSim (Ultra) or VRMC_springBone (Standard/Mobile). */
+  readonly clothPanel?: SkinnedMesh;
+  /** Exact committed avatar draw calls: 2 (opaque) / 3 (hair cards or cloth panel) / 4 (hair cards + <= 1 cloth panel). */
+  readonly drawCalls: 2 | 3 | 4;
   textures: AvatarTextureLayers<CompressedArrayTexture>;
   prunedTriangles: number;
   /** Summary of deterministic CPU Commit Bake when `traitBasis` was supplied (always 0 trait morphs). */
   traitBake?: TraitCommitBakeResult;
   /** Releases only resources owned by the bake. Shared skeleton and input maps stay live. */
   dispose(): void;
+}
+
+/**
+ * Detect meshes marked as separable cloth panels (`userData.foundryClothPanel === true`,
+ * `userData.clothPanel === true`, or glTF `extras.clothPanel === true`) so Commit Bake
+ * keeps them separable (<= 1 active cloth draw) for Desktop-Ultra XPBD or VRMC_springBone.
+ */
+export function isSeparableClothPanelMesh(mesh: Object3D | null | undefined): boolean {
+  if (!mesh) return false;
+  const checkMeta = (meta: unknown): boolean => {
+    if (!meta || typeof meta !== 'object') return false;
+    const rec = meta as Record<string, unknown>;
+    if (rec.foundryClothPanel === true || rec.clothPanel === true) return true;
+    if (rec.extras && typeof rec.extras === 'object') {
+      const extras = rec.extras as Record<string, unknown>;
+      if (extras.foundryClothPanel === true || extras.clothPanel === true) return true;
+    }
+    return false;
+  };
+  if (checkMeta(mesh.userData)) return true;
+  if (checkMeta((mesh as { extras?: unknown }).extras)) return true;
+  const geo = (mesh as { geometry?: BufferGeometry }).geometry;
+  if (geo && checkMeta(geo.userData)) return true;
+  return false;
+}
+
+/** Extract a uint32 _REGION_ID bitmask from a `.delete.json` DeleteGroup payload when present. */
+export function resolveDeleteGroupRegionMask(deleteGroup?: DeleteGroup): number {
+  if (!deleteGroup || typeof deleteGroup !== 'object' || !('triangle_indices' in deleteGroup)) {
+    return 0;
+  }
+  const rawMask = deleteGroup.hideRegionMask ?? deleteGroup.hide_region_mask;
+  if (typeof rawMask === 'number' && Number.isFinite(rawMask) && rawMask >= 0 && rawMask <= 0xFFFFFFFF) {
+    return rawMask >>> 0;
+  }
+  const regions = deleteGroup.hiddenRegions ?? deleteGroup.hidden_regions;
+  if (regions) {
+    let mask = 0;
+    for (const id of regions) {
+      validateRegion(id);
+      mask = (mask | (1 << id)) >>> 0;
+    }
+    return mask;
+  }
+  return 0;
 }
 
 export interface HairHeadFit {
@@ -638,6 +703,135 @@ function detachAppendedSpringBones(skeleton: Skeleton, bones: readonly Bone[]): 
   syncSkeletonBufferSize(skeleton);
 }
 
+interface PreparedWearableSpringBind {
+  readonly appendedBones: Bone[];
+  readonly appendedParents: Bone[];
+  readonly appendedInverses: Matrix4[];
+  readonly remappedSkeleton: Skeleton;
+}
+
+/**
+ * Append active weighted wearable spring-chain bones (e.g. Standard/Mobile VRMC_springBone
+ * cloak chains parented under `upperChest`/`chest`/`spine`/`hips`) onto the shared skeleton
+ * within the hard 96-joint cap, leaving unmapped root bones to fail closed in `bindShared`.
+ */
+function prepareWearableSpringChainBind(
+  sourceGeometry: BufferGeometry,
+  sourceSkeleton: Skeleton | undefined,
+  retainedBones: readonly Bone[],
+  retainedInverses: readonly Matrix4[],
+): PreparedWearableSpringBind | null {
+  if (!sourceSkeleton?.bones.length) return null;
+  const skinIdxAttr = sourceGeometry.getAttribute('skinIndex');
+  const skinWgtAttr = sourceGeometry.getAttribute('skinWeight');
+  if (!skinIdxAttr || !skinWgtAttr) return null;
+
+  const retainedByName = new Map<string, { bone: Bone; idx: number }>();
+  retainedBones.forEach((b, idx) => retainedByName.set(b.name, { bone: b, idx }));
+  const srcBones = sourceSkeleton.bones;
+  const srcBoneToIdx = new Map<Object3D, number>();
+  srcBones.forEach((b, idx) => srcBoneToIdx.set(b, idx));
+
+  const activeIndices = new Set<number>();
+  for (let i = 0; i < skinIdxAttr.count; i++) {
+    for (let k = 0; k < 4; k++) {
+      if (skinWgtAttr.getComponent(i, k) > 0) {
+        activeIndices.add(skinIdxAttr.getComponent(i, k));
+      }
+    }
+  }
+
+  const needed = new Set<number>();
+  for (const idx of activeIndices) {
+    if (idx < 0 || idx >= srcBones.length) continue;
+    let cursor: number | undefined = idx;
+    const chain: number[] = [];
+    let anchored = false;
+    while (cursor !== undefined) {
+      const bone: Bone = srcBones[cursor]!;
+      if (retainedByName.has(bone.name) || needed.has(cursor)) {
+        anchored = true;
+        break;
+      }
+      chain.push(cursor);
+      const parentIdx: number | undefined = bone.parent ? srcBoneToIdx.get(bone.parent) : undefined;
+      if (parentIdx === undefined) break;
+      cursor = parentIdx;
+    }
+    if (!anchored) continue;
+    for (const c of chain) needed.add(c);
+  }
+
+  if (needed.size === 0) return null;
+  const orderedIndices: number[] = [];
+  for (let i = 0; i < srcBones.length; i++) {
+    if (needed.has(i)) orderedIndices.push(i);
+  }
+  if (retainedBones.length + orderedIndices.length > 96) {
+    throw new RangeError(
+      `Shared skeleton with appended wearable springs exceeds 96 joints (${retainedBones.length + orderedIndices.length})`,
+    );
+  }
+
+  const tempSkeleton = {
+    bones: retainedBones as Bone[],
+    boneInverses: retainedInverses as Matrix4[],
+  } as Skeleton;
+  const bindWorldByBone = new Map<Bone, Matrix4>();
+  const clonedBySrcIdx = new Map<number, Bone>();
+  const appendedBones: Bone[] = [];
+  const appendedParents: Bone[] = [];
+  const appendedInverses: Matrix4[] = [];
+
+  for (const srcIdx of orderedIndices) {
+    const srcBone = srcBones[srcIdx]!;
+    const parentSrcIdx = srcBone.parent ? srcBoneToIdx.get(srcBone.parent) : undefined;
+    if (parentSrcIdx === undefined) return null;
+    let parentBone: Bone | undefined;
+    let parentBindWorld: Matrix4 | undefined;
+    const clonedParent = clonedBySrcIdx.get(parentSrcIdx);
+    if (clonedParent) {
+      parentBone = clonedParent;
+      parentBindWorld = bindWorldByBone.get(clonedParent);
+    } else {
+      const existing = retainedByName.get(srcBones[parentSrcIdx]!.name);
+      if (existing) {
+        parentBone = existing.bone;
+        parentBindWorld = boneBindWorldMatrix(tempSkeleton, existing.idx);
+      }
+    }
+    if (!parentBone || !parentBindWorld) return null;
+
+    const srcBindWorld = boneBindWorldMatrix(sourceSkeleton, srcIdx);
+    const srcParentBindWorld = boneBindWorldMatrix(sourceSkeleton, parentSrcIdx);
+    const localMatrix = srcParentBindWorld.clone().invert().multiply(srcBindWorld);
+    const newBindWorld = parentBindWorld.clone().multiply(localMatrix);
+    const newBindInv = newBindWorld.clone().invert();
+
+    const cloned = new Bone();
+    cloned.name = srcBone.name;
+    cloned.position.setFromMatrixPosition(localMatrix);
+    cloned.quaternion.setFromRotationMatrix(localMatrix);
+    cloned.scale.set(1, 1, 1);
+
+    clonedBySrcIdx.set(srcIdx, cloned);
+    bindWorldByBone.set(cloned, newBindWorld);
+    appendedBones.push(cloned);
+    appendedParents.push(parentBone);
+    appendedInverses.push(newBindInv);
+  }
+
+  return {
+    appendedBones,
+    appendedParents,
+    appendedInverses,
+    remappedSkeleton: {
+      bones: [...retainedBones, ...appendedBones],
+      boneInverses: [...retainedInverses, ...appendedInverses],
+    } as Skeleton,
+  };
+}
+
 /**
  * Bind a shared hairstyle SkinnedMesh onto a target base's shared skeleton:
  * - Applies `headFits[baseAssetId]` (scale + offsetM) to positions, inverse-transpose normals/proxyNormals,
@@ -1063,8 +1257,28 @@ export function bakeAvatar(input: AvatarBakeInput): BakedAvatar {
       throw new Error('Body cannot use alpha hair cards');
     }
     const hasCardHair = Boolean(hairIndex > 0 && hairPart && hairMat && hairMat.alphaMode !== 'opaque');
-    const opaqueParts = hasCardHair ? parts.filter((_, idx) => idx !== hairIndex) : parts;
-    const opaqueHairLayer = hasCardHair ? -1 : hairIndex;
+
+    const clothIndices: number[] = [];
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i]!;
+      if (part.clothPanel === true || isSeparableClothPanelMesh(part.mesh)) {
+        clothIndices.push(i);
+      }
+    }
+    if (clothIndices.includes(0)) {
+      throw new Error('Body cannot be a separable cloth panel');
+    }
+    if (clothIndices.length > 1) {
+      throw new Error('The merged avatar supports at most 1 active cloth panel');
+    }
+    const clothIndex = clothIndices[0] ?? -1;
+    const clothPart = clothIndex >= 0 ? parts[clothIndex] : undefined;
+    if (clothIndex >= 0 && clothIndex === hairIndex) {
+      throw new Error('Hair slot cannot also be a separable cloth panel');
+    }
+
+    const opaqueParts = parts.filter((_, idx) => (!hasCardHair || idx !== hairIndex) && idx !== clothIndex);
+    const opaqueHairLayer = hasCardHair || !hairPart ? -1 : opaqueParts.indexOf(hairPart);
     const opaqueHair = opaqueHairLayer >= 0 ? hairMat : undefined;
 
     const skeleton = input.skeleton ?? body.mesh.skeleton;
@@ -1139,10 +1353,10 @@ export function bakeAvatar(input: AvatarBakeInput): BakedAvatar {
     }
 
     const groups: DeleteGroup[] = [];
-    let previewMask = input.hideRegionMask ?? 0;
+    let previewMask = (input.hideRegionMask ?? 0) >>> 0;
     for (const part of parts) {
       if (part.deleteGroup) groups.push(part.deleteGroup);
-      else previewMask |= part.hideRegionMask ?? 0;
+      else previewMask = (previewMask | (part.hideRegionMask ?? 0)) >>> 0;
     }
     if (previewMask) groups.push(previewGroup(body.mesh, previewMask, input.sourceTriangleIds));
     const layers = opaqueParts.map(part => resolveLayer(part, input));
@@ -1154,7 +1368,10 @@ export function bakeAvatar(input: AvatarBakeInput): BakedAvatar {
       }
     }
     const { geometry, prunedTriangles } = mergeBody(opaqueParts.map(part => part.mesh), skeleton, groups, input.sourceTriangleIds);
-    if (input.tier === 'mobile' && geometry.index!.count > 15000 * 3) {
+    const clothIndexCount = clothPart
+      ? (clothPart.mesh.geometry.index?.count ?? clothPart.mesh.geometry.getAttribute('position').count)
+      : 0;
+    if (input.tier === 'mobile' && (geometry.index!.count + clothIndexCount) > 15000 * 3) {
       geometry.dispose();
       throw new RangeError('Mobile dressed body exceeds 15000 triangles');
     }
@@ -1171,7 +1388,8 @@ export function bakeAvatar(input: AvatarBakeInput): BakedAvatar {
     const tinted = opaqueParts.map(part => part.mesh.material)
       .filter((m): m is AvatarMaterial => m instanceof AvatarMaterial && m !== opaqueHair && !!m.tintMaskMap);
     const dye = tinted.find(m => m.uTintStrength.value > 0) ?? tinted[0];
-    const unmasked = tinted.find(m => m.uUnmaskedTintStrength.value > 0);
+    const unmasked = opaqueParts.map(part => part.mesh.material)
+      .find((m): m is AvatarMaterial => m instanceof AvatarMaterial && m !== opaqueHair && m.uUnmaskedTintStrength.value > 0);
     const { faceCenter, faceRadii, faceNormalBlend, ...style } = input.material ?? {};
     const tintedLayers = layers.filter(layer => layer.factors.tints);
     const hasDistinctSlotTints = tintedLayers.length > 1 && tintedLayers.some(layer =>
@@ -1229,9 +1447,9 @@ export function bakeAvatar(input: AvatarBakeInput): BakedAvatar {
         committedHair.morphTargetInfluences = [...hairPart.mesh.morphTargetInfluences];
       }
       bindShared(committedHair, skeleton);
-      if (hairPart.tempGeometry && committedHair.geometry === hairPart.tempGeometry) {
-        const idx = tempGeometries.indexOf(hairPart.tempGeometry);
-        if (idx >= 0) tempGeometries.splice(idx, 1);
+      const committedHairTempIdx = tempGeometries.indexOf(committedHair.geometry);
+      if (committedHairTempIdx >= 0) {
+        tempGeometries.splice(committedHairTempIdx, 1);
         ownedHairGeometry = committedHair.geometry;
       } else if (committedHair.geometry !== hairPart.mesh.geometry) {
         ownedHairGeometry = committedHair.geometry;
@@ -1257,18 +1475,59 @@ export function bakeAvatar(input: AvatarBakeInput): BakedAvatar {
       hairCards = committedHair;
     }
 
+    let clothPanel: SkinnedMesh | undefined;
+    let ownedClothGeometry: BufferGeometry | undefined;
+    let ownedClothMaterial: AvatarMaterial | undefined;
+    if (clothPart) {
+      const committedCloth = clothPart.mesh.clone(false);
+      committedCloth.name = clothPart.mesh.name || 'Cloak_Panel';
+      committedCloth.visible = true;
+      committedCloth.userData = { ...clothPart.mesh.userData, foundryClothPanel: true };
+      if (clothPart.mesh.morphTargetDictionary) {
+        committedCloth.morphTargetDictionary = { ...clothPart.mesh.morphTargetDictionary };
+      }
+      if (clothPart.mesh.morphTargetInfluences) {
+        committedCloth.morphTargetInfluences = [...clothPart.mesh.morphTargetInfluences];
+      }
+      bindShared(committedCloth, skeleton);
+      const committedClothTempIdx = tempGeometries.indexOf(committedCloth.geometry);
+      if (committedClothTempIdx >= 0) {
+        tempGeometries.splice(committedClothTempIdx, 1);
+        ownedClothGeometry = committedCloth.geometry;
+      } else if (committedCloth.geometry !== clothPart.mesh.geometry) {
+        ownedClothGeometry = committedCloth.geometry;
+      }
+      if (clothPart.mesh.material instanceof MeshStandardMaterial || clothPart.mesh.material instanceof AvatarMaterial) {
+        ownedClothMaterial = adaptPbr(clothPart.mesh.material, {
+          celStrength: material.uCelStrength,
+          ...(style.tints ? { tints: style.tints } : {}),
+          ...(style.tintStrength !== undefined ? { tintStrength: style.tintStrength } : {}),
+          ...(clothPart.textures ?? {}),
+          liveRegions: false,
+        });
+        // Keep COLOR_0 geometry attribute intact for XPBD freedom weights without darkening albedo.
+        ownedClothMaterial.vertexColors = false;
+        committedCloth.material = ownedClothMaterial;
+      }
+      committedCloth.castShadow = clothPart.mesh.castShadow;
+      committedCloth.receiveShadow = clothPart.mesh.receiveShadow;
+      committedCloth.renderOrder = clothPart.mesh.renderOrder;
+      clothPanel = committedCloth;
+    }
+
     const group = new Group();
     group.name = 'Avatar';
-    if (hairCards) {
-      group.add(bodyWearables, head, hairCards);
-    } else {
-      group.add(bodyWearables, head);
-    }
-    const drawCalls: 2 | 3 = hairCards ? 3 : 2;
+    group.add(bodyWearables, head);
+    if (hairCards) group.add(hairCards);
+    if (clothPanel) group.add(clothPanel);
+    const drawCalls = (2 + (hairCards ? 1 : 0) + (clothPanel ? 1 : 0)) as 2 | 3 | 4;
     const ownedHead = head.geometry !== input.head.geometry ? head.geometry : undefined;
     let disposed = false;
     return {
-      group, bodyWearables, head, ...(hairCards ? { hairCards } : {}), drawCalls, textures, prunedTriangles,
+      group, bodyWearables, head,
+      ...(hairCards ? { hairCards } : {}),
+      ...(clothPanel ? { clothPanel } : {}),
+      drawCalls, textures, prunedTriangles,
       ...(traitBake ? { traitBake } : {}),
       dispose() {
         if (disposed) return;
@@ -1280,6 +1539,8 @@ export function bakeAvatar(input: AvatarBakeInput): BakedAvatar {
         ownedHeadMaterial?.dispose();
         ownedHairGeometry?.dispose();
         ownedHairMaterial?.dispose();
+        ownedClothGeometry?.dispose();
+        ownedClothMaterial?.dispose();
         for (const texture of Object.values(textures)) texture.dispose();
       },
     };
@@ -1352,6 +1613,15 @@ export class AvatarLiveRig {
 
   get parts(): ReadonlyMap<string, AvatarPart> { return this.mounted; }
   get hideRegionMask(): number { return this.combinedMask; }
+  get activeClothPanel(): SkinnedMesh | undefined {
+    if (this.committed) return this.committed.clothPanel;
+    for (const part of this.mounted.values()) {
+      if (part.clothPanel === true || isSeparableClothPanelMesh(part.mesh)) {
+        return part.mesh;
+      }
+    }
+    return undefined;
+  }
   get hairTuckState(): HairHeadgearTuckState {
     return {
       hatTuck: this.currentHatTuck,
@@ -1550,6 +1820,9 @@ export class AvatarLiveRig {
         if (this.committed.hairCards) {
           this.committed.hairCards.material.uCelStrength.value = celValue;
         }
+        if (this.committed.clothPanel?.material instanceof AvatarMaterial) {
+          this.committed.clothPanel.material.uCelStrength.value = celValue;
+        }
       }
     }
 
@@ -1572,19 +1845,29 @@ export class AvatarLiveRig {
           }
         }
       }
-      const bodyMats = [
-        this.mounted.get('body')?.mesh.material,
-        this.committed?.bodyWearables.material,
-      ];
-      for (const mat of bodyMats) {
-        if (mat instanceof AvatarMaterial) {
+      const applyGarmentPalette = (mat: unknown, isBody: boolean): void => {
+        if (!(mat instanceof AvatarMaterial) || mat instanceof AvatarHairMaterial || mat.tintMode === 'head-skin-iris') {
+          return;
+        }
+        if (isBody || mat.uUnmaskedTintStrength.value > 0) {
           mat.uUnmaskedTintColor.value.set(pal.skinHex);
-          if (mat.tintMaskMap) {
-            mat.uTintR.value.set(pal.suitPrimaryHex);
-            if (pal.suitSecondaryHex) mat.uTintG.value.set(pal.suitSecondaryHex);
-            mat.uTintB.value.set(pal.suitAccentHex);
-            if (pal.metalTrimHex) mat.uTintA.value.set(pal.metalTrimHex);
-          }
+        }
+        if (mat.tintMaskMap) {
+          mat.uTintR.value.set(pal.suitPrimaryHex);
+          if (pal.suitSecondaryHex) mat.uTintG.value.set(pal.suitSecondaryHex);
+          mat.uTintB.value.set(pal.suitAccentHex);
+          if (pal.metalTrimHex) mat.uTintA.value.set(pal.metalTrimHex);
+          if (mat.uTintStrength.value <= 0) mat.uTintStrength.value = 1;
+        }
+      };
+      for (const [slotName, part] of this.mounted) {
+        if (slotName === 'head' || slotName === 'hair') continue;
+        applyGarmentPalette(part.mesh.material, slotName === 'body');
+      }
+      if (this.committed) {
+        applyGarmentPalette(this.committed.bodyWearables.material, true);
+        if (this.committed.clothPanel) {
+          applyGarmentPalette(this.committed.clothPanel.material, false);
         }
       }
     }
@@ -1646,6 +1929,7 @@ export class AvatarLiveRig {
       retainedInverses.push(this.sharedSkeleton.boneInverses[i]!);
     }
 
+    const isClothPanel = options.clothPanel === true || isSeparableClothPanelMesh(mesh);
     const preparedHair = isHairSlot
       ? prepareSharedHairBind(
         source.geometry,
@@ -1661,6 +1945,11 @@ export class AvatarLiveRig {
         readMeshClearance(mesh),
       )
       : null;
+    const preparedWearableSprings = !isHairSlot
+      && (isClothPanel || options.appendSpringChains === true)
+      && options.appendSpringChains !== false
+      ? prepareWearableSpringChainBind(source.geometry, source.skeleton, retainedBones, retainedInverses)
+      : null;
 
     const staged = new SkinnedMesh(preparedHair ? preparedHair.geometry : source.geometry, source.material);
     staged.name = mesh.name;
@@ -1668,7 +1957,10 @@ export class AvatarLiveRig {
     staged.bindMatrix.copy(mesh.bindMatrix);
     const convert = options.sourceToRest && fitGarmentRestPose(staged, options.sourceToRest);
     try {
-      bindShared(staged, preparedHair ? preparedHair.remappedSkeleton : this.sharedSkeleton);
+      bindShared(
+        staged,
+        preparedHair?.remappedSkeleton ?? preparedWearableSprings?.remappedSkeleton ?? this.sharedSkeleton,
+      );
     } catch (error) {
       if (preparedHair?.ownsGeometry) preparedHair.geometry.dispose();
       if (staged.geometry !== source.geometry && staged.geometry !== preparedHair?.geometry) {
@@ -1713,6 +2005,7 @@ export class AvatarLiveRig {
       staged.material.vertexColors = pbr.vertexColors ?? false;
     } else if (!groom && (
       needsMask || options.textures || options.head
+      || (isClothPanel && !(source.material instanceof AvatarMaterial))
       || (options.tintMode && (!(source.material instanceof AvatarMaterial) || source.material.tintMode !== options.tintMode))
     )) {
       staged.material = adaptPbr(source.material, {
@@ -1721,16 +2014,23 @@ export class AvatarLiveRig {
         ...(options.textures ?? {}),
       });
     }
+    if (isClothPanel) {
+      const clothMats = Array.isArray(staged.material) ? staged.material : [staged.material];
+      for (const clothMat of clothMats) {
+        if ('vertexColors' in clothMat) clothMat.vertexColors = false;
+      }
+    }
     this.resumeEditing();
     if (slot === 'head') this.disposeHeadPoseNormals();
     if (previous) detach(previous, this.sharedSkeleton);
-    if (preparedHair && preparedHair.appendedBones.length > 0) {
-      for (let i = 0; i < preparedHair.appendedBones.length; i++) {
-        const bone = preparedHair.appendedBones[i]!;
-        const parent = preparedHair.appendedParents[i]!;
+    const springAppend = preparedHair ?? preparedWearableSprings;
+    if (springAppend && springAppend.appendedBones.length > 0) {
+      for (let i = 0; i < springAppend.appendedBones.length; i++) {
+        const bone = springAppend.appendedBones[i]!;
+        const parent = springAppend.appendedParents[i]!;
         parent.add(bone);
         this.sharedSkeleton.bones.push(bone);
-        this.sharedSkeleton.boneInverses.push(preparedHair.appendedInverses[i]!);
+        this.sharedSkeleton.boneInverses.push(springAppend.appendedInverses[i]!);
       }
       syncSkeletonBufferSize(this.sharedSkeleton);
     }
@@ -1738,15 +2038,16 @@ export class AvatarLiveRig {
     mesh.material = staged.material;
     mesh.bindMode = AttachedBindMode;
     mesh.bind(this.sharedSkeleton, mesh.bindMatrix);
-    if (convert || preparedHair) Object.assign(mesh, { boundingBox: null, boundingSphere: null });
+    if (convert || preparedHair || preparedWearableSprings) Object.assign(mesh, { boundingBox: null, boundingSphere: null });
     this.mounted.set(slot, {
       ...options,
+      ...(isClothPanel ? { clothPanel: true } : {}),
       mesh,
       source,
       sourceToRest: undefined,
       convert,
       visible: mesh.visible,
-      ...(preparedHair?.appendedBones.length ? { appendedSpringBones: preparedHair.appendedBones } : {}),
+      ...(springAppend?.appendedBones.length ? { appendedSpringBones: springAppend.appendedBones } : {}),
     });
     this.root.add(mesh);
     if (slot === 'hair' && (this.currentHatTuck > 0 || this.currentGoggleTuck > 0 || this.targetHairTuck.hideHair)) {
@@ -1802,8 +2103,14 @@ export class AvatarLiveRig {
   }
 
   private refreshWearableMask(): void {
-    this.wearableMask = 0;
-    for (const part of this.mounted.values()) this.wearableMask |= part.hideRegionMask ?? 0;
+    let mask = 0;
+    for (const part of this.mounted.values()) {
+      const partMask = part.hideRegionMask !== undefined
+        ? (part.hideRegionMask >>> 0)
+        : resolveDeleteGroupRegionMask(part.deleteGroup);
+      mask = (mask | partMask) >>> 0;
+    }
+    this.wearableMask = mask;
     this.applyMask();
   }
 

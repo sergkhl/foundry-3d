@@ -7,7 +7,7 @@ import {
   WGSLNodeBuilder, type Light, type Material,
 } from 'three/webgpu';
 import { lights } from 'three/tsl';
-import { createAvatarMaterial, createInkOutlineMaterial } from '../index.ts';
+import { createAvatarMaterial, createInkOutlineMaterial, evaluateGarmentShade } from '../index.ts';
 
 /** Generate real WGSL on Node. Only device feature detection and bind group sharing require an initialized GPU. */
 function shader(material: Material, sceneLights: Light[] = [new DirectionalLight()]) {
@@ -220,5 +220,55 @@ describe('Three.js WebGPU avatar materials', () => {
     expect(code.fragment).toContain('object.uUnmaskedTintColor');
     expect(code.fragment).toContain('object.uUnmaskedTintReferenceColor');
     expect(code.fragment).toContain('object.uUnmaskedTintStrength');
+  });
+
+  it('keeps Broadcast White ceramic dyes neutral and <= 1.0 with zero blowout or yellow boost', () => {
+    const mask = new Texture();
+    mask.colorSpace = LinearSRGBColorSpace;
+    const ceramicGarment = createAvatarMaterial({
+      tintMode: 'garment-rgba',
+      tintMaskMap: mask,
+      tints: ['#24313f', '#f5f4f0', '#e5c37a', '#6c7176'],
+      tintStrength: 1,
+    });
+    const ceramicLinear = createAvatarMaterial({
+      tintMode: 'linear-luma',
+      tintMaskMap: mask,
+      tints: ['#24313f', '#f4eee4', '#e5c37a', '#6c7176'],
+      tintStrength: 1,
+    });
+
+    // WGSL for garment-rgba clamps garmentShade to <= 1.0 and drops the legacy 1.12 overshoot.
+    const garmentCode = shader(ceramicGarment);
+    expect(garmentCode.fragment).toContain('clamp(');
+    expect(garmentCode.fragment).not.toContain('1.12');
+    const linearCode = shader(ceramicLinear);
+    expect(linearCode.fragment).toContain('clamp(');
+
+    // Dark fabrics still lift cleanly while bright neutral ceramic albedos (0.88..0.95) stay <= 1.0.
+    expect(evaluateGarmentShade(0, 'garment-rgba')).toBe(0);
+    expect(evaluateGarmentShade(0.05, 'garment-rgba')).toBeGreaterThan(0.6);
+    expect(evaluateGarmentShade(0.88, 'garment-rgba')).toBeGreaterThan(0.99);
+    expect(evaluateGarmentShade(0.88, 'garment-rgba')).toBeLessThanOrEqual(1);
+    expect(evaluateGarmentShade(0.95, 'garment-rgba')).toBeLessThanOrEqual(1);
+    expect(evaluateGarmentShade(1.0, 'garment-rgba')).toBeCloseTo(1, 6);
+    expect(evaluateGarmentShade(1.5, 'garment-rgba')).toBe(1);
+    expect(evaluateGarmentShade(1.5, 'linear-luma')).toBe(1);
+
+    // Verify exact channel-ratio preservation (zero hue shift / zero clipping > 1.0) on white ceramic dyes.
+    for (const hex of ['#f5f4f0', '#f4eee4', '#ffffff'] as const) {
+      const dye = new Color(hex);
+      for (const mode of ['garment-rgba', 'linear-luma'] as const) {
+        for (const luma of [0.88, 0.92, 0.95]) {
+          const shade = evaluateGarmentShade(luma, mode);
+          const r = dye.r * shade;
+          const g = dye.g * shade;
+          const b = dye.b * shade;
+          expect(Math.max(r, g, b)).toBeLessThanOrEqual(1);
+          expect(r / g).toBeCloseTo(dye.r / dye.g, 6);
+          expect(g / b).toBeCloseTo(dye.g / dye.b, 6);
+        }
+      }
+    }
   });
 });
