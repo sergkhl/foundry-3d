@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -209,8 +210,16 @@ def save_clip_npz(path: str | Path, clip: AvatarClip) -> None:
         arrays["meta_json"] = np.str_(_metadata(clip.meta))
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    with out.open("wb") as stream:
-        np.savez_compressed(stream, **arrays)
+    # Close the ZIP central directory before publishing to concurrent readers.
+    fd, name = tempfile.mkstemp(dir=out.parent, suffix=".tmp")
+    temp = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            np.savez_compressed(stream, **arrays)
+        temp.chmod(out.stat().st_mode & 0o777 if out.exists() else 0o644)
+        os.replace(temp, out)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def load_clip_npz(path: str | Path) -> AvatarClip:

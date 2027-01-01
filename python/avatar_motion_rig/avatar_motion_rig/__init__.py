@@ -16,6 +16,7 @@ from .gait_timing import (
     progress_integral,
     smoothstep,
 )
+from .grounding import ground_stride
 from .locomotion import (
     CANONICAL_GAITS,
     RUN_TARGET_HZ,
@@ -41,6 +42,7 @@ __all__ = [
     "bake_protagonist_clip",
     "build_transition_schedule",
     "get_locomotion_profile",
+    "ground_stride",
     "is_in_stance_window",
     "load_clip_npz",
     "progress_integral",

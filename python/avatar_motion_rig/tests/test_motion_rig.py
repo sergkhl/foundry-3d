@@ -55,6 +55,22 @@ def test_canonical_vrm_core_names_and_rejects_legacy_mixamo(clip):
             validate_clip(replace(clip, bone_names=(*clip.bone_names[:3], bad_name)))
 
 
+def test_npz_save_keeps_previous_clip_if_encoding_fails(clip, tmp_path, monkeypatch):
+    path = tmp_path / "wave.npz"
+    save_clip_npz(path, clip)
+    before = path.read_bytes()
+
+    def interrupted(stream, **_arrays):
+        stream.write(b"incomplete")
+        assert path.read_bytes() == before
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(np, "savez_compressed", interrupted)
+    with pytest.raises(OSError, match="interrupted"):
+        save_clip_npz(path, clip)
+    assert path.read_bytes() == before and list(tmp_path.iterdir()) == [path]
+
+
 @pytest.mark.parametrize("optional", [True, False])
 def test_npz_round_trip(clip, tmp_path, optional):
     if optional:
@@ -630,6 +646,92 @@ def _qa_stride(mode="walk", fps=30.0):
     )
 
 
+def _walk_with_bind_bend():
+    """Three degrees of bind bend plus six local degrees give nine anatomical degrees."""
+    clip = _qa_stride()
+    bones = (*clip.bone_names, "leftUpperLeg", "rightUpperLeg")
+    q = np.concatenate((clip.rot_xyzw, _rotations(np.full((11, 2), -21.0))), axis=1)
+    names = ["hips", "chest"]
+    parents = [-1, 0]
+    rest = [[0, 1, 0], [0, 1.4, 0]]
+    for side, x in (("left", 0.1), ("right", -0.1)):
+        q[:, bones.index(side + "LowerLeg")] = _rotations(6)
+        parent = len(names)
+        names.extend(side + part for part in ("UpperLeg", "LowerLeg", "Foot"))
+        parents.extend((0, parent, parent + 1))
+        rest.extend(([x, 0.95, 0], [x, 0.55, 0], [x, 0.15, -0.4 * np.tan(np.radians(3))]))
+    return replace(clip, bone_names=bones, rot_xyzw=q), {"names": names, "parents": parents, "positions": rest}
+
+
+def test_walk_posture_rejects_a_crouch_and_measures_the_bind_bend():
+    from avatar_motion_rig.anim_rig_qa import qa_clip
+
+    clip, rig = _walk_with_bind_bend()
+    upright = qa_clip(clip, rig=rig, strict_walk=True)
+    assert upright["ok"]
+    assert upright["metrics"]["min_knee_flex_deg"] == pytest.approx(6)
+    assert upright["metrics"]["min_anatomical_knee_flex_deg"] == pytest.approx(9)
+    for side in ("left", "right"):
+        leg = upright["metrics"]["walk_posture"][side]
+        assert leg["peak_forward_shin_deg"] == pytest.approx(12)
+        assert leg["max_heel_strike_knee_deg"] == pytest.approx(9)
+        clip.rot_xyzw[:, clip.bone_names.index(side + "LowerLeg")] = _rotations(41)
+    clip.hips_pos[:, 1] -= 0.05
+    assert not qa_clip(clip)["checks"]["walk_pelvis_drop"]
+    report = qa_clip(clip, rig=rig)
+    assert not report["ok"]
+    assert {name for name, ok in report["checks"].items() if not ok} == {
+        "walk_stance_knee", "walk_heel_strike_knee", "walk_forward_shin", "walk_pelvis_drop"
+    }
+
+
+@pytest.mark.parametrize("side,strike", [("left", 0), ("right", 5)])
+@pytest.mark.parametrize("strict", [False, True])
+def test_walk_posture_limits_apply_to_each_stance_and_strike(side, strike, strict):
+    from avatar_motion_rig.anim_rig_qa import qa_clip
+
+    for gate, limit in (
+        ("walk_stance_knee", 12 if strict else 13),
+        ("walk_heel_strike_knee", 22 if strict else 25),
+        ("walk_forward_shin", 10 if strict else 8),
+        ("walk_pelvis_drop", 10 if strict else 15),
+    ):
+        for delta in (0, 0.01):
+            clip, rig = _walk_with_bind_bend()
+            knee = clip.bone_names.index(side + "LowerLeg")
+            if gate == "walk_stance_knee":
+                clip.rot_xyzw[:, knee] = _rotations(limit + delta - 3)
+                # Even a fully extended swing must not mask a bent stance.
+                free = ~clip.foot_contacts[:, int(side == "right")]
+                clip.rot_xyzw[free, knee] = _rotations(6)
+            elif gate == "walk_heel_strike_knee":
+                clip.rot_xyzw[strike, knee] = _rotations(limit + delta - 3)
+                clip.rot_xyzw[-1] = clip.rot_xyzw[0]
+            elif gate == "walk_forward_shin":
+                clip.rot_xyzw[:, clip.bone_names.index(side + "UpperLeg")] = _rotations(-9 - limit + delta)
+            else:
+                clip.hips_pos[:, 1] -= (limit + delta) / 1000
+            report = qa_clip(clip, rig=rig, strict_walk=strict)
+            assert report["checks"][gate] == (delta == 0), (gate, report["metrics"])
+
+
+def test_walk_posture_requires_leg_geometry_and_actual_strikes():
+    from avatar_motion_rig.anim_rig_qa import qa_clip
+
+    clip, rig = _walk_with_bind_bend()
+    with pytest.raises(ValueError, match="requires a rig"):
+        qa_clip(clip, strict_walk=True)
+    for flags in (None, np.ones_like(clip.foot_contacts)):
+        report = qa_clip(replace(clip, foot_contacts=flags), rig=rig)
+        assert not report["ok"] and not report["checks"]["walk_heel_strike_knee"]
+    rig["positions"][-1] = rig["positions"][-2]
+    with pytest.raises(ValueError, match="leg geometry"):
+        qa_clip(clip, rig=rig)
+    rig["names"][-1] = "unmapped"
+    with pytest.raises(ValueError, match="complete right leg"):
+        qa_clip(clip, rig=rig)
+
+
 @pytest.mark.parametrize("mode,limit", [("walk", 12.0), ("run", 18.0)])
 @pytest.mark.parametrize("fps", [24, 30, 60, 120])
 def test_knee_velocity_limit_in_real_time(mode, limit, fps):
@@ -744,17 +846,20 @@ def test_blender_locomotion_bake_and_replay(preset, mode, fps, tmp_path):
     assert np.array_equal(np.roll(clip.foot_contacts[:-1, 0], period // 2), clip.foot_contacts[:-1, 1])
     m = report["metrics"]
     assert m["max_knee_vel_deg_per_frame"] <= (12 if mode == "walk" else 18) * 30 / fps
-    assert min(m["min_knee_flex_deg"], m["min_anatomical_knee_flex_deg"]) >= (10 if mode == "walk" else 18)
     assert m["trunk_lean"]["ok"] and m["trunk_lean"]["strictly_positive"]
     if mode == "walk":
+        assert m["min_knee_flex_deg"] >= 4
+        assert 6 <= m["min_anatomical_knee_flex_deg"] <= 12
         assert 0.15 <= m["double_support_frames"] / period <= 0.26 and m["flight_frames"] == 0
         assert clip.hips_pos[0, 1] < clip.hips_pos[round(period / 4), 1]
     else:
+        assert min(m["min_knee_flex_deg"], m["min_anatomical_knee_flex_deg"]) >= 18
         assert 0.35 <= m["flight_frames"] / period <= 0.50 and m["double_support_frames"] == 0
         height = clip.hips_pos[: period // 2, 1]
         stance = clip.foot_contacts[: period // 2, 0]
         assert not stance[height.argmax()] and stance[height.argmin()]
-        assert height[~stance].mean() > height[0] > height[stance.sum() // 2]
+        loaded = height[stance]
+        assert height[~stance].mean() > loaded[0] > loaded[len(loaded) // 2]
     assert m["loop"]["max_angle_deg"] <= 0.5 and m["loop"]["hips_gap_m"] <= 0.002
     assert len(m["fk_chain_activity"]) == 10 and min(m["fk_chain_activity"].values()) > 1
     assert m["elbow_flips"] == 0 and m["max_elbow_step_deg"] < 90
@@ -764,7 +869,9 @@ def test_blender_locomotion_bake_and_replay(preset, mode, fps, tmp_path):
     assert m["collision_frames"] == period + 1 and not any(m["peak_collisions"].values())
 
 
-def _assert_paired_strides(rig, clips):
+def _assert_paired_strides(rig, clips, *, late_entries=False):
+    from avatar_motion_rig import smoothstep
+    from avatar_motion_rig._quat import quat_slerp_xyzw
     from avatar_motion_rig.anim_rig_qa import compute_joint_fk
     from avatar_motion_rig.clip_npz import sample_clip
 
@@ -773,10 +880,11 @@ def _assert_paired_strides(rig, clips):
     # instead of phases would sample different instants at 30 and 60 Hz.
     phase = np.linspace(0.11, 0.245, 129)
     for side, (support, swing) in enumerate((("left", "right"), ("right", "left"))):
-        heights, swings = [], []
+        heights, swings, samples = [], [], []
         for clip in (walk, run):
             times = (phase + side * 0.5) * (len(clip.hips_pos) - 1)
             sample = sample_clip(clip, times, clip.fps)
+            samples.append(sample)
             assert sample.foot_contacts[:, side].all() and not sample.foot_contacts[:, 1 - side].any()
             pos, rot = compute_joint_fk(sample, rig)
             ankle = pos[swing + "Foot"][:, 2]
@@ -790,6 +898,32 @@ def _assert_paired_strides(rig, clips):
             swings.append(ankle)
         assert np.max(np.abs(heights[1] - heights[0])) <= 0.030
         assert np.max(np.abs(swings[1] - swings[0])) <= 0.090
+        # Aligned endpoints alone do not prevent a backwards hitch in the
+        # interpolated swing, or a second compression when braking.
+        slow, fast = samples
+        progress = (phase - phase[0]) / np.ptp(phase)
+        weight = smoothstep(progress)[:, None]
+        blends = [weight, 1.0 - weight]
+        if late_entries:
+            # The player can start up to 45% into support on acceleration
+            # and 55% on braking. A shorter blend can reverse a planted foot
+            # even when the full-window switch is clean.
+            blends.extend([
+                smoothstep((progress - 0.45) / 0.55)[:, None],
+                1.0 - smoothstep((progress - 0.55) / 0.45)[:, None],
+            ])
+        for blend in blends:
+            mixed = replace(
+                slow,
+                hips_pos=(1 - blend) * slow.hips_pos + blend * fast.hips_pos,
+                rot_xyzw=quat_slerp_xyzw(slow.rot_xyzw, fast.rot_xyzw, blend),
+            )
+            pos, _ = compute_joint_fk(mixed, rig)
+            ankle = pos[swing + "Foot"][:, 2]
+            assert np.min(np.diff(ankle)) >= -1e-7
+            assert np.max(np.diff(pos[support + "Foot"][:, 2])) <= 1e-7
+            if blend[0, 0] == 1:
+                assert np.min(np.diff(mixed.hips_pos[:, 1])) >= -1e-7
 
 
 @pytest.mark.parametrize("preset", ["explorer", "human", "scholar"])
@@ -801,12 +935,39 @@ def test_blender_paired_stride_alignment(tmp_path, preset):
     _assert_paired_strides(Skeleton.from_gltf(read_glb(glb), skin=0), tmp_path)
 
 
+def _assert_embedded_stride(doc, clip):
+    """The packaged pose must be the same one that passed the mesh checks."""
+    action = next(a for a in doc.data["animations"] if a["name"] == clip.clip_name)
+    assert action["extras"]["strideMeters"] == float(clip.root_pos[-1, 2])
+    assert action["extras"]["fps"] == clip.fps and action["extras"]["loop"] is True
+    count = len(clip.hips_pos)
+    timeline = (np.arange(count) / clip.fps).astype(np.float32)
+    # Runtime locomotion provides the net stride, leaving only the closed sway.
+    root = clip.root_pos - np.linspace(0.0, 1.0, count)[:, None] * clip.root_pos[-1]
+    expected = {("root", "translation"): root.astype(np.float32), ("hips", "translation"): clip.hips_pos}
+    for bone, track in zip(clip.bone_names, clip.rot_xyzw.swapaxes(0, 1), strict=True):
+        if bone in ("root", "hips") or np.any(track[:, :3]):
+            expected[bone, "rotation"] = track
+    for channel in action["channels"]:
+        target = channel["target"]
+        sampler = action["samplers"][channel["sampler"]]
+        joint = doc.data["nodes"][target["node"]]["name"]
+        assert sampler.get("interpolation", "LINEAR") == "LINEAR"
+        np.testing.assert_array_equal(doc.array(sampler["input"]), timeline)
+        np.testing.assert_array_equal(doc.array(sampler["output"]), expected.pop((joint, target["path"])))
+    assert not expected
+
+
 @pytest.mark.parametrize(
     "base", ["protagonist-masculine", "protagonist-feminine", "neko-scholar"]
 )
 @pytest.mark.parametrize("tier", ["desktop", "mobile"])
 def test_canonical_stride_alignment(base, tier):
-    from avatar_motion_rig.anim_rig_qa import check_foot_motion, compute_sole_clearances
+    from avatar_motion_rig.anim_rig_qa import (
+        check_foot_motion,
+        compute_sole_clearances,
+        verify_clip_grounding,
+    )
     from avatar_rig_kit._tooling import read_glb, read_primitive
     from avatar_rig_kit._weights import Skeleton, unpack_weights
 
@@ -816,7 +977,7 @@ def test_canonical_stride_alignment(base, tier):
         pytest.skip("Sync the canonical base to check its packaged gaits")
     doc = read_glb(path)
     rig = Skeleton.from_gltf(doc, skin=0)
-    _assert_paired_strides(rig, folder / "clips")
+    _assert_paired_strides(rig, folder / "clips", late_entries=True)
 
     # Both meshes share a stride. A simplified sole can change which vertex
     # bears weight as the ankle rolls, even with identical joint rotations.
@@ -824,6 +985,21 @@ def test_canonical_stride_alignment(base, tier):
     weights = unpack_weights(body["JOINTS_0"], body["WEIGHTS_0"], len(rig.names))
     for mode in ("walk", "run"):
         clip = load_clip_npz(folder / "clips" / f"{mode}.npz")
+        _assert_embedded_stride(doc, clip)
+        if mode == "run":
+            assert clip.fps == 60 and len(clip.hips_pos) == (33 if base == "neko-scholar" else 31)
+        else:
+            assert clip.fps == 30 and clip.foot_contacts[0, 0]
+        for rate in (8, 32):
+            report = verify_clip_grounding(
+                clip, rig, body["POSITION"], weights, substeps=rate, strict_lean=True, strict_walk=True
+            )
+            assert report["ok"], report["checks"]
+        if mode == "walk":
+            for leg in report["metrics"]["walk_posture"].values():
+                assert 6 <= leg["min_stance_knee_deg"] <= 11
+                assert 8 <= leg["max_heel_strike_knee_deg"] <= 20
+                assert 10 <= leg["peak_forward_shin_deg"] <= 18
         tracks = []
         gaps = compute_sole_clearances(clip, rig, body["POSITION"], weights, tracks=tracks)
         assert gaps.min() >= 0 and gaps[clip.foot_contacts].max() < 0.002

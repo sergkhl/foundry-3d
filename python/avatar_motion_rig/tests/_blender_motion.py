@@ -412,7 +412,18 @@ def soma(path, tmp, clip_name):
         rest = np.asarray(arm.data.bones["head"].matrix_local)[:3, :3]
         np.testing.assert_allclose(heads, np.broadcast_to(rest, heads.shape), atol=5e-6, rtol=0)
     report = run_qa(arm, clip, report_path=tmp / "qa.json")
-    assert report["ok"], report
+    if name == "walk":
+        # The synthetic SOMA walk deliberately plants with bent legs. Preserve
+        # the retargeted performance, while refusing it as a released walk.
+        assert not report["ok"]
+        assert {key for key, ok in report["checks"].items() if not ok} == {
+            "walk_stance_knee",
+            "walk_heel_strike_knee",
+            "walk_forward_shin",
+            "walk_pelvis_drop",
+        }, report
+    else:
+        assert report["ok"], report
     assert report["metrics"]["lowest_vertex"]["clearance_m"] > -0.001
     apply_clip_npz_to_armature(arm, clip, root_motion=False)
     np.testing.assert_allclose(_sample(arm, ("root",), 1, len(clip.hips_pos))[:, :, :3, 3], 0, atol=1e-5)
@@ -644,17 +655,19 @@ def protagonist(path, tmp, *actions):
         m = report["metrics"]
         assert report["ok"] and m["lowest_vertex"]["clearance_m"] >= 0, report
         if name in ("walk", "run"):
-            assert clip.root_pos is not None and clip.foot_contacts[0, 0]
+            assert clip.root_pos is not None
             assert clip.meta["preset"] == "explorer" and clip.meta["arm_mode"] == "fk"
             assert clip.meta["author_tool"] == "avatar_motion_rig.locomotion"
             assert m["trunk_lean"]["ok"]
             if name == "walk":
-                assert 9 <= m["min_knee_flex_deg"] <= 22
+                assert clip.foot_contacts[0, 0]
+                assert m["min_knee_flex_deg"] >= 4
+                assert 6 <= m["min_anatomical_knee_flex_deg"] <= 11
                 assert 0.045 <= np.ptp(clip.root_pos[:, 0]) <= 0.055
             else:
-                assert 20 <= m["min_knee_flex_deg"] <= 38
+                assert 20 <= m["min_anatomical_knee_flex_deg"] <= 38
                 assert len(clip.hips_pos) == 31
-                assert clip.foot_contacts[:9, 0].all() and not clip.foot_contacts[9, 0]
+                np.testing.assert_array_equal(np.flatnonzero(clip.foot_contacts[:-1, 0]), np.arange(3, 11))
 
             # The player uses the lower ankle on each frame, filters out
             # swing velocities and takes the upper median. Blender +Y is back.

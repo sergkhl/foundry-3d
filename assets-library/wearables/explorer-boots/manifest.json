@@ -9,14 +9,14 @@
     {
       "role": "masculine_glb",
       "path": "wearables/explorer-boots/explorer_boots_masculine_desktop.glb",
-      "sha256": "709a64d75cf1110512ddf3cf5ee84fc17882ca08e733e6aabbf9cc97d017f721",
-      "sizeBytes": 3107784,
+      "sha256": "17864a9e684039525a9c7870557b881938378643259287271e11c60500b09ed3",
+      "sizeBytes": 3105292,
       "tier": "desktop"
     },
     {
       "role": "masculine_cage_bin",
       "path": "wearables/explorer-boots/explorer_boots_masculine_desktop.cage.bin",
-      "sha256": "e9a5ef5f59161ba331e465ee48b7a39a6f20052e36037b40740601f1cd05f6b5",
+      "sha256": "c22bde04eb1a2c7b0a986f0b2b36c92ca26d28b01b7b15aa51dcd9dd60793555",
       "sizeBytes": 29440,
       "tier": "desktop"
     },
@@ -30,14 +30,14 @@
     {
       "role": "feminine_glb",
       "path": "wearables/explorer-boots/explorer_boots_feminine_desktop.glb",
-      "sha256": "692a76e927b78538342c23c9c7078a681bf56bbf24dfe5aee23b523f1141aa7a",
-      "sizeBytes": 3108060,
+      "sha256": "caa73ae99455ddba36b0fb1b4fade9b9464637440857b41d1e35850e808e1728",
+      "sizeBytes": 3105596,
       "tier": "desktop"
     },
     {
       "role": "feminine_cage_bin",
       "path": "wearables/explorer-boots/explorer_boots_feminine_desktop.cage.bin",
-      "sha256": "97c175a6757aea4f4b4bdc984827bd87af0f07998e7c5dfcaf3898866f4c0d19",
+      "sha256": "269a8db750838c35695df9e4a1acda8e6e02ccea61a716bb10acb68347de5417",
       "sizeBytes": 29440,
       "tier": "desktop"
     },
@@ -58,14 +58,14 @@
     {
       "role": "masculine_glb",
       "path": "wearables/explorer-boots/explorer_boots_masculine_mobile.glb",
-      "sha256": "5953bd1979f16443d2b95d9ed6c974a25246c0f442ec7d223e08dc1c5ee96146",
-      "sizeBytes": 852304,
+      "sha256": "b7385e37a9913d7c352c3028f56584f994e254d7e625989a27170f15de2be73f",
+      "sizeBytes": 851144,
       "tier": "mobile"
     },
     {
       "role": "masculine_cage_bin",
       "path": "wearables/explorer-boots/explorer_boots_masculine_mobile.cage.bin",
-      "sha256": "28e556b273a792cfc32a78d73c45e43032aee77e8502ffaa3f7362afea6f9008",
+      "sha256": "be1b9c2f9ed9a7227f483c78993c1fee6d3dd19294f0c3fb93c3f143b1e59d4a",
       "sizeBytes": 13760,
       "tier": "mobile"
     },
@@ -79,14 +79,14 @@
     {
       "role": "feminine_glb",
       "path": "wearables/explorer-boots/explorer_boots_feminine_mobile.glb",
-      "sha256": "08f24eba38ea0cfd729affa315697a6a47720833949f023cc429ddd5cee63617",
-      "sizeBytes": 852556,
+      "sha256": "b9a9709f0ce308156956669dfffbde0e3bec8fcc396edd6e4b95aebb80752a25",
+      "sizeBytes": 851404,
       "tier": "mobile"
     },
     {
       "role": "feminine_cage_bin",
       "path": "wearables/explorer-boots/explorer_boots_feminine_mobile.cage.bin",
-      "sha256": "5108d93eedf129de606bff0a8c27de74b7466c869859334014b9c100217ce4a6",
+      "sha256": "513b8ebc16690c2c49900aedcfb10c3ca3906c73559532865f70fb34cf56a6c6",
       "sizeBytes": 13760,
       "tier": "mobile"
     },

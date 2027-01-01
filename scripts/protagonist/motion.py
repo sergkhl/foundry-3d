@@ -1,7 +1,7 @@
 """Check and ground the avatar on its actual skinned soles, between keys as well.
 
-Delegates quaternion math, resampling, glTF FK sole clearance, and 8x substep
-motion QA to avatar_motion_rig so there is one single source of truth.
+Delegates quaternion math, resampling, glTF FK sole clearance, and substep
+motion QA to avatar_motion_rig.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from avatar_motion_rig.anim_rig_qa import (
     verify_clips_folder,
 )
 from avatar_motion_rig.clip_npz import load_clip_npz, resample_clip, sample_clip, save_clip_npz
+from avatar_motion_rig.grounding import ground_stride
 from avatar_motion_rig.locomotion import (
     CANONICAL_GAITS,
     RUN_TARGET_HZ,
@@ -39,13 +40,13 @@ def soles(clip, rig, v, weights, support=None, tracks=None):
 def stabilize_run(clip, rig, body):
     """Remove integrated horizontal toe-roll drift while keeping hips in place.
 
-    Derives the horizontal correction from loaded sole vertices at both native
-    and 8x interpolated times, fading smoothly in flight so the stride and loop
+    Derives the horizontal correction from loaded sole vertices at native,
+    8x and 32x sample times, fading smoothly in flight so the stride and loop
     endpoints remain unchanged.
     """
     sk = skeleton(rig)
     corrections = []
-    for rate in (1, 8):
+    for rate in (1, 8, 32):
         dense = resample_clip(clip, rate)
         tracks = []
         compute_sole_clearances(dense, sk, body["v"], body["w"], tracks=tracks)
@@ -57,9 +58,11 @@ def stabilize_run(clip, rig, body):
         corrections.append(offset[::rate])
     centers = np.flatnonzero(clip.foot_contacts.any(axis=1))
     delta = np.mean(corrections, axis=0)
+    root = clip.root_pos.copy()
     for channel, idx, sign in ((0, 0, 1), (1, 2, -1)):
-        clip.root_pos[:, idx] += sign * np.interp(np.arange(len(delta)), centers, delta[centers, channel])
-    return clip
+        shift = np.interp(np.arange(len(delta)), centers, delta[centers, channel], period=len(delta) - 1)
+        root[:, idx] += sign * (shift - shift[0])
+    return replace(clip, root_pos=root)
 
 
 def ground(
@@ -70,52 +73,29 @@ def ground(
     profile: LocomotionProfile | None = None,
     run_target_hz: float = RUN_TARGET_HZ,
 ):
-    """Ground canonical 2-gait locomotion clips targeting Wave 1's 60 Hz run contract.
-
-    Native 30 Hz walk and 60 Hz run clips from avatar_motion_rig.locomotion
-    already pass 8x substep sole grounding and are preserved without upsampling
-    or directory-name workarounds. If a lower-rate run clip is provided, refine
-    it cleanly to run_target_hz (60 Hz) and settle any residual sole clearance.
-    """
+    """Fit the native keys at 32x, resampling only a lower-rate run."""
     if clip.clip_name not in CANONICAL_GAITS:
         return clip
     target_hz = float(profile.default_fps if profile is not None else run_target_hz)
     sk = skeleton(rig)
-    if clip.clip_name == "run":
-        if float(clip.fps) < target_hz - 1e-6:
-            ratio = round(target_hz / float(clip.fps))
-            if ratio > 1 and abs(float(clip.fps) * ratio - target_hz) < 1e-4:
-                clip = resample_clip(clip, ratio)
-        report = verify_clip_grounding(clip, sk, body["v"], body["w"], substeps=8)
-        m = report["metrics"]
-        if m["minHeightMm"] < 0.0 or m["maxPlantMm"] >= 2.0:
-            gap = compute_sole_clearances(clip, sk, body["v"], body["w"]).min(1)
-            plant = clip.foot_contacts.any(axis=1)
-            correction = np.interp(np.arange(len(gap)), np.flatnonzero(plant), gap[plant])
-            clip.hips_pos[:, 1] += 0.00125 - np.minimum(gap, correction)
-            if clip.loop:
-                clip.hips_pos[-1] = clip.hips_pos[0]
-        if m["maxSkateMm"] >= 2.0:
-            clip = stabilize_run(clip, rig, body)
-        return clip
-
-    # Canonical walk: preserve native grounded keys unless sub-mm adjustment is needed.
-    report = verify_clip_grounding(clip, sk, body["v"], body["w"], substeps=8)
-    m = report["metrics"]
-    if m["minHeightMm"] < 0.0 or m["maxPlantMm"] >= 2.0:
-        gap_m = compute_sole_clearances(clip, sk, body["v"], body["w"]).min(1)
-        shift = max(0.00025 - float(m["minHeightMm"]) * 1e-3, 0.0)
-        if shift == 0.0 and m["maxPlantMm"] >= 2.0:
-            shift = 0.0015 - float(gap_m[clip.foot_contacts.any(axis=1)].max())
-        clip.hips_pos[:, 1] += shift
-        if clip.loop:
-            clip.hips_pos[-1] = clip.hips_pos[0]
+    if clip.clip_name == "run" and float(clip.fps) < target_hz - 1e-6:
+        ratio = round(target_hz / float(clip.fps))
+        if ratio > 1 and abs(float(clip.fps) * ratio - target_hz) < 1e-4:
+            clip = resample_clip(clip, ratio)
+    geometry = sk, body["v"], body["w"]
+    clip = ground_stride(clip, [geometry])
+    report = verify_clip_grounding(clip, *geometry, substeps=32, strict_walk=True, strict_lean=True)
+    if clip.clip_name == "run" and not report["checks"]["max_skate_mm"]:
+        clip = stabilize_run(clip, rig, body)
+        report = verify_clip_grounding(clip, *geometry, substeps=32, strict_walk=True, strict_lean=True)
+    if not report["ok"]:
+        raise ValueError(f"{clip.clip_name} failed 32x motion QA: {report['checks']}")
     return clip
 
 
 def verify_motion(folder, rig, body, *, substeps: int = 8):
     """Delegate folder-wide 8x FK sole grounding and biomechanical QA to anim_rig_qa."""
-    return verify_clips_folder(folder, skeleton(rig), body, substeps=substeps)
+    return verify_clips_folder(folder, skeleton(rig), body, substeps=substeps, strict_walk=True, strict_lean=True)
 
 
 def write_clips(
@@ -202,6 +182,7 @@ def animation_tracks(clip):
         root -= np.linspace(0.0, 1.0, len(root))[:, None] * root[-1].astype(float)
         tracks["root", "translation"] = root
     for bone, q in zip(clip.bone_names, clip.rot_xyzw.transpose(1, 0, 2), strict=True):
-        if np.any(q[:, :3] != 0):
+        # The runtime pins root orientation even for a straight stride.
+        if (bone == "root" and clip.clip_name in CANONICAL_GAITS) or np.any(q[:, :3] != 0):
             tracks[bone, "rotation"] = q
     return tracks, extras

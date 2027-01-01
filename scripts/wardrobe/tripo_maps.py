@@ -322,7 +322,7 @@ def export(work, item, tier, *, encode=True):
     encode_linear_uastc_tint_mask(dyes, folder / "tint.ktx2")
     for tag in ("albedo", "nrm", "orm"):
         colour = tag == "albedo"
-        codec = "etc1s" if colour and item == "field-pants" else "uastc"
+        codec = "uastc"
         path = folder / (tag + ".ktx2")
         tools.run_toktx(
             path,

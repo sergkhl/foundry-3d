@@ -84,29 +84,29 @@
         {
           "role": "runtime_glb",
           "path": "bases/neko-scholar/companion_desktop.glb",
-          "sha256": "01209bca3df250c25a6f5c13803353b2446d72c4c34446b7b0cb8102d37621dc",
-          "sizeBytes": 8298040,
+          "sha256": "b48fe946ee87110f7941d7ee729d3be5ac2b1a99b1a36610b2a952392602c8db",
+          "sizeBytes": 8298104,
           "tier": "desktop"
         },
         {
           "role": "runtime_glb",
           "path": "bases/neko-scholar/companion_mobile.glb",
-          "sha256": "518ce14f00d2864e5f2093fb5e9ed52e7f29912b9e67587bb665d76b4f3228bb",
-          "sizeBytes": 2507764,
+          "sha256": "b60b115794a2672412a66a41f8c452e3835e5b552abcb85179a216fc235f2b95",
+          "sizeBytes": 2507828,
           "tier": "mobile"
         },
         {
           "role": "walk_npz",
           "path": "bases/neko-scholar/clips/walk.npz",
-          "sha256": "bcd58379984bcefe3c7ad1abc0150232c1095c948539093fb95bf75792ad39d1",
-          "sizeBytes": 20710,
+          "sha256": "facc6db05a3e754ebca3ce096e3c189e8ffcd7b81934db4aa4a2943fbb03d063",
+          "sizeBytes": 20079,
           "tier": "shared"
         },
         {
           "role": "run_npz",
           "path": "bases/neko-scholar/clips/run.npz",
-          "sha256": "7f796808b426ec2651da8e57e1b5f44f9faa0a19d56edd6001afd4edde59daad",
-          "sizeBytes": 28483,
+          "sha256": "50aee106cdbd0de9c4b4e2cd965f70b12b3b5a16e8827cf7d94a8dced9da4972",
+          "sizeBytes": 27741,
           "tier": "shared"
         }
       ],
@@ -1053,15 +1053,15 @@
         {
           "role": "runtime_glb",
           "path": "bases/protagonist-masculine/protagonist_masculine_desktop.glb",
-          "sha256": "ce2af3c09ccde13836ea72795adf48d509a5ee8b82eb13070e6c5a7cc044b3fd",
-          "sizeBytes": 6565628,
+          "sha256": "edc4542477689717adb0251277034188fe47e5fdb143898a9fd2e8f8d68ac690",
+          "sizeBytes": 6543220,
           "tier": "desktop"
         },
         {
           "role": "runtime_glb",
           "path": "bases/protagonist-masculine/protagonist_masculine_mobile.glb",
-          "sha256": "3a8b4bc49cb7515d6953d47b39a30ea3d94b0c411889f55bd0fb20e75bc4ef6a",
-          "sizeBytes": 3174456,
+          "sha256": "a6cc554b0d7809ca049de08dd5ff99f0397bd3188773196d3be5907f58041c1e",
+          "sizeBytes": 3152048,
           "tier": "mobile"
         },
         {
@@ -1130,15 +1130,15 @@
         {
           "role": "walk_npz",
           "path": "bases/protagonist-masculine/clips/walk.npz",
-          "sha256": "e32afcb537c2f663e19a6685be866baa76f06a9a79220a5eff8adcbb77ea6899",
-          "sizeBytes": 22448,
+          "sha256": "5d4abf9f4b7f411da5322ed8f8201f47c05fb33b6d366d65e2988a81f78acbc1",
+          "sizeBytes": 23083,
           "tier": "shared"
         },
         {
           "role": "run_npz",
           "path": "bases/protagonist-masculine/clips/run.npz",
-          "sha256": "1bdcf5a12d6ddec1c71ea2987ea0db3187d060050d7ccef1b6d2bd6d3fbb32d5",
-          "sizeBytes": 58863,
+          "sha256": "40f13b7f51bcafa9f0b0991d1311035116febf7cf7e8c20f78750f2c2ae9d449",
+          "sizeBytes": 26056,
           "tier": "shared"
         },
         {
@@ -1276,15 +1276,15 @@
         {
           "role": "runtime_glb",
           "path": "bases/protagonist-feminine/protagonist_feminine_desktop.glb",
-          "sha256": "b79f56302c076c1a465e65ec90a869adcde0beef04cf37bb6e66bedc49c8ddf0",
-          "sizeBytes": 6490576,
+          "sha256": "827e136d471f7e9d8793b8ef3fdab795e5741a72d62bb45d5030bfde49e3612b",
+          "sizeBytes": 6468128,
           "tier": "desktop"
         },
         {
           "role": "runtime_glb",
           "path": "bases/protagonist-feminine/protagonist_feminine_mobile.glb",
-          "sha256": "29cf58dd1ec8c7bc417fc251e2babb3d81656a445007fd2d255f1e19016ab89d",
-          "sizeBytes": 3159000,
+          "sha256": "2336890fbc4e813b66780ac0a77d64636c23ae0937c4454cb68f6021929338cf",
+          "sizeBytes": 3136548,
           "tier": "mobile"
         },
         {
@@ -1353,15 +1353,15 @@
         {
           "role": "walk_npz",
           "path": "bases/protagonist-feminine/clips/walk.npz",
-          "sha256": "6478f9a37d7bd9008ca689f1dfd3e2ddb9c55412dc40eedb5bedc5536662bb4d",
-          "sizeBytes": 22406,
+          "sha256": "acc2cb6778da653ac4ec616a3cb24c93fd882589d78b83d27e30a191347c6406",
+          "sizeBytes": 23150,
           "tier": "shared"
         },
         {
           "role": "run_npz",
           "path": "bases/protagonist-feminine/clips/run.npz",
-          "sha256": "8ff4091303ade0cde94d6c714cd06853f1af7ffbc5181384229426a9edeb9c6a",
-          "sizeBytes": 58772,
+          "sha256": "d1bcc1f2f8a125c6228cad998bb0c17689dcee02be13b05edd19e4265ac95914",
+          "sizeBytes": 26090,
           "tier": "shared"
         },
         {
@@ -1651,8 +1651,8 @@
         {
           "role": "masculine_glb",
           "path": "wearables/explorer-field-pants/explorer_field_pants_masculine_desktop.glb",
-          "sha256": "f005701f50f40dac4ea5b28e7a499f6a128f931ced8bd1cd7b4bea5653faa5d8",
-          "sizeBytes": 2449236,
+          "sha256": "a3701c5b39bc6ab42908c0164df6fda61e45fa4192f64e51d386fee12f5fc8fb",
+          "sizeBytes": 3181012,
           "tier": "desktop"
         },
         {
@@ -1672,8 +1672,8 @@
         {
           "role": "feminine_glb",
           "path": "wearables/explorer-field-pants/explorer_field_pants_feminine_desktop.glb",
-          "sha256": "bd211610b553743a74745383b0ea0aa06b754bb918ffe7afb37eee41b70664c3",
-          "sizeBytes": 2449588,
+          "sha256": "8563bd10cb210ca8c899c17e7f55d79f350b93690f66226b70ee46c1f6154b9c",
+          "sizeBytes": 3181236,
           "tier": "desktop"
         },
         {
@@ -1700,8 +1700,8 @@
         {
           "role": "masculine_glb",
           "path": "wearables/explorer-field-pants/explorer_field_pants_masculine_mobile.glb",
-          "sha256": "0c2cab94ba82e4a8d365fe238159d201f86b4b18c8af273410771362f37b299b",
-          "sizeBytes": 721416,
+          "sha256": "543aa34ab6868904f5d37033e89367ba165807f09c1344a725a16bf6b8c0ad95",
+          "sizeBytes": 908196,
           "tier": "mobile"
         },
         {
@@ -1721,8 +1721,8 @@
         {
           "role": "feminine_glb",
           "path": "wearables/explorer-field-pants/explorer_field_pants_feminine_mobile.glb",
-          "sha256": "a80e96eb848d42e97c8050f3eeab81e3bf5d8f4078cede162f774b5c2b4eefeb",
-          "sizeBytes": 721784,
+          "sha256": "5e1b004eda9ee637984b2842c48f529507749f103a509f009fa7fb82be6b8e9d",
+          "sizeBytes": 908584,
           "tier": "mobile"
         },
         {
@@ -1857,14 +1857,14 @@
         {
           "role": "masculine_glb",
           "path": "wearables/explorer-boots/explorer_boots_masculine_desktop.glb",
-          "sha256": "709a64d75cf1110512ddf3cf5ee84fc17882ca08e733e6aabbf9cc97d017f721",
-          "sizeBytes": 3107784,
+          "sha256": "17864a9e684039525a9c7870557b881938378643259287271e11c60500b09ed3",
+          "sizeBytes": 3105292,
           "tier": "desktop"
         },
         {
           "role": "masculine_cage_bin",
           "path": "wearables/explorer-boots/explorer_boots_masculine_desktop.cage.bin",
-          "sha256": "e9a5ef5f59161ba331e465ee48b7a39a6f20052e36037b40740601f1cd05f6b5",
+          "sha256": "c22bde04eb1a2c7b0a986f0b2b36c92ca26d28b01b7b15aa51dcd9dd60793555",
           "sizeBytes": 29440,
           "tier": "desktop"
         },
@@ -1878,14 +1878,14 @@
         {
           "role": "feminine_glb",
           "path": "wearables/explorer-boots/explorer_boots_feminine_desktop.glb",
-          "sha256": "692a76e927b78538342c23c9c7078a681bf56bbf24dfe5aee23b523f1141aa7a",
-          "sizeBytes": 3108060,
+          "sha256": "caa73ae99455ddba36b0fb1b4fade9b9464637440857b41d1e35850e808e1728",
+          "sizeBytes": 3105596,
           "tier": "desktop"
         },
         {
           "role": "feminine_cage_bin",
           "path": "wearables/explorer-boots/explorer_boots_feminine_desktop.cage.bin",
-          "sha256": "97c175a6757aea4f4b4bdc984827bd87af0f07998e7c5dfcaf3898866f4c0d19",
+          "sha256": "269a8db750838c35695df9e4a1acda8e6e02ccea61a716bb10acb68347de5417",
           "sizeBytes": 29440,
           "tier": "desktop"
         },
@@ -1906,14 +1906,14 @@
         {
           "role": "masculine_glb",
           "path": "wearables/explorer-boots/explorer_boots_masculine_mobile.glb",
-          "sha256": "5953bd1979f16443d2b95d9ed6c974a25246c0f442ec7d223e08dc1c5ee96146",
-          "sizeBytes": 852304,
+          "sha256": "b7385e37a9913d7c352c3028f56584f994e254d7e625989a27170f15de2be73f",
+          "sizeBytes": 851144,
           "tier": "mobile"
         },
         {
           "role": "masculine_cage_bin",
           "path": "wearables/explorer-boots/explorer_boots_masculine_mobile.cage.bin",
-          "sha256": "28e556b273a792cfc32a78d73c45e43032aee77e8502ffaa3f7362afea6f9008",
+          "sha256": "be1b9c2f9ed9a7227f483c78993c1fee6d3dd19294f0c3fb93c3f143b1e59d4a",
           "sizeBytes": 13760,
           "tier": "mobile"
         },
@@ -1927,14 +1927,14 @@
         {
           "role": "feminine_glb",
           "path": "wearables/explorer-boots/explorer_boots_feminine_mobile.glb",
-          "sha256": "08f24eba38ea0cfd729affa315697a6a47720833949f023cc429ddd5cee63617",
-          "sizeBytes": 852556,
+          "sha256": "b9a9709f0ce308156956669dfffbde0e3bec8fcc396edd6e4b95aebb80752a25",
+          "sizeBytes": 851404,
           "tier": "mobile"
         },
         {
           "role": "feminine_cage_bin",
           "path": "wearables/explorer-boots/explorer_boots_feminine_mobile.cage.bin",
-          "sha256": "5108d93eedf129de606bff0a8c27de74b7466c869859334014b9c100217ce4a6",
+          "sha256": "513b8ebc16690c2c49900aedcfb10c3ca3906c73559532865f70fb34cf56a6c6",
           "sizeBytes": 13760,
           "tier": "mobile"
         },

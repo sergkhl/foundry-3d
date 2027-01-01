@@ -9,8 +9,8 @@
     {
       "role": "masculine_glb",
       "path": "wearables/explorer-field-pants/explorer_field_pants_masculine_desktop.glb",
-      "sha256": "f005701f50f40dac4ea5b28e7a499f6a128f931ced8bd1cd7b4bea5653faa5d8",
-      "sizeBytes": 2449236,
+      "sha256": "a3701c5b39bc6ab42908c0164df6fda61e45fa4192f64e51d386fee12f5fc8fb",
+      "sizeBytes": 3181012,
       "tier": "desktop"
     },
     {
@@ -30,8 +30,8 @@
     {
       "role": "feminine_glb",
       "path": "wearables/explorer-field-pants/explorer_field_pants_feminine_desktop.glb",
-      "sha256": "bd211610b553743a74745383b0ea0aa06b754bb918ffe7afb37eee41b70664c3",
-      "sizeBytes": 2449588,
+      "sha256": "8563bd10cb210ca8c899c17e7f55d79f350b93690f66226b70ee46c1f6154b9c",
+      "sizeBytes": 3181236,
       "tier": "desktop"
     },
     {
@@ -58,8 +58,8 @@
     {
       "role": "masculine_glb",
       "path": "wearables/explorer-field-pants/explorer_field_pants_masculine_mobile.glb",
-      "sha256": "0c2cab94ba82e4a8d365fe238159d201f86b4b18c8af273410771362f37b299b",
-      "sizeBytes": 721416,
+      "sha256": "543aa34ab6868904f5d37033e89367ba165807f09c1344a725a16bf6b8c0ad95",
+      "sizeBytes": 908196,
       "tier": "mobile"
     },
     {
@@ -79,8 +79,8 @@
     {
       "role": "feminine_glb",
       "path": "wearables/explorer-field-pants/explorer_field_pants_feminine_mobile.glb",
-      "sha256": "a80e96eb848d42e97c8050f3eeab81e3bf5d8f4078cede162f774b5c2b4eefeb",
-      "sizeBytes": 721784,
+      "sha256": "5e1b004eda9ee637984b2842c48f529507749f103a509f009fa7fb82be6b8e9d",
+      "sizeBytes": 908584,
       "tier": "mobile"
     },
     {

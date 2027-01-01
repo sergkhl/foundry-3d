@@ -6,6 +6,7 @@ from pathlib import Path
 
 sys.path[:0] = [
     str(Path(__file__).resolve().parent),
+    str(Path(__file__).resolve().parents[2] / "python/avatar_motion_rig"),
     str(Path(__file__).resolve().parents[2] / "python/avatar_rig_kit"),
 ]
 
@@ -18,7 +19,7 @@ from avatar_rig_kit.garment_fitter import clamp_and_normalize_skin_weights
 from patterns import BASES, GARMENTS, TIERS, Form, base_dir, stem
 from pruning import deletion
 from sweep import topology
-from tailor import mannequin, set_weights, transfer
+from tailor import field_flex, field_thigh, mannequin, set_weights, transfer
 from tripo_cut import Surface, footwear, trousers
 from tripo_harness import equip
 
@@ -36,77 +37,157 @@ def settle(b, cut):
     the planes of one foot, then take their union to keep the last symmetric.
     No floor correction is applied to the animation or the skeleton.
     """
-    from avatar_rig_kit.armpit_qa import load_npz_clip_transforms
+    from avatar_motion_rig.anim_rig_qa import compute_joint_fk
+    from avatar_motion_rig.clip_npz import load_clip_npz, resample_clip
 
     points = np.array(cut.points)
-    points[:, 2] -= smooth(60, 159, points[:, 2]) * b.pick(6, 9)
+    depth = points[:, 2]
+    depth -= smooth(60, 159, depth) * b.pick(b.lod(6, 5), 9)
+    # Give each last a heel-strike edge and a toe-off edge. Keep the
+    # bevels at the same angle except at the longer, coarse rear lug.
+    parts = np.asarray(cut.parts)
+    tread = np.unique(depth[parts == "lug"])
+    welt = np.unique(depth[parts == "outsole"])
+
+    def seat_edge(i, target, move_welt=True):
+        edge = (parts == "lug") & (depth == tread[i])
+        if move_welt:
+            edge |= (parts == "outsole") & (depth == welt[i])
+        depth[edge] += target - tread[i]
+
+    heel = -b.pick(103, 94)
+    seat_edge(b.lod(1, 0), heel, move_welt=not b.mobile)
+    if not b.fem:
+        seat_edge(-1, b.lod(130, 128))
     mask = points[:, 1] < 8
     x, y, z = points[mask].T
     toe = toe_bend(b, z)
     planes = []
-    for clip in ("idle", "walk", "run", "jump"):
-        file = base_dir(b.base) / "clips" / (clip + ".npz")
-        poses = load_npz_clip_transforms(file, b.sk, max_frames=10000)
-        with np.load(file) as a:
-            contacts, hips = a["foot_contacts"], a["hips_pos"][:, 1]
-        for i, k in zip(*np.nonzero(contacts), strict=True):
-            side = ["left", "right"][k]
-            m = poses[i][1]
-            row = m[[b.j[side + "Foot"], b.j[side + "Toes"]], 1, :].copy()
-            row[:, 0] *= 1 if k == 0 else -1
-            row[:, 3] = 1000 * (row[:, 3] + hips[i]) - b.hip
-            planes.append(row)
-    foot, tip = np.stack(planes).transpose(1, 0, 2)
+    # A planted sole can dip between keys as the ankle rotates. Use
+    # ground-frame FK so the same fit includes both travel and rotation.
+    for name in ("idle", "walk", "run", "jump", "land"):
+        clip = load_clip_npz(base_dir(b.base) / "clips" / (name + ".npz"))
+        clip = resample_clip(clip, 32 if name in ("walk", "run") else 2)
+        positions, rotations = compute_joint_fk(clip, b.sk)
+        for k, side in enumerate(("left", "right")):
+            planted = clip.foot_contacts[:, k]
+            pair = []
+            for joint in (side + "Foot", side + "Toes"):
+                axis = rotations[joint][planted, 1]
+                offset = 1000 * positions[joint][planted, 1] - axis @ b.joint[joint]
+                axis[:, 0] *= 1 if k == 0 else -1
+                pair.append(np.column_stack((axis, offset)))
+            planes.append(np.stack(pair))
+    foot, tip = np.concatenate(planes, axis=1)
     mat = foot[:, None, :] * (1 - toe[None, :, None]) + tip[:, None, :] * toe[None, :, None]
     floor = mat[:, :, 0] * abs(x) + mat[:, :, 2] * z + mat[:, :, 3]
-    support = ((0.12 - floor) / mat[:, :, 1]).max(0)
+    support = ((0.04 - floor) / mat[:, :, 1]).max(0)
+    # Keep a continuous rocker across the lugs, even when the contact
+    # samples skip one. The inner toe rises slightly with the toe-out.
+    lugs = parts[mask] == "lug"
+    tip_z = z[lugs].max()
+    rise = b.lod(1.44, b.pick(2.56, 0.65)) + 0.0025 * (190 - abs(x))
+    spring = smooth(tip_z - b.lod(38, 22), tip_z, z) * rise
+    profile = np.maximum((heel - z) * 0.19, spring)
+    support[lugs] = np.maximum(support[lugs], profile[lugs])
     points[mask, 1] = np.maximum(y - 0.52, support)
     cut.points = list(points)
 
 
+# Local skin paint for the first courses beneath the rigid fittings.
+# The left leg carries the sling and the right passes under its anchor.
+# Each stroke gives panel, row, starting column and changes in 1/10000
+# of a femur weight. These are sewing coordinates before UV splitting.
+# The lateral strokes follow the Body transfer. The inside edges
+# leave room for the sling and its keeper in a deep bend. Both the
+# transported face normals and the smooth normals constrain this fit.
+RISE_PAINT = {
+    ("masculine", "desktop"): (
+        ("seat", 0, 17, [542, -436, -589, 0, 0, 0, 668]),
+        ("left", 0, 8, [82, 1301, 2408, 1851, 762, 465, 749, 587, 205, 0, -495, -374]),
+        ("left", 1, 8, [305, 2037, 2797, 2220, 365, -188, -238, -129, -130, 0, -446, 12, 207, 130, 30]),
+        ("left", 2, 8, [444, 1995, 2797, 2798, 776, 214, 0, 48, 81, 80, -79, 13, 270, 359, 126, 5]),
+        ("left", 3, 8, [24, 121, 213, 153]),
+        ("right", 0, 8, [82, 1304, 2413, 2131, 1296, 442, 72, 12, 587, 318, -952, -857]),
+        ("right", 1, 8, [310, 2037, 2797, 2797, 1732, 595, 0, 0, 0, 425, -1103, -1074, 148, 130, 31]),
+        ("right", 2, 8, [449, 1996, 2797, 2472, 1201, 238, 0, 85, 87, 87, -253, -832, 165, 351, 126, 5]),
+        ("right", 3, 8, [16, 138, 90, 178]),
+    ),
+    ("masculine", "mobile"): (
+        ("seat", 0, 10, [524, -595]),
+        ("left", 0, 7, [51, 508, 666, 471, -143]),
+        ("left", 1, 5, [961, 2797, 845, -223, 465, 558, -154, 184, 248, 5]),
+        ("right", 0, 5, [339, 1924, 1486, 645, 816, 358, -1531]),
+        ("right", 1, 5, [994, 2797, 1646, 67, 585, 187, -2281, -493, 281, 5]),
+    ),
+    ("feminine", "desktop"): (
+        ("seat", 0, 16, [281, 245, -579, 0, 0, 0, 0, 411, 386, 172]),
+        ("left", 0, 8, [98, 1299, 2318, 1465, 514, 532, 1082, 1054, 849, 295, -153, -292, 8, 9]),
+        ("left", 1, 8, [361, 2083, 2414, 1871, 282, -41, 0, 0, 98, 129, -78, 33, 247, 337, 167, 5]),
+        ("left", 2, 8, [506, 2045, 2414, 2414, 150, 0, -102, 120, 150, 150, -11, 0, 239, 576, 378, 20]),
+        ("right", 0, 8, [98, 1299, 2328, 2002, 1304, 633, 261, 678, 307, -447, -700, -1203, -697]),
+        (
+            "right",
+            1,
+            8,
+            [361, 2084, 2414, 2414, 1781, 855, 181, 22, 337, -464, -1006, -1476, -577, 330, 168, 5],
+        ),
+        (
+            "right",
+            2,
+            8,
+            [506, 2045, 2414, 2414, 1178, 260, 0, 85, 72, -660, -1490, -1235, -499, 586, 385, 20],
+        ),
+    ),
+    ("feminine", "mobile"): (
+        # Here a single long quad spans the mid-thigh. The two edges
+        # share the load through the cloth below the sling and satchel.
+        ("seat", 0, 9, [644, 421, -573, 0, 0, 274]),
+        ("left", 0, 2, [91, 457, 641, 1172, 1840, 302, 767, 858, 767, 0, 0, 295, 149]),
+        ("left", 1, 3, [456, 875, 2090, 1800, 1538, 351, 794, 826, 0, 1169, 1989, 809, 247]),
+        ("right", 0, 5, [1478, 2664, 1824, 683, 767, 785, -855, -515, 0, 120]),
+        ("right", 1, 3, [588, 1141, 2431, 3800, 2796, 1040, 1229, 704, -1496, -393, 1734, 771, 244]),
+    ),
+}
+
+
+def paint_thigh(layer, strokes, **panels):
+    for panel, row, column, changes in strokes:
+        ids = panels[panel][row, column : column + len(changes)]
+        if len(ids) != len(changes):
+            raise ValueError(f"Field skin paint exceeds {panel} row {row}")
+        layer[ids] = np.clip(layer[ids] + np.asarray(changes) / 10000, 0, 1)
+
+
 def weights(b, item, parts, p, initial):
-    """Preserve the transferred limb fields and tailor them at flexion zones."""
+    """Preserve the transferred ankle and tailor the leg at flexion zones."""
     x, y, z = p.T
-    ax = abs(x)
     w = np.zeros_like(initial)
-    length = b.hip - b.knee
-    behind = smooth(-0.13, 0.12, (-z - 12 - 0.32 * (ax - b.joint["leftLowerLeg"][0])) / length)
-    reach = length * (0.16 + 0.50 * behind)
-    flex = smooth(-reach, reach, b.knee - y)
-    medial = smooth(0.24, 0.025, ax / length)
-    thigh = smooth(0.229 + 0.117 * medial, 0.804 + 0.021 * medial, (b.hip - y) / length)
-    thigh *= 1 - 0.18 * smooth(225, 120, b.hip - y) * smooth(-55, 55, z)
-    # The forward hip crease shortens markedly on the high-stride poses.
-    # Start the transition above the saddle and roll the last part of
-    # the bend onto the thigh where the fabric is free of the equipment.
-    front = np.interp(
-        (b.hip - y) / length,
-        [0.12, 0.22, 0.38, 0.51, 0.66, 0.78, 0.90],
-        [0, 0.065, 0.239, 0.397, 0.648, 0.948, 1],
-    )
-    thigh += (front - thigh) * smooth(-112, 47, z)
+    if item == "field-pants":
+        thigh = field_thigh(b, p)
+        flex = field_flex(b, p)
+        seat = np.flatnonzero(parts == "seat").reshape(-1, b.lod(40, 24))
+        left, right = np.flatnonzero(parts == "leg").reshape(2, -1, b.lod(26, 16))
+        paint_thigh(thigh, RISE_PAINT[b.base, b.tier], seat=seat, left=left, right=right)
     for side, sgn in [("left", 1), ("right", -1)]:
         upper, lower, foot, toes = [b.j[side + k] for k in ("UpperLeg", "LowerLeg", "Foot", "Toes")]
         use = x * sgn > 0
-        if item == "boots":
-            # Use the same knee field as the tucked cuff and retain the
-            # ankle bend below the hem. The sole hinges around the toe joint.
-            shin = smooth(45, 150, y - 0.157 * (z + 38))
-            toes_w = toe_bend(b, z) * (1 - smooth(28, 76, y))
-            w[use, upper] = (shin * (1 - flex))[use]
-            w[use, lower] = (shin * flex)[use]
-            w[use, foot] = ((1 - shin) * (1 - toes_w))[use]
-            w[use, toes] = ((1 - shin) * toes_w)[use]
-            amount = 0.11 * smooth(40, 82, y) * (1 - smooth(116, 146, y)) + 0.055 * smooth(195, 278, y)
-        else:
+        if item == "field-pants":
             use &= np.isin(parts, ["leg", "seat"])
             w[use, b.j["hips"]] = 1 - thigh[use]
             w[use, upper] = (thigh * (1 - flex))[use]
             w[use, lower] = (thigh * flex)[use]
-            amount = 0.035 * (1 - smooth(b.hip - 210, b.hip - 140, y)) * smooth(155, 245, y)
-        # Limit transfer to the limb being covered. The opposite leg and
-        # the open back of the waistband are close in the nearest-face solve.
-        cols = [upper, lower, foot, toes] if item == "boots" else [b.j["hips"], upper, lower]
+            continue
+
+        # Pin the shaft, binding and buckles to the shin. Only blend
+        # transferred ankle weights below the cuff, retaining the toe hinge.
+        shin = smooth(45, 150, y - 0.157 * (z + 38))
+        toes_w = toe_bend(b, z) * (1 - smooth(28, 76, y))
+        w[use, lower] = shin[use]
+        w[use, foot] = ((1 - shin) * (1 - toes_w))[use]
+        w[use, toes] = ((1 - shin) * toes_w)[use]
+        amount = 0.11 * smooth(40, 82, y) * (1 - smooth(116, 146, y))
+        cols = [lower, foot, toes]
         available = initial[use][:, cols]
         total = available.sum(1, keepdims=True)
         k = amount[use, None] * (total > 0.01)

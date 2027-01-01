@@ -139,7 +139,9 @@ def main():
         elif step == "bake":
             worker("tripo_capture", work, step)
         elif step in ("draft", "source", "sidecars"):
-            worker("tripo_fit", work, step)
+            worker("tripo_fit", work, step, "boots")
+            # The final sling fit also bakes the matching harness cage.
+            worker("sling_fit", work, step)
             if step == "source":
                 worker("source_check", work / "sources", *ITEMS)
         elif step == "project":

@@ -24,7 +24,7 @@ from avatar_rig_kit.garment_fitter import clamp_and_normalize_skin_weights
 from patterns import BASES, GARMENTS, TIERS, Form, Pattern, stem
 from sweep import topology, tree
 from tailor import mannequin, mesh_object, set_weights, transfer
-from tripo_fit import draft_file, fit, fitted_cage, measurements, parts_for, sidecars
+from tripo_fit import draft_file, fit, fitted_cage, measurements, paint_thigh, parts_for, sidecars
 from tripo_harness import FABRIC
 
 ITEM = "field-pants"
@@ -202,6 +202,41 @@ def tighten(cut, b, cloth, old, top):
     return np.array(rows), np.array(strip), t
 
 
+# Ease the four leather rails and the keeper after projection. The
+# inside edge has a shorter path at the front hip crease. Keep the
+# rear wrap, both belt anchors and the rigid equipment on their binds.
+WRAP_PAINT = {
+    ("masculine", "desktop"): (
+        ("sling", 0, 13, [-14, 0, -27, -91, -53, 0, 0, 0, 0, -5, -92, -130, -70]),
+        ("sling", 1, 12, [253, 0, 0, 0, 0, 47, 0, 0, 45]),
+        ("sling", 2, 9, [245, 0, 103, 428, 64, 41, 0, 4, 112, 67, 24, 27, 0, 30]),
+        ("sling", 3, 6, [156, 0, 0, 21, 0, 0, 123, 0, 0, 0, -6]),
+    ),
+    ("masculine", "mobile"): (
+        ("sling", 0, 8, [-10, 0, 0, -90, 0, -72]),
+        ("sling", 1, 9, [293, 797, 834, 897, 0, 164, 46]),
+        ("sling", 2, 9, [205, 599, 666, 430]),
+        ("sling", 3, 4, [28, 0, 0, 0, 0, 0, 0, 0, 110, 0, 63]),
+        ("stay", 8, 0, [298]),
+        ("stay", 9, 3, [84]),
+    ),
+    ("feminine", "desktop"): (
+        ("sling", 0, 8, [876, 0, 0, 0, -75, -98, 0, -42, 0, 0, 0, 0, 0, 0, -75, -171, -187]),
+        ("sling", 1, 13, [167, 0, 0, 0, 0, 9, 0, 173, 346, 119, 11]),
+        ("sling", 2, 8, [99, 17, 0, 0, 0, 25, 54, 0, 0, 29, 31, 0, 0, 0, 0, 92]),
+        ("sling", 3, 7, [91, 1291, 238, 0, 0, 0, 0, -65, -114]),
+    ),
+    ("feminine", "mobile"): (
+        ("sling", 0, 4, [498, 0, 0, -60, 0, -149, 0, -51]),
+        ("sling", 1, 7, [93, 366, 459, 1134, 1046, 733, 0, 195, 48]),
+        ("sling", 2, 7, [50, 247, 452, 884, 885, 440, 0, 114]),
+        ("sling", 3, 4, [636, 0, 0, 0, 0, -108, 0, 0, 136, 0, 0, 0, 0, -217]),
+        ("stay", 8, 0, [553, 0, 0, 76]),
+        ("stay", 9, 1, [-76, -97, 51]),
+    ),
+}
+
+
 def component_weights(b, cut, fabric, points, faces, weights, rails, tab, t):
     """Project from the finished, skinned trousers, never the bare Body."""
     names = b.sk.names
@@ -230,6 +265,7 @@ def component_weights(b, cut, fabric, points, faces, weights, rails, tab, t):
         field += 0.010 * np.exp(-(((np.linspace(0, 1, len(field)) - 0.675) / 0.154) ** 2))
         field[0] = 0
         layer[pair] = field[:, None]
+    paint_thigh(layer, WRAP_PAINT[b.base, b.tier], sling=sling, stay=keeper)
     out = np.zeros((len(cut.points), len(names)))
     out[:start] = weights[:start]
     out[start:, thigh] = layer

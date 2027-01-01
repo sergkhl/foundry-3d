@@ -1765,7 +1765,7 @@ function plateCoverage(model, p, tint, size) {
 function checkWardrobeMaps(model, p, id, tint, size, decoded) {
   const material = model.gltf.materials[p.material];
   const color = model.image(material.pbrMetallicRoughness.baseColorTexture);
-  validateLdrTexture(model.file + ' albedo', size, size, { color: true, etc1s: id === 'explorer-helmet' || id === 'explorer-field-pants', bytes: color });
+  validateLdrTexture(model.file + ' albedo', size, size, { color: true, etc1s: id === 'explorer-helmet', bytes: color });
   for (const map of [material.normalTexture, material.pbrMetallicRoughness.metallicRoughnessTexture]) {
     validateLdrTexture(model.file + ' PBR',size,size,{ bytes: model.image(map) });
   }

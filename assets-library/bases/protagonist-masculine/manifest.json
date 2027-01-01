@@ -24,15 +24,15 @@
     {
       "role": "runtime_glb",
       "path": "bases/protagonist-masculine/protagonist_masculine_desktop.glb",
-      "sha256": "ce2af3c09ccde13836ea72795adf48d509a5ee8b82eb13070e6c5a7cc044b3fd",
-      "sizeBytes": 6565628,
+      "sha256": "edc4542477689717adb0251277034188fe47e5fdb143898a9fd2e8f8d68ac690",
+      "sizeBytes": 6543220,
       "tier": "desktop"
     },
     {
       "role": "runtime_glb",
       "path": "bases/protagonist-masculine/protagonist_masculine_mobile.glb",
-      "sha256": "3a8b4bc49cb7515d6953d47b39a30ea3d94b0c411889f55bd0fb20e75bc4ef6a",
-      "sizeBytes": 3174456,
+      "sha256": "a6cc554b0d7809ca049de08dd5ff99f0397bd3188773196d3be5907f58041c1e",
+      "sizeBytes": 3152048,
       "tier": "mobile"
     },
     {
@@ -101,15 +101,15 @@
     {
       "role": "walk_npz",
       "path": "bases/protagonist-masculine/clips/walk.npz",
-      "sha256": "e32afcb537c2f663e19a6685be866baa76f06a9a79220a5eff8adcbb77ea6899",
-      "sizeBytes": 22448,
+      "sha256": "5d4abf9f4b7f411da5322ed8f8201f47c05fb33b6d366d65e2988a81f78acbc1",
+      "sizeBytes": 23083,
       "tier": "shared"
     },
     {
       "role": "run_npz",
       "path": "bases/protagonist-masculine/clips/run.npz",
-      "sha256": "1bdcf5a12d6ddec1c71ea2987ea0db3187d060050d7ccef1b6d2bd6d3fbb32d5",
-      "sizeBytes": 58863,
+      "sha256": "40f13b7f51bcafa9f0b0991d1311035116febf7cf7e8c20f78750f2c2ae9d449",
+      "sizeBytes": 26056,
       "tier": "shared"
     },
     {

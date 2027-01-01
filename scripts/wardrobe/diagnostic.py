@@ -31,7 +31,7 @@ OUTFITS = {
 }
 HAIR = {"masculine": "hair_swept_part", "feminine": "hair_feathered_layers"}
 VIEWS = ("Front", "Three-quarter", "Rear", "Side")
-STILLS = ("idle:f0", "walk:f13", "run:f36")
+STILLS = ("idle:f0", "walk:f13", "run:f15")
 GROUPS = (*BASES[:2], "closeup", "gear")
 FILENAMES = {
     "masculine": "wave3_wardrobe_masculine",

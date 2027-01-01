@@ -226,7 +226,7 @@ def test_projection_indices_skin_and_outfit_budget(synced, base, tier):
             check_ldr(
                 image_bytes(garment, index),
                 linear=index != 0,
-                etc1s=item == "explorer-field-pants" and index == 0,
+                etc1s=False,
             )
         check_ldr((LIBRARY / fit["tintMask"]).read_bytes(), linear=True)
     if tier == "desktop":
@@ -551,8 +551,7 @@ def test_feminine_waist_clearance_in_stride(synced, tier):
     pants, pw, pf = waist("field-pants")
     for item in ("tshirt", "tech-jacket"):
         top, tw, tf = waist(item)
-        for label in ("run:f36", "run:f64"):
-            pose = frames[label]
+        for label, pose in frames.items():
             inner = skin_vertices(pants, pw, pose)
             outer = skin_vertices(top, tw, pose)
             assert check_bvh_intersections(outer, tf, inner, pf) == 0, (label, item, tier)
@@ -703,7 +702,7 @@ def test_long_hair_clears_fitted_shoulder_and_back_plates(synced, tier, monkeypa
         for style, tuck, frame in (
             ("hair_feathered_layers", None, "idle:f0"),
             ("hair_feathered_layers", "goggleTuck", "walk:f13"),
-            ("hair_coily_locs", "hatTuck", "run:f36"),
+            ("hair_coily_locs", "hatTuck", "run:f15"),
             ("hair_coily_locs", None, "idle_happy:f77"),
         ):
             hair = read_glb(wearables / "protagonist-hair" / f"{style}_{tier}.glb")
@@ -833,6 +832,9 @@ def test_field_pbr_tint_and_source_identity(synced, item, tier, monkeypatch):
 def test_paired_boot_winding_and_planted_contact(synced, base, tier, monkeypatch):
     """Test each side with recorded pelvis travel and actual stance flags."""
     monkeypatch.syspath_prepend(str(ROOT / "scripts/wardrobe"))
+    monkeypatch.syspath_prepend(str(ROOT / "python/avatar_motion_rig"))
+    from avatar_motion_rig.anim_rig_qa import compute_sole_clearances
+    from avatar_motion_rig.clip_npz import load_clip_npz, resample_clip
     from sweep import topology
 
     m = synced["explorer-boots"]["metadata"]
@@ -869,6 +871,13 @@ def test_paired_boot_winding_and_planted_contact(synced, base, tier, monkeypatch
             side = sole & (v[:, 0] * (1 if j == 0 else -1) > 0)
             height = skin_vertices(v[side], w[side], poses[i][1])[:, 1].min() + travel[i]
             assert 0 <= height < 0.002, (base, tier, clip, i, j, height)
+        if clip in ("walk", "run"):
+            # Toe-off and heel strike can bottom out between planted keys.
+            dense = resample_clip(load_clip_npz(path), 8)
+            gaps = compute_sole_clearances(dense, sk, v, w)
+            planted = gaps[dense.foot_contacts]
+            assert gaps.min() >= 0, (base, tier, clip, gaps.min())
+            assert planted.max() < 0.002, (base, tier, clip, planted.max())
 
 
 @pytest.mark.parametrize("base", BASES)
@@ -908,14 +917,17 @@ def test_field_harness_bind_and_cuff_clearance(synced, base, tier, monkeypatch):
     weights = pw[np.unique(pf[strap])]
     np.testing.assert_allclose(weights[:, [hips, thigh]].sum(1), 1.0, atol=1e-6)
     assert weights[:, thigh].max() > 0.3
-    # The highest thigh lift, returning strap and forward ankle bend
-    # happen on different frames from the two published stride views.
-    probes = (("walk", 13), ("run", 20), ("run", 28), ("run", 36), ("run", 56), ("jump", 6), ("land", 6))
-    for clip, frame in probes:
-        pose = load_npz_clip_transforms(folder / "clips" / (clip + ".npz"), sk, max_frames=10000)[frame][1]
+    # Sweep the whole run. The peaks of lift, strap return and ankle
+    # flexion occur at different phases and the native sample rate varies.
+    probes = load_npz_clip_transforms(folder / "clips/run.npz", sk, max_frames=10000)
+    for clip, frame in (("walk", 13), ("jump", 6), ("land", 6)):
+        probes.append(
+            load_npz_clip_transforms(folder / "clips" / (clip + ".npz"), sk, max_frames=10000)[frame]
+        )
+    for label, pose in probes:
         trousers = skin_vertices(p, pw, pose)
         feet = skin_vertices(boots, bw, pose)
-        assert check_bvh_intersections(trousers, pf, feet, bf) == 0, (base, tier, clip, frame)
+        assert check_bvh_intersections(trousers, pf, feet, bf) == 0, (base, tier, label)
         assert check_bvh_intersections(trousers, pf[garment_faces], trousers, pf[~garment_faces]) == 0
         for rest, live, weights, faces in ((boots, feet, bw, bf), (p, trousers, pw, pf)):
             a, b, c = rest[faces].transpose(1, 0, 2)
@@ -924,4 +936,220 @@ def test_field_harness_bind_and_cuff_clearance(synced, base, tier, monkeypatch):
             blend = weights[:, joints][faces].mean(1)
             matrix = (blend @ pose[joints, :3, :3].reshape(-1, 9)).reshape(-1, 3, 3)
             expected = np.einsum("nij,nj->ni", matrix, np.cross(b - a, c - a))
-            assert np.all((expected * np.cross(y - x, z - x)).sum(1) > 0), (base, tier, clip, frame)
+            assert np.all((expected * np.cross(y - x, z - x)).sum(1) > 0), (base, tier, label)
+
+
+@pytest.fixture(scope="module", params=[(base, tier) for base in BASES for tier in TIERS], ids="-".join)
+def field_fit(synced, request):
+    """Decode exactly the streams used by the runtime, including split UV seams."""
+    base, tier = request.param
+    folder = LIBRARY / "bases" / base
+    stem = base.replace("-", "_")
+    rig = read_glb(folder / f"{stem}_{tier}.glb")
+    sk = Skeleton.from_gltf(rig)
+
+    def surface(doc, name):
+        attrs, faces, _ = read_primitive(doc, name)
+        w = unpack_weights(attrs["JOINTS_0"], attrs["WEIGHTS_0"], len(sk.names))
+        return attrs["POSITION"].astype(float), faces, w
+
+    garments = {}
+    for item in ("field-pants", "boots"):
+        m = synced["explorer-" + item]["metadata"]
+        fit = m["fitFiles"][base][tier]
+        garments[item] = (*surface(read_glb(LIBRARY / fit["glb"]), m["cageMesh"]), fit)
+    return base, tier, sk, surface(rig, "Body"), garments
+
+
+@pytest.fixture(scope="module")
+def field_builds(field_fit):
+    """Project the complete Body first, then use each garment's own cut for visibility."""
+    base, tier, sk, (bind, faces, weights), garments = field_fit
+    folder = LIBRARY / "bases" / base
+    basis = read_trait_basis(folder / f"{base.replace('-', '_')}_traits_{tier}.bin")
+    counts = {"protagonist-masculine": (9525, 5217), "protagonist-feminine": (9488, 5183)}
+    builds = {
+        build: {"Body": (basis.apply("Body", bind, {"build": build}), faces, weights)} for build in (-1, 0, 1)
+    }
+    visible = {}
+    for item, (v, f, w, fit) in garments.items():
+        cut = json.loads((LIBRARY / fit["deleteGroup"]).read_text())
+        assert cut["source_vertices"] == len(bind) == counts[base][TIERS.index(tier)]
+        assert cut["source_triangles"] == len(faces)
+        visible[item] = np.delete(faces, cut["triangle_indices"], axis=0)
+        projector = CageProjector(read_cage_bin(LIBRARY / fit["cage"]), bind, faces, v)
+        # UV splits must follow the same bones and cage or the seam opens under load.
+        _, first, inverse = np.unique(v, axis=0, return_index=True, return_inverse=True)
+        seam = first[inverse]
+        np.testing.assert_array_equal(w, w[seam])
+        for surfaces in builds.values():
+            projected = projector.project(surfaces["Body"][0])
+            np.testing.assert_allclose(projected, projected[seam], atol=1e-6, rtol=0)
+            surfaces[item] = (projected, f, w)
+        np.testing.assert_allclose(builds[0][item][0], v, atol=1e-6)
+    return base, tier, sk, builds, visible
+
+
+def _field_stride(sk, side, hip, knee):
+    from avatar_rig_kit._weights import _rotation
+
+    rotations = np.tile(np.eye(3), (len(sk.names), 1, 1))
+    for leg in ("left", "right"):
+        rotations[sk.names.index(leg + "UpperLeg")] = _rotation("X", -hip if leg == side else 15)
+        rotations[sk.names.index(leg + "LowerLeg")] = _rotation("X", knee if leg == side else 15)
+    return sk.transforms(rotations)
+
+
+def _front_hip_mean(pants, faces, hips, sign):
+    """Integrate the linear hip field over the actual cloth in the 50 mm band."""
+    # A coarse panel can have just one row in the band. Clip the crossing
+    # triangles as well, carrying the skin weight along each cut edge.
+    x, y, z = pants[faces].transpose(2, 0, 1)
+    use = (sign * x > 0).all(1) & (y.min(1) < 0.70) & (y.max(1) > 0.65) & (z.max(1) > 0.01)
+    weighted = area = 0.0
+    for points in np.column_stack((pants, hips))[faces[use]]:
+        polygon = list(points)
+        for axis, bound, direction in ((1, 0.65, 1), (1, 0.70, -1), (2, 0.01, 1)):
+            clipped = []
+            for i, end in enumerate(polygon):
+                start = polygon[i - 1]
+                a = direction * (start[axis] - bound)
+                b = direction * (end[axis] - bound)
+                if (a >= 0) != (b >= 0):
+                    clipped.append(start + (end - start) * (a / (a - b)))
+                if b >= 0:
+                    clipped.append(end)
+            polygon = clipped
+        for i in range(2, len(polygon)):
+            p, q, r = polygon[0], polygon[i - 1], polygon[i]
+            size = np.linalg.norm(np.cross((q - p)[:3], (r - p)[:3])) / 2
+            area += size
+            weighted += size * (p[3] + q[3] + r[3]) / 3
+    assert area > 0
+    return weighted / area
+
+
+def _field_edges(faces):
+    return np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+
+
+def test_field_leg_weights(field_fit):
+    base, tier, sk, _, garments = field_fit
+    pants, faces, pw, _ = garments["field-pants"]
+    x, y, z = pants.T
+    hips = pw[:, sk.names.index("hips")]
+    assert not hips[y < 0.63].any()
+    assert hips[y <= 0.67].max() <= 0.03
+    edges = _field_edges(faces)
+    for height, limit in ((0.63, 0.0), (0.67, 0.03)):
+        i, j = edges[(y[edges].min(1) <= height) & (y[edges].max(1) > height)].T
+        t = (height - y[i]) / (y[j] - y[i])
+        assert (hips[i] + t * (hips[j] - hips[i])).max() <= limit, (base, tier, height)
+    for side, sign in (("left", 1), ("right", -1)):
+        tag = (base, tier, side)
+        upper, lower = (sk.names.index(side + joint) for joint in ("UpperLeg", "LowerLeg"))
+        leg = sign * x > 0
+        front = leg & (z > 0.01) & (y >= 0.65) & (y < 0.70)
+        assert front.any() and hips[front].mean() <= 0.05, tag
+        assert _front_hip_mean(pants, faces, hips, sign) <= 0.05, tag
+        knee = sk.rest[lower, 1, 3]
+        rear = leg & (z < -0.01)
+        assert pw[rear & (y > knee + 0.1001), lower].max() == 0, tag
+        assert pw[rear & (y < knee - 0.1001), upper].max() == 0, tag
+
+
+def test_field_boot_shaft_weights(field_fit):
+    base, tier, sk, _, garments = field_fit
+    boots, _, bw, _ = garments["boots"]
+    x, y, z = boots.T
+    for side, sign in (("left", 1), ("right", -1)):
+        tag = (base, tier, side)
+        upper, lower = (sk.names.index(side + joint) for joint in ("UpperLeg", "LowerLeg"))
+        shaft = (sign * x > 0) & (y >= 0.30) & (y < 0.45)
+        rear = shaft & (z < -0.01)
+        assert rear.any() and bw[rear, upper].mean() <= 0.03, tag
+        assert bw[shaft, lower].min() >= 0.97, tag
+        assert bw[(sign * x > 0) & (y <= 0.45), upper].max() <= 0.03, tag
+
+
+def _thigh_profile(surface, pose, upper, sign):
+    """Intersect posed edges at fixed material heights to avoid LOD and seam bias."""
+    rest, faces, w = surface
+    live = skin_vertices(rest, w, pose)
+    # Measure depth normal to the rotated femur. World Z foreshortens even a rigid leg.
+    femur = pose[upper]
+    local = (live - femur[:3, 3]) @ femur[:3, :3]
+    edges = _field_edges(faces)
+    edges = edges[(sign * rest[edges, 0] > 0).all(axis=1)]
+    low, high = rest[edges, 1].min(1), rest[edges, 1].max(1)
+    # Isolate the thigh before cutting the live surface so a bent limb
+    # elsewhere in the same plane cannot inflate the measured thickness.
+    thigh = edges[(low < 0.77) & (high > 0.57)]
+    live_low, live_high = local[thigh, 1].min(1), local[thigh, 1].max(1)
+    stations = np.arange(540, 721, 5)
+    front, lags, thickness = [], [], []
+    for mm in np.union1d(stations, np.arange(650, 701)):
+        height = mm / 1000
+        i, j = edges[(low <= height) & (height < high)].T
+        t = ((height - rest[i, 1]) / (rest[j, 1] - rest[i, 1]))[:, None]
+        section = local[i] + t * (local[j] - local[i])
+        outer = section[section[:, 2].argmax()]
+        if mm % 5 == 0:
+            front.append(femur[:3, :3] @ outer + femur[:3, 3])
+        if 650 <= mm <= 700:
+            bind = rest[i] + t * (rest[j] - rest[i])
+            # A neighbouring face can replace the original silhouette in motion.
+            # Check both the visible outline and the original material point.
+            tip = bind[:, 2].argmax()
+            for point in (outer, section[tip]):
+                lags.append(np.linalg.norm(point[1:] - bind[tip, 1:]))
+            # Track the same fabric and also slice the deformed mesh
+            # perpendicular to the femur. Fabric can slide along the leg.
+            a, b = local[thigh[(live_low <= height) & (height < live_high)]].transpose(1, 0, 2)
+            u = (height - a[:, 1]) / (b[:, 1] - a[:, 1])
+            depth = a[:, 2] + u * (b[:, 2] - a[:, 2])
+            lags.append(abs(depth.max() - bind[tip, 2]))
+            thickness.append(min(np.ptp(section[:, 2]), np.ptp(depth)) / np.ptp(bind[:, 2]))
+    # Check both the least-squares slope of all 37 slices and the end-to-end chord.
+    slope = (stations - stations.mean()) @ np.array(front)
+    chord = front[-1] - front[0]
+    _, dy, dz = np.stack((slope, chord)).T
+    return np.degrees(np.arctan2(-dz, dy)), max(lags), min(thickness)
+
+
+@pytest.mark.parametrize("hip,knee", [(30, 15), (45, 60)])
+def test_field_thigh_silhouette(field_builds, hip, knee):
+    base, tier, sk, builds, _ = field_builds
+    for side, sign in (("left", 1), ("right", -1)):
+        pose = _field_stride(sk, side, hip, knee)
+        upper = sk.names.index(side + "UpperLeg")
+        for build, surfaces in builds.items():
+            reference, _, _ = _thigh_profile(surfaces["Body"], pose, upper, sign)
+            angle, lag, thickness = _thigh_profile(surfaces["field-pants"], pose, upper, sign)
+            tag = (base, tier, build, side, hip, knee, reference, angle, lag, thickness)
+            assert np.max(abs(angle - reference)) <= 6, tag
+            assert lag < 0.018, tag
+            assert thickness >= 0.88, tag
+
+
+def test_field_visible_body_clearance(field_builds):
+    base, tier, sk, builds, visible = field_builds
+    folder = LIBRARY / "bases" / base
+    poses = {"rest": np.tile(np.eye(4), (len(sk.names), 1, 1))}
+    for side in ("left", "right"):
+        for hip, knee in ((30, 15), (45, 60), (55, 95)):
+            poses[side, hip, knee] = _field_stride(sk, side, hip, knee)
+    for clip in ("walk", "run", "jump"):
+        poses.update(load_npz_clip_transforms(folder / "clips" / (clip + ".npz"), sk, max_frames=10000))
+    for build, surfaces in builds.items():
+        body, _, weights = surfaces["Body"]
+        for label, pose in poses.items():
+            q = skin_vertices(body, weights, pose)
+            live = {}
+            for item, skin in visible.items():
+                v, f, w = surfaces[item]
+                p = skin_vertices(v, w, pose)
+                assert check_bvh_intersections(p, f, q, skin) == 0, (item, base, tier, build, label)
+                live[item] = (p, f)
+            hits = check_bvh_intersections(*live["field-pants"], *live["boots"])
+            assert hits == 0, (base, tier, build, label, hits)

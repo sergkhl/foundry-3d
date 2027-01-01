@@ -94,13 +94,18 @@ Pass a preset name directly or override fields of the immutable
 
 | Preset | Walk | Run | Fit |
 | --- | ---: | ---: | --- |
-| `human` (default) | 1.85 | 5.00 | General athletic stride |
-| `explorer` | 1.85 | 5.00 | Wider boots and jacket cuffs |
+| `human` (default) | 1.80 | 5.05 | General athletic stride |
+| `explorer` | 1.76 | 5.10 | Wider boots and jacket cuffs |
 | `scholar` | 1.81 | 4.85 | Extra elbow and wrist clearance for a coat |
 
-The cycle has an even number of intervals at the requested `fps` (default
-30). The last pose repeats the first one stride ahead. Count contacts on
-`foot_contacts[:-1]`. The in-place hips retain vertical bounce and
+The cycle has an even number of intervals at the requested `fps` (30 for
+walk and 60 for run by default). The last pose repeats the first one stride
+ahead. Count contacts on `foot_contacts[:-1]`. Walk starts at left heel strike.
+Run starts in late flight. At 60 Hz the explorer and scholar land on frame 3
+and finish left support on frame 10. The human preset lands on frame 2.
+This aligns the planted feet during a gait change at cycle phases 0.11 to
+0.245 and 0.61 to 0.745.
+The in-place hips retain vertical bounce and
 `root_pos` carries lateral weight transfer and forward travel. Metadata
 includes `preset`, `arm_mode`, `root_motion`, `stride_m` and `stride_speed_mps`.
 Loaded soles are fitted to the mesh with a small height allowance for
@@ -116,6 +121,43 @@ than 5 mm of accumulated plant slide and nonnegative floor clearance.
 Set `ground_substeps=4` to check the floor at quarter-frame intervals.
 Contact counts and collisions remain on whole frames. All loops must
 close within 0.5 deg and 2 mm.
+
+### Check the released meshes
+
+Pass `rig=` to `qa_clip` for anatomical measurements. The bind bend can add
+several degrees to the lower leg's local rotation. Each leg must extend to
+13 deg or less in single support and land at 25 deg or less. Its shin must
+reach at least 8 deg forward of vertical. The hips must rise to within
+15 mm of rest height in each stance. A wire-only check cannot certify these
+angles. Blender `run_qa` measures them on the evaluated bones.
+
+`ground_stride` accepts a sequence of (skeleton, vertices, dense weights)
+triples, one per receiving mesh. It fits one closed stride to all tiers at
+32x without changing the sample rate or net travel. Verify each mesh
+after fitting, including horizontal skate.
+
+```python
+from avatar_motion_rig import ground_stride, save_clip_npz
+from avatar_motion_rig.anim_rig_qa import verify_clip_grounding
+
+tiers = [desktop_geometry, mobile_geometry]
+fitted = ground_stride(clip, tiers)
+for geometry in tiers:
+    for steps in (8, 32):
+        report = verify_clip_grounding(
+            fitted, *geometry, substeps=steps, strict_walk=True, strict_lean=True
+        )
+        if not report["ok"]:
+            raise ValueError(report["checks"])
+save_clip_npz(output_path, fitted)
+```
+
+The CLI accepts `--glb model.glb --clip walk.npz --substeps 32 --strict-walk
+--strict-lean`. Strict walk checks require stance extension to 12 deg or
+less, landing at 22 deg or less, forward shin reach at touchdown of at least
+10 deg and a minimum stance drop of at most 10 mm. Mean and peak drop
+must stay below 30 mm and 60 mm. Strict chest lean bounds are 4 to 9 deg
+for walk and 12 to 18 deg for run.
 
 ## Bake a Kimodo stride
 

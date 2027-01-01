@@ -94,6 +94,47 @@ def transfer(body, p, names):
     return obj, w, unit(n)
 
 
+def field_thigh(b, points):
+    """Pelvis to femur along the sewn rise, in the Y-up draft frame (mm)."""
+    x, y, z = points.T
+    length = b.hip - b.knee
+    t = (b.hip - y) / length
+    offset = abs(x) / length
+    medial = smooth(0.21, 0.027, offset)
+    # Keep the supported seat and inner seam still under the belt. The
+    # hanging cloth below the sling clears the pelvis at 58% of the femur.
+    seat = smooth(0.229 + 0.117 * medial, 0.804 + 0.021 * medial, t)
+    fly = np.interp(t, [0.12, 0.22, 0.38, 0.51], [0, 0.065, 0.239, 0.397])
+    seat += (fly - seat) * smooth(-112, 47, z)
+    seat += (1 - seat) * smooth(0.489, 0.583, t)
+    # Let the back follow the hamstring below the seat. Taper toward
+    # the inseam and outer sling so neither edge rolls under in a tuck.
+    hamstring = smooth(-50, -96, z) * smooth(0.07, 0.17, offset) * smooth(0.40, 0.26, offset)
+    seat += 0.4 * (1 - seat) * smooth(0.42, 0.58, t) * hamstring
+
+    # Follow the Body's front crease, rolling off the medial seam. A
+    # nearest-face transfer across that seam can pick the opposite leg.
+    front = np.interp(
+        t,
+        [0.12, 0.22, 0.304, 0.396, 0.429, 0.491, 0.508, 0.556],
+        [0, 0.065, 0.163, 0.455, 0.553, 0.837, 0.887, 1],
+    )
+    release = smooth(7, 85, z) * smooth(0.034, 0.16, offset)
+    return seat + np.maximum(0, front - seat) * release
+
+
+def field_flex(b, points):
+    """Shin share of the knee bend in the Y-up draft frame (mm)."""
+    x, y, z = points.T
+    h = y - b.knee
+    behind = smooth(12, -54, z + 12 + 0.27 * (abs(x) - b.joint["leftLowerLeg"][0]))
+    front = smooth(-62, 62, -h)
+    # A cubic on the compressed side folds the central faces back through
+    # one another in a deep tuck. Spread the load evenly across the hollow.
+    rear = np.clip(0.5 - h / b.pick(200, 186), 0, 1)
+    return front + (rear - front) * behind
+
+
 def regularize(p, b, transferred):
     w = transferred.copy()
     parts = np.asarray(p.parts)
@@ -174,21 +215,25 @@ def regularize(p, b, transferred):
             np.isin(parts, ["collar", "flange", "louvre"]) | ((ax < 0.01) & (y > b.ay - 175)),
             {"upperChest": 1},
         )
-    for side, sign in [("left", 1), ("right", -1)]:
-        on_side = x * sign > 0
-        leg = np.isin(parts, ["seat", "trouser", "sling", "saddle"]) & on_side
-        # The inseam stays on the pelvis until the two thighs separate.
-        # Spread the posterior compression well above and below the patella.
+    field = p.item in ("field-pants", "boots")
+    if field:
+        thigh = field_thigh(b, v)
+        flex = field_flex(b, v)
+    else:
+        # Keep the pressure suit's existing spread under its rigid plates.
         length = b.hip - b.knee
         behind = smooth(-0.13, 0.12, (-z - 12 - 0.32 * (ax - b.joint["leftLowerLeg"][0])) / length)
         reach = length * (0.16 + 0.50 * behind)
         flex = smooth(-reach, reach, b.knee - y)
         medial = smooth(0.24, 0.025, ax / length)
         thigh = smooth(0.075 + 0.25 * medial, 0.605 + 0.17 * medial, (b.hip - y) / length)
+    for side, sign in [("left", 1), ("right", -1)]:
+        on_side = x * sign > 0
+        leg = np.isin(parts, ["seat", "trouser", "sling", "saddle"]) & on_side
         replace(
             leg,
             {"hips": 1 - thigh, side + "UpperLeg": thigh * (1 - flex), side + "LowerLeg": thigh * flex},
-            0.94 * (1 - smooth(b.hip - 70, b.hip + 5, y)),
+            1 if field else 0.94 * (1 - smooth(b.hip - 70, b.hip + 5, y)),
         )
         if p.item == "ceramic-suit":
             replace(parts == "seat", {"hips": 1}, smooth(b.hip - 109, b.hip - 70, y))
@@ -198,8 +243,10 @@ def regularize(p, b, transferred):
         replace(case, {"hips": 0.65, side + "UpperLeg": 0.35})
         replace((parts == "vial") & on_side, {"hips": 0.8, side + "UpperLeg": 0.2})
         shaft = on_side & np.isin(parts, ["strap", "shaft", "shoe"])
-        shaft_bend = smooth(-reach, reach, b.knee - y)
-        replace(shaft, {side + "UpperLeg": 1 - shaft_bend, side + "LowerLeg": shaft_bend}, 0.84)
+        if p.item == "boots":
+            replace(shaft, {side + "LowerLeg": 1})
+        else:
+            replace(shaft, {side + "UpperLeg": 1 - flex, side + "LowerLeg": flex}, 0.84)
         foot = on_side & np.isin(parts, ["shoe", "tread", "ankle"])
         ankle = smooth(175, 52, y - 0.47 * (z + 60))
         if p.item == "boots":

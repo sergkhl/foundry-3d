@@ -190,26 +190,30 @@ def compute_joint_fk(
     return positions, orientations
 
 
+def _leg_angles(positions) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """Anatomical knee flexion and signed sagittal shin angle (+Z forward, +Y up)."""
+    knees, shins = {}, {}
+    for side in ("left", "right"):
+        names = [side + part for part in ("UpperLeg", "LowerLeg", "Foot")]
+        if not all(name in positions for name in names):
+            raise ValueError(f"Anatomical QA requires the complete {side} leg chain")
+        hip, knee, ankle = (positions[name] for name in names)
+        thigh, shin = knee - hip, ankle - knee
+        for vector in (thigh, shin):
+            if not np.isfinite(vector).all() or np.any(np.linalg.norm(vector, axis=1) < 1e-8):
+                raise ValueError(f"Invalid {side} leg geometry")
+        knees[side] = np.degrees(
+            np.arctan2(np.linalg.norm(np.cross(thigh, shin), axis=1), np.sum(thigh * shin, axis=1))
+        )
+        shins[side] = np.degrees(np.arctan2(shin[:, 2], -shin[:, 1]))
+    return knees, shins
+
+
 def compute_knee_flex_deg(clip: AvatarClip, rig=None) -> dict[str, np.ndarray]:
-    """Compute anatomical 3D knee flexion (with rig) or wire local flexion (clip-only)."""
-    sides = ("left", "right")
+    """Compute anatomical 3D flexion with a rig, or local rotation for a wire-only check."""
     if rig is not None:
-        positions, _ = compute_joint_fk(clip, rig)
-        if all(side + part in positions for side in sides for part in ("UpperLeg", "LowerLeg", "Foot")):
-            result = {}
-            for side in sides:
-                hip = positions[side + "UpperLeg"]
-                knee = positions[side + "LowerLeg"]
-                ankle = positions[side + "Foot"]
-                thigh = knee - hip
-                shin = ankle - knee
-                result[side] = np.degrees(
-                    np.arctan2(
-                        np.linalg.norm(np.cross(thigh, shin), axis=1),
-                        np.sum(thigh * shin, axis=1),
-                    )
-                )
-            return result
+        return _leg_angles(compute_joint_fk(clip, rig)[0])[0]
+    sides = ("left", "right")
     bone_idx = {name: i for i, name in enumerate(clip.bone_names)}
     out = {}
     for side in sides:
@@ -615,8 +619,8 @@ def _locomotion_qa(clip: AvatarClip, checks: dict, metrics: dict) -> None:
     metrics["knee_vel_limit_deg_per_frame"] = limit
     checks["max_knee_vel_deg_per_frame"] = all(k in tracks for k in knees) and speed <= limit + 1e-5
 
-    # A normalized T-pose has straight legs. Blender additionally measures the
-    # actual joint angles on targets with an already bent bind pose.
+    # Keep this wire check independent from the angle between the two
+    # anatomical segments. The target may have a bent bind pose.
     flex = [float(quat_magnitude_deg(tracks[k]).min()) if k in tracks else 0.0 for k in knees]
     metrics["min_knee_flex_deg"] = min(flex)
     if clip.clip_name == "walk":
@@ -656,6 +660,63 @@ def _locomotion_qa(clip: AvatarClip, checks: dict, metrics: dict) -> None:
     checks["fk_chain_activity"] = min(ranges.values()) > 0.01 and metrics["elbow_flips"] == 0
 
 
+def _walk_posture_qa(clip, checks, metrics, flex, shin, drop_mm, *, strict=False):
+    """Check both stance legs independently, including strikes across the loop seam."""
+    n = len(clip.hips_pos) - int(clip.loop)
+    contacts = clip.foot_contacts
+    limits = (12.0, 22.0, 10.0, 10.0) if strict else (13.0, 25.0, 8.0, 15.0)
+    stance_max, strike_max, shin_min, drop_max = limits
+    for name in ("walk_stance_knee", "walk_heel_strike_knee", "walk_forward_shin", "walk_pelvis_drop"):
+        checks[name] = False
+    if contacts is None or n < 2:
+        return
+    support = contacts[:n]
+    strikes = support & ~np.roll(support, 1, axis=0)
+    if not clip.loop:
+        strikes[0] = support[0]
+    single = support & ~support[:, ::-1]
+    if not (single.any(axis=0) & strikes.any(axis=0)).all():
+        return
+    if not all(np.isfinite(track).all() for track in (flex, shin, drop_mm)):
+        return
+
+    # A bent bind pose contributes to anatomical flexion even when the
+    # lower-leg rotation is close to identity. A swing key cannot establish
+    # stance extension, and one upright side cannot mask a crouched one.
+    sides = {}
+    for i, side in enumerate(("left", "right")):
+        loaded, strike = single[:, i], strikes[:, i]
+        sides[side] = {
+            "min_stance_knee_deg": float(flex[:n, i][loaded].min()),
+            "max_heel_strike_knee_deg": float(flex[:n, i][strike].max()),
+            "peak_forward_shin_deg": float(shin[:n, i].max()),
+            "min_heel_strike_shin_deg": float(shin[:n, i][strike].min()),
+            "min_stance_pelvis_drop_mm": float(drop_mm[:n][loaded].min()),
+        }
+    metrics["walk_posture"] = sides
+    _pelvis_metrics(metrics, drop_mm[:n])
+    checks["walk_stance_knee"] = all(s["min_stance_knee_deg"] <= stance_max + 1e-5 for s in sides.values())
+    checks["walk_heel_strike_knee"] = all(
+        s["max_heel_strike_knee_deg"] <= strike_max + 1e-5 for s in sides.values()
+    )
+    checks["walk_forward_shin"] = all(
+        s["peak_forward_shin_deg"] >= shin_min - 1e-5
+        and (not strict or s["min_heel_strike_shin_deg"] >= shin_min - 1e-5)
+        for s in sides.values()
+    )
+    checks["walk_pelvis_drop"] = all(
+        s["min_stance_pelvis_drop_mm"] <= drop_max + 1e-4 for s in sides.values()
+    )
+    if strict:
+        checks["walk_pelvis_drop"] &= metrics["mean_pelvis_drop_mm"] < 30 and metrics["max_pelvis_drop_mm"] < 60
+
+
+def _pelvis_metrics(metrics, drop_mm):
+    metrics["min_pelvis_drop_mm"] = float(drop_mm.min())
+    metrics["mean_pelvis_drop_mm"] = float(drop_mm.mean())
+    metrics["max_pelvis_drop_mm"] = float(drop_mm.max())
+
+
 def check_joint_limits(clip: AvatarClip, limits_deg: dict[str, float] | None = None) -> dict:
     """Report the peak local swing and first offending sample of each joint."""
     limits = JOINT_LIMITS_DEG | (limits_deg or {})
@@ -677,8 +738,14 @@ def qa_clip(
     limits_deg: dict[str, float] | None = None,
     lean_bounds_deg: tuple[float, float] | None = None,
     strict_lean: bool = False,
+    rig=None,
+    strict_walk: bool = False,
 ) -> dict:
-    """Check a clip without a scene. Report an open loop independently of structural errors."""
+    """Check wire channels and, with a rig, the actual leg geometry at every strike.
+
+    A wire-only report cannot certify anatomical angles. Request strict_walk
+    for release checks, which require a rig and positive shins at touchdown.
+    """
     validate_channels(clip)
     closed, angle, distance = check_loop_closure(clip)
     joints = check_joint_limits(clip, limits_deg)
@@ -689,8 +756,29 @@ def qa_clip(
     }
     if clip.clip_name in _KNEE_SPEED_30FPS:
         _locomotion_qa(clip, checks, metrics)
+        walk = clip.clip_name == "walk"
+        if rig is not None:
+            names, _, rest = _normalize_rig(rig)
+            drop_mm = (rest[names.index("hips"), 1, 3] - clip.hips_pos[:, 1].astype(float)) * 1000
+            knees, shins = _leg_angles(compute_joint_fk(clip, rig)[0])
+            flex = np.column_stack(tuple(knees.values()))
+            metrics["min_anatomical_knee_flex_deg"] = float(flex.min())
+            metrics["max_anatomical_knee_flex_deg"] = float(flex.max())
+            if walk:
+                checks["min_knee_flex_deg"] &= metrics["min_anatomical_knee_flex_deg"] >= 4.0 - 1e-5
+                _walk_posture_qa(
+                    clip, checks, metrics, flex, np.column_stack(tuple(shins.values())), drop_mm, strict=strict_walk
+                )
+            else:
+                _pelvis_metrics(metrics, drop_mm[:-1] if clip.loop and len(drop_mm) > 1 else drop_mm)
+        elif walk:
+            if strict_walk:
+                raise ValueError("Strict walk posture QA requires a rig")
+            drop = clip.source_hips_height_m - clip.hips_pos[:, 1].astype(float)
+            metrics["min_pelvis_drop_mm"] = float(drop.min() * 1000)
+            checks["walk_pelvis_drop"] = metrics["min_pelvis_drop_mm"] <= 15.0 + 1e-4
     if _locomotion_mode(clip.clip_name) is not None:
-        lean = check_trunk_lean(clip, bounds_deg=lean_bounds_deg, strict=strict_lean)
+        lean = check_trunk_lean(clip, rig=rig, bounds_deg=lean_bounds_deg, strict=strict_lean)
         metrics["trunk_lean"] = lean
         checks["trunk_lean"] = lean["ok"]
     return {
@@ -774,9 +862,12 @@ def verify_clip_grounding(
     stance_side: str = "either",
     lean_bounds_deg: tuple[float, float] | None = None,
     strict_lean: bool = False,
+    strict_walk: bool = False,
 ) -> dict:
-    """Single-source-of-truth glTF FK sole clearance, 8x anti-skate, and biomechanical QA."""
-    report = qa_clip(clip, lean_bounds_deg=lean_bounds_deg, strict_lean=strict_lean)
+    """Verify glTF FK sole clearance, subframe anti-skate, and biomechanical QA."""
+    report = qa_clip(
+        clip, rig=rig, lean_bounds_deg=lean_bounds_deg, strict_lean=strict_lean, strict_walk=strict_walk
+    )
     checks, metrics = report["checks"], report["metrics"]
 
     if clip.loop:
@@ -850,6 +941,7 @@ def verify_clips_folder(
     max_skate_mm: float = 2.0,
     min_height_mm: float = 0.0,
     strict_lean: bool = False,
+    strict_walk: bool = False,
 ) -> dict[str, dict]:
     """Verify every NPZ clip in a folder via glTF FK grounding and fail closed on any error."""
     stats: dict[str, dict] = {}
@@ -865,6 +957,7 @@ def verify_clips_folder(
             max_skate_mm=max_skate_mm,
             min_height_mm=min_height_mm,
             strict_lean=strict_lean,
+            strict_walk=strict_walk,
         )
         m = report["metrics"]
         entry = {
@@ -880,6 +973,8 @@ def verify_clips_folder(
                 "mean": m["trunk_lean"]["mean_deg"],
                 "max": m["trunk_lean"]["max_deg"],
             }
+        if "walk_posture" in m:
+            entry["walkPosture"] = m["walk_posture"]
         stats[clip.clip_name] = entry
         if not report["ok"]:
             failed = {k: v for k, v in report["checks"].items() if not v}
@@ -1123,6 +1218,8 @@ def run_qa(
     sides = ("left", "right")
     samples = {s: [] for s in sides}
     knees = {s: [] for s in sides}
+    shins = {s: [] for s in sides}
+    drop_mm = []
     collisions = []
     lowest = None
     scene = bpy.context.scene
@@ -1146,6 +1243,13 @@ def run_qa(
             for side in sides:
                 samples[side].append(_foot_points(obj, names, body, side))
                 knees[side].append(_knee_pose(obj, names, side))
+                if clip.clip_name == "walk":
+                    bones = obj.pose.bones
+                    shin = bones[names[side + "Foot"]].head - bones[names[side + "LowerLeg"]].head
+                    shins[side].append(np.degrees(np.arctan2(-shin.y, -shin.z)))
+            if clip.clip_name == "walk":
+                pelvis = obj.pose.bones[names["hips"]]
+                drop_mm.append((pelvis.bone.head_local.z - pelvis.head.z) * 1000)
             if check_collisions and body:
                 collisions.append(_collisions(body, coats, coat_clearance_m))
     finally:
@@ -1179,12 +1283,16 @@ def run_qa(
     if clip.clip_name in _KNEE_SPEED_30FPS:
         flex = np.array([[k.flex_deg for k in knees[s]] for s in sides])
         metrics["min_anatomical_knee_flex_deg"] = float(flex.min())
+        metrics["max_anatomical_knee_flex_deg"] = float(flex.max())
         metrics["max_anatomical_knee_vel_deg_per_frame"] = float(np.abs(np.diff(flex)).max(initial=0))
         checks["max_knee_vel_deg_per_frame"] &= (
             metrics["max_anatomical_knee_vel_deg_per_frame"] <= metrics["knee_vel_limit_deg_per_frame"] + 1e-5
         )
         if clip.clip_name == "walk":
             checks["min_knee_flex_deg"] &= metrics["min_anatomical_knee_flex_deg"] >= 4.0
+            _walk_posture_qa(
+                clip, checks, metrics, flex.T, np.column_stack(tuple(shins.values())), np.array(drop_mm)
+            )
         metrics["playback_skate_m"] = max(f["max_skate_m"] for f in feet.values())
         checks["playback_skate"] = metrics["playback_skate_m"] < _PLAYBACK_SKATE_M
         metrics["min_clearance_m"] = min(f["min_clearance_m"] for f in feet.values())
@@ -1238,6 +1346,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--mesh", default="Body", help="Skinned mesh name inside --glb (default: Body)")
     parser.add_argument("--substeps", type=int, default=8, help="Substeps per interval for FK grounding")
     parser.add_argument("--strict-lean", action="store_true", help="Enforce strict mode trunk-lean bounds")
+    parser.add_argument("--strict-walk", action="store_true", help="Require release walk posture on --glb")
     parser.add_argument("--csv", dest="csv_out", type=Path, default=None, help="Optional telemetry CSV path")
     parser.add_argument(
         "--telemetry-json",
@@ -1254,9 +1363,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.glb is not None:
         rig, verts, weights = _load_glb_rig(args.glb, args.mesh)
         report = verify_clip_grounding(
-            clip, rig, verts, weights, substeps=args.substeps, strict_lean=args.strict_lean
+            clip, rig, verts, weights, substeps=args.substeps, strict_lean=args.strict_lean, strict_walk=args.strict_walk
         )
     else:
+        if args.strict_walk and clip.clip_name == "walk":
+            parser.error("--strict-walk requires --glb for a walk")
         report = qa_clip(clip, strict_lean=args.strict_lean)
 
     if args.csv_out is not None or args.telemetry_json is not None:
