@@ -1,5 +1,5 @@
 import {
-  Box3, Color, DoubleSide, NoColorSpace, RepeatWrapping, Texture, Vector2, Vector3,
+  Box3, BufferAttribute, Color, DoubleSide, NoColorSpace, RepeatWrapping, Texture, Vector2, Vector3,
   type AnimationClip, type BufferGeometry, type Material, type MeshPhysicalNodeMaterial,
   type MeshStandardMaterial, type Node, type Object3D, type SkinnedMesh,
 } from 'three/webgpu';
@@ -462,6 +462,26 @@ export function decoupleZeroDeltaMorphs(mesh: PortraitSkinnedMesh, epsilon = 1e-
   return { reclaimed: true, vertexCount, morphCount, reclaimedBytes: vertexCount * morphCount * 16 };
 }
 
+/**
+ * Pre-widen standalone unnormalized 8/16-bit integer vertex attributes (such as glTF
+ * JOINTS_0 Uint8Array/Uint16Array skinIndex) to 32-bit before the first WebGPU upload.
+ * Three.js WebGPUAttributeUtils widens them in place during createAttribute(), after
+ * RenderObject has already hashed the pre-widened TypedArray name into initialCacheKey;
+ * doing it once at bind time prevents a spurious RenderObject dispose and pipeline
+ * recompile on the first material.version change with zero extra GPU or JS memory.
+ */
+function preWidenWebGpuIntAttributes(geometry: BufferGeometry): void {
+  for (const attr of Object.values(geometry.attributes)) {
+    if (!(attr instanceof BufferAttribute) || attr.normalized) continue;
+    const array = attr.array;
+    if (array instanceof Uint8Array || array instanceof Uint16Array) {
+      attr.array = new Uint32Array(array);
+    } else if (array instanceof Int8Array || array instanceof Int16Array) {
+      attr.array = new Int32Array(array);
+    }
+  }
+}
+
 export interface DynamicFaceOptions {
   /** Driver angles avoid any bind-pose rotation on the eyeball joints. */
   pose?: Pick<TutorFacePoseOutput, 'leftEyePitchRad' | 'rightEyePitchRad' | 'pupilScale'>
@@ -757,6 +777,7 @@ interface HairCardEntry {
   readonly mesh: PortraitSkinnedMesh;
   readonly raw: MeshStandardMaterial;
   readonly renderOrder: number;
+  readonly variants: Map<string, AvatarHairMaterial>;
 }
 
 interface BoundHairEntry {
@@ -1038,25 +1059,31 @@ export class PortraitBustBinding {
     const realistic = !!this.hints;
     const cal = raw.hairCalibration;
     for (const entry of this.hairEntries) {
-      const mat = entry.mesh.material;
-      if (!(mat instanceof AvatarHairMaterial)) continue;
-      if (raw.hairTintHex) mat.color.set(raw.hairTintHex);
-      else mat.color.copy(entry.baseColor);
-      if (cal?.hairCenter) mat.uHairCenter.value.set(cal.hairCenter[0], cal.hairCenter[1], cal.hairCenter[2]);
-      else mat.uHairCenter.value.copy(entry.baseCenter);
-      if (cal?.hairRadii) mat.uHairRadii.value.set(cal.hairRadii[0], cal.hairRadii[1], cal.hairRadii[2]);
-      else mat.uHairRadii.value.copy(entry.baseRadii);
-      mat.uNormalTransfer.value = clamp01(cal?.normalTransfer ?? entry.baseNormalTransfer);
-      mat.uAnisotropy.value = cal?.anisotropy ?? entry.baseAnisotropy;
-      mat.uSpecSharpness.value = cal?.specSharpness ?? entry.baseSpecSharpness;
-      mat.uSecondaryStrength.value = cal?.secondaryStrength ?? entry.baseSecondaryStrength;
-      mat.uRimTransmission.value = cal?.rimTransmission ?? entry.baseRimTransmission;
-      mat.uFiberDetail.value = clamp01(cal?.fiberDetail ?? entry.baseFiberDetail);
+      const cardEntry = this.cards.find(c => c.mesh === entry.mesh);
+      const materials = new Set<AvatarHairMaterial>();
+      if (entry.mesh.material instanceof AvatarHairMaterial) materials.add(entry.mesh.material);
+      if (cardEntry) {
+        for (const variant of cardEntry.variants.values()) materials.add(variant);
+      }
       const realisticCards = realistic || entry.raw.name === 'HairScalp';
       const scalp = entry.raw.name === 'HairScalp', baby = entry.raw.name === 'HairBaby';
       const soft = realisticCards && this._alphaMode !== 'opaque' && (scalp || baby || entry.raw.name === 'HairFlyaways');
       const defaultRootAO = soft && (scalp || baby) ? 0.08 : realisticCards ? 0.24 : 0.55;
-      mat.uRootAO.value = clamp01(cal?.rootAO ?? defaultRootAO);
+      for (const mat of materials) {
+        if (raw.hairTintHex) mat.color.set(raw.hairTintHex);
+        else mat.color.copy(entry.baseColor);
+        if (cal?.hairCenter) mat.uHairCenter.value.set(cal.hairCenter[0], cal.hairCenter[1], cal.hairCenter[2]);
+        else mat.uHairCenter.value.copy(entry.baseCenter);
+        if (cal?.hairRadii) mat.uHairRadii.value.set(cal.hairRadii[0], cal.hairRadii[1], cal.hairRadii[2]);
+        else mat.uHairRadii.value.copy(entry.baseRadii);
+        mat.uNormalTransfer.value = clamp01(cal?.normalTransfer ?? entry.baseNormalTransfer);
+        mat.uAnisotropy.value = cal?.anisotropy ?? entry.baseAnisotropy;
+        mat.uSpecSharpness.value = cal?.specSharpness ?? entry.baseSpecSharpness;
+        mat.uSecondaryStrength.value = cal?.secondaryStrength ?? entry.baseSecondaryStrength;
+        mat.uRimTransmission.value = cal?.rimTransmission ?? entry.baseRimTransmission;
+        mat.uFiberDetail.value = clamp01(cal?.fiberDetail ?? entry.baseFiberDetail);
+        mat.uRootAO.value = clamp01(cal?.rootAO ?? defaultRootAO);
+      }
     }
 
     // 3. Realistic eye interior, cornea, tear line, caruncle, conjunctiva.
@@ -1200,6 +1227,12 @@ export class PortraitBustBinding {
     }
     for (const mesh of this.meshes) {
       if (mesh.morphTargetInfluences?.length) this.morphMeshes.push(mesh);
+    }
+    const widenedGeometries = new Set<BufferGeometry>();
+    for (const mesh of this.meshes) {
+      if (widenedGeometries.has(mesh.geometry)) continue;
+      widenedGeometries.add(mesh.geometry);
+      preWidenWebGpuIntAttributes(mesh.geometry);
     }
     for (const mesh of this.morphMeshes) {
       if (mesh.morphTargetInfluences?.length === ARKIT_COUNT) this.faceMeshes.push(mesh);
@@ -1479,7 +1512,10 @@ export class PortraitBustBinding {
       const velocity = applyMorphAwareVelocityFix(mesh, material);
       this.attachResource(velocity);
       if (mesh.geometry.morphAttributes.position?.length) this.morphVelocityTrackers.push(velocity);
-      if (card) this.cards.push({ mesh, raw, renderOrder });
+      if (card && material instanceof AvatarHairMaterial) {
+        const initKey = `${material.alphaMode}:${material.alphaToCoverage ? 1 : 0}`;
+        this.cards.push({ mesh, raw, renderOrder, variants: new Map([[initKey, material]]) });
+      }
     }
 
     if (hints && (!this.targets.leftEyeMaterial || !this.targets.rightEyeMaterial)) {
@@ -1636,38 +1672,43 @@ export class PortraitBustBinding {
     if (!this.cards.length) return;
     this._alphaToCoverage = alphaToCoverage;
     const realistic = !!this.hints;
-    const customRootAO = this.effectiveRawAppearance().hairCalibration?.rootAO;
-    for (const { mesh, raw, renderOrder } of this.cards) {
-      const material = mesh.material;
-      if (!(material instanceof AvatarHairMaterial)) continue;
+    const effectiveRaw = this.effectiveRawAppearance();
+    const customRootAO = effectiveRaw.hairCalibration?.rootAO;
+    for (const card of this.cards) {
+      const { mesh, raw, renderOrder, variants } = card;
+      const current = mesh.material;
+      if (!(current instanceof AvatarHairMaterial)) continue;
       const realisticCards = realistic || raw.name === 'HairScalp';
       const scalp = raw.name === 'HairScalp', baby = raw.name === 'HairBaby';
       const soft = realisticCards && mode !== 'opaque' && (scalp || baby || raw.name === 'HairFlyaways');
       const layerMode: AvatarHairAlphaMode = soft ? 'blend' : mode;
       const layerA2c = !soft && mode === 'mask' && alphaToCoverage;
-      const cutoff = scalp && !raw.alphaTest ? DEFAULT_HAIR_ALPHA_CUTOFF : raw.alphaTest;
-      const doubleSide = raw.side === DoubleSide;
-      const resolution: AvatarHairAlphaResolution = layerMode === 'blend'
-        ? {
-          ...resolveHairAlphaMode({ tier: 'standard', geometryStyle: 'cards', alphaCutoff: cutoff }),
-          alphaMode: 'blend',
-          alphaCutoff: 0,
-          alphaHash: false,
-          doubleSide,
-          alphaToCoverage: false,
-        }
-        : {
-          ...resolveHairAlphaMode({
-            tier: layerMode === 'alphaHash' ? 'ultra' : 'standard',
-            geometryStyle: 'cards',
-            enableTraa: layerMode === 'alphaHash',
-            opaqueFallback: layerMode === 'opaque',
-            alphaCutoff: cutoff,
-          }),
-          doubleSide,
+      const key = `${layerMode}:${layerA2c ? 1 : 0}`;
+      let material = variants.get(key);
+      if (!material) {
+        // Lazily compile one lean sibling AvatarHairMaterial per active card alpha mode
+        // (borrowing identical Texture instances, 0 texture.clone()). Subsequent warm
+        // Standard <-> Ultra toggles swap the cached material directly so WebGPURenderer
+        // reuses its cached RenderObject pipeline with 0 shader recompiles and 0 mask overhead.
+        material = createPortraitHairMaterial(raw, {
+          realistic,
+          studioCards: !this.onHairMaterial,
+          alphaMode: layerMode,
           alphaToCoverage: layerA2c,
-        };
-      AvatarHairMaterial.applyHairAlphaResolution(material, resolution);
+          hairTintHex: effectiveRaw.hairTintHex,
+          hairCalibration: effectiveRaw.hairCalibration,
+        });
+        material.side = raw.side;
+        this.attachResource(material);
+        const velocity = applyMorphAwareVelocityFix(mesh, material);
+        this.attachResource(velocity);
+        if (mesh.geometry.morphAttributes.position?.length) this.morphVelocityTrackers.push(velocity);
+        variants.set(key, material);
+      }
+      if (material !== current) {
+        material.syncParametersFrom(current);
+        mesh.material = material;
+      }
       material.uRootAO.value = customRootAO !== undefined
         ? clamp01(customRootAO)
         : (soft && (scalp || baby) ? 0.08 : realisticCards ? 0.24 : 0.55);

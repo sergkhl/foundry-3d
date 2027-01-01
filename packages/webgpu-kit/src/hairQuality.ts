@@ -293,3 +293,24 @@ export function createDesktopUltraRcasNode(
     options.denoise ?? DEFAULT_DESKTOP_ULTRA_RCAS_DENOISE,
   );
 }
+
+/**
+ * Safely shrink and dispose Three.js r188 TRAANode internal previous-depth history targets
+ * (`_reprojection._previousDepthRenderTarget` and its `depthTexture`) when parking an Ultra
+ * TRAA pipeline to Standard without disposing the reusable node graph.
+ */
+export function releaseTraaDepthHistory(traa: unknown): void {
+  if (!traa || typeof traa !== 'object') return;
+  const prevDepth = (traa as {
+    _reprojection?: {
+      _previousDepthRenderTarget?: {
+        setSize?: (w: number, h: number) => void;
+        dispose?: () => void;
+        depthTexture?: { dispose?: () => void };
+      };
+    };
+  })._reprojection?._previousDepthRenderTarget;
+  prevDepth?.setSize?.(1, 1);
+  prevDepth?.depthTexture?.dispose?.();
+  prevDepth?.dispose?.();
+}

@@ -22,13 +22,13 @@ import numpy as np
 
 from ._tooling import image_bytes, read_glb, require, unit, write_json
 from ._wearable_geometry import TriangleIndex, dot, face_normals, triangles, vertices
-from .pis_weights import Skeleton, _rotation, skin_vertices, unpack_weights
+from ._weights import Skeleton, _rotation, skin_vertices, unpack_weights
 from .trait_basis import _intersecting
 
 _KTX2_MAGIC = b"\xabKTX 20\xbb\r\n\x1a\n"
 
 # Deterministic anatomical stress poses covering lowered rest arms, 83 deg
-# T-pose elevation (matching pis_weights ShoulderElevation), 150 deg anatomical
+# T-pose elevation (shoulder elevation stress), 150 deg anatomical
 # overhead reach (+60 deg above T-pose), and 90 deg forward reach.
 STANDARD_SHOULDER_POSES: dict[str, tuple[tuple[str, str, float], ...]] = {
     "lowered_arm_idle": (

@@ -18,7 +18,7 @@ from jsonschema import Draft202012Validator
 
 LIBRARY = ROOT / "assets-library"
 BIND = ROOT / "assets-sources" / "bases"
-TEMPLATE = LIBRARY / "bases" / "protagonist-human" / "face3d.toml"
+TEMPLATE = LIBRARY / "bases" / "protagonist-masculine" / "face3d.toml"
 
 
 def blender_mm(v):
@@ -258,7 +258,7 @@ def copy_checked(src, dst):
 
 
 def install(work, reports):
-    from realism import BASES, SHARED, SIZES, attach, bake
+    from realism import BASES, SHARED, SHARED_ASSET_ID, SIZES, attach, bake
 
     face_maps = work / "face_maps"
     bake(face_maps)
@@ -279,7 +279,7 @@ def install(work, reports):
         for _, _, name, source in targets(folder):
             plans.append((source, dest / name))
         plans.append((folder / "manifest.json", dest / "manifest.json"))
-        name = "protagonist_hero_refreshed" if kind == "human" else "protagonist_" + kind + "_canonical"
+        name = "protagonist_" + kind + "_canonical"
         plans.append((folder / "source.blend", BIND / key / (name + ".blend")))
     # Re-read immediately before promotion. Never reset unrelated catalog entries.
     path = LIBRARY / "catalog.json"
@@ -287,7 +287,7 @@ def install(work, reports):
     catalog = json.loads(snapshot)
     # A single-base rebuild can still replace the shared texture payloads.
     # Keep every registered consumer on the same digests and UV contract.
-    for key in BASES:
+    for key in (SHARED_ASSET_ID, *BASES):
         if key in entries or key not in catalog["assets"]:
             continue
         entry = deepcopy(catalog["assets"][key])

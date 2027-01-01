@@ -73,8 +73,8 @@
     {
       "role": "head_tint_ktx2",
       "path": "bases/protagonist-masculine/protagonist_masculine_head_tint_mobile.ktx2",
-      "sha256": "55083337badb98ba331a44eb25474e91890fde29f9191f325eda821f06443d34",
-      "sizeBytes": 28989,
+      "sha256": "75ca1aa241b9de27cbd5b30a51b17b749aaef9af1542076f6b11b3fc71231d19",
+      "sizeBytes": 12087,
       "tier": "mobile"
     },
     {
@@ -143,21 +143,21 @@
     {
       "role": "cosmetic_decal_ktx2",
       "tier": "shared",
-      "path": "bases/protagonist-human/head_cosmetic_decal.ktx2",
+      "path": "bases/shared/head_cosmetic_decal.ktx2",
       "sizeBytes": 19230,
       "sha256": "fe7511191eb663f1f21a3ed885c8303e64be613a8b2747b13def5cef45a9675f"
     },
     {
       "role": "micro_pore_ktx2",
       "tier": "shared",
-      "path": "bases/protagonist-human/head_micro_pore.ktx2",
+      "path": "bases/shared/head_micro_pore.ktx2",
       "sizeBytes": 21559,
       "sha256": "72ae9f6a2d2b2f4be2b12eaa338165d23c02c6e10ea5952a45abcb83c0199f61"
     },
     {
       "role": "wrinkle_ktx2",
       "tier": "shared",
-      "path": "bases/protagonist-human/head_wrinkle.ktx2",
+      "path": "bases/shared/head_wrinkle.ktx2",
       "sizeBytes": 2154,
       "sha256": "1211b692bdf1e112c65032cd9a12e8ccfec9bfd7c46b5dd1bf078988b8290f3f"
     }

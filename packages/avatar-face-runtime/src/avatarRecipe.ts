@@ -584,11 +584,8 @@ export interface ResolveBaseAssetOptions {
   /**
    * Controls modular base resolution when `recipe.heroAssetId` is omitted or set to the
    * legacy default (`protagonist-human`):
-   * - `undefined` (default): explicit `bodyType` (`masculine` | `feminine`) resolves to
-   *   `protagonist-masculine` / `protagonist-feminine`, while omitted `bodyType` falls
-   *   back to `protagonist-human` for full backward compatibility.
-   * - `true`: even recipes without an explicit `bodyType` resolve to the default modular
-   *   base (`protagonist-masculine`).
+   * - `true` / `undefined` (default): maps `bodyType: 'feminine'` -> `protagonist-feminine`
+   *   and `bodyType: 'masculine'` or omitted `bodyType` -> `protagonist-masculine`.
    * - `false`: recipes without an explicit non-default `heroAssetId` stay on
    *   `protagonist-human`.
    */
@@ -601,10 +598,9 @@ export interface ResolveBaseAssetOptions {
  * Precedence:
  * 1. An explicit non-default `recipe.heroAssetId` (any non-empty ID other than
  *    `protagonist-human`, e.g. `protagonist-feminine` or a custom hero ID) is returned as-is.
- * 2. When `preferModularBases !== false`, an explicit `bodyType` maps `feminine` ->
- *    `protagonist-feminine` and `masculine` -> `protagonist-masculine`.
- * 3. When `bodyType` is omitted, `preferModularBases: true` selects the default modular base
- *    (`protagonist-masculine`); otherwise this falls back to `protagonist-human`.
+ * 2. When `preferModularBases === false`, returns `protagonist-human`.
+ * 3. Otherwise (default `preferModularBases: true`), maps `bodyType: 'feminine'` ->
+ *    `protagonist-feminine` and `masculine` / omitted `bodyType` -> `protagonist-masculine`.
  */
 export function resolveBaseAssetIdForRecipe(
   recipe: Pick<AvatarRecipe, 'heroAssetId' | 'bodyType'> = {},
@@ -623,10 +619,7 @@ export function resolveBaseAssetIdForRecipe(
   if (recipe.bodyType === 'masculine') {
     return CANONICAL_MODULAR_BASE_ASSET_IDS.masculine;
   }
-  if (options.preferModularBases === true) {
-    return CANONICAL_MODULAR_BASE_ASSET_IDS[DEFAULT_BODY_TYPE];
-  }
-  return DEFAULT_LEGACY_BASE_ASSET_ID;
+  return CANONICAL_MODULAR_BASE_ASSET_IDS[DEFAULT_BODY_TYPE];
 }
 
 export interface ModularTraitRecipeInput {

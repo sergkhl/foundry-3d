@@ -10,6 +10,7 @@ import {
 } from 'three/webgpu';
 import * as mainExports from '../index.ts';
 import * as clothExports from '../cloth/index.ts';
+import * as clothConfigExports from '../cloth/declarativeClothConfig.ts';
 import {
   ARKIT_NAMES, AvatarLiveRig, AvatarMaterial, CageProjector, DEFAULT_AVATAR_RECIPE,
   MODULAR_BODY_TRAIT_IDS, MODULAR_TRAIT_IDS, MODULAR_WEARABLE_SLOTS, bakeAvatar,
@@ -347,6 +348,7 @@ describe('Zero-byte cloth static import isolation guard', () => {
       'buildBoneConvexHulls',
       'shouldEnableOpenClothSim',
       'parseDeclarativeClothConfig',
+      'parseDeclarativeClothSimConfig',
       'mountDeclarativeClothWearable',
       'DeclarativeClothController',
       'createDeclarativeClothController',
@@ -355,6 +357,24 @@ describe('Zero-byte cloth static import isolation guard', () => {
       expect(symbol in mainExports).toBe(false);
       expect(symbol in clothExports).toBe(true);
     }
+
+    // Zero-XPBD ./cloth-config subpath must have 0 imports of three or OpenClothSim.
+    const configSource = readFileSync(resolve(SRC_ROOT, 'cloth/declarativeClothConfig.ts'), 'utf8');
+    expect(configSource).not.toMatch(/\bfrom\s+['"](?:three|\.\.?\/openClothSim|\.\.?\/convexHullCollider)/);
+    expect(clothConfigExports.parseDeclarativeClothConfig).toBe(parseDeclarativeClothConfig);
+    expect(clothConfigExports.parseDeclarativeClothSimConfig).toBe(parseDeclarativeClothConfig);
+    expect(clothConfigExports.DECLARATIVE_CLOTH_MAX_VERTICES).toBe(DECLARATIVE_CLOTH_MAX_VERTICES);
+    expect(clothConfigExports.DECLARATIVE_CLOTH_MAX_ACTIVE_PANELS).toBe(DECLARATIVE_CLOTH_MAX_ACTIVE_PANELS);
+    expect(clothConfigExports.DEFAULT_DECLARATIVE_CLOTH_PARAMS).toBe(DEFAULT_DECLARATIVE_CLOTH_PARAMS);
+    expect('OpenClothSim' in clothConfigExports).toBe(false);
+    expect('mountDeclarativeClothWearable' in clothConfigExports).toBe(false);
+    const pkg = JSON.parse(readFileSync(resolve(SRC_ROOT, '../package.json'), 'utf8')) as {
+      exports: Record<string, { types: string; default: string }>;
+    };
+    expect(pkg.exports['./cloth-config']).toEqual({
+      types: './dist/cloth/declarativeClothConfig.d.ts',
+      default: './dist/cloth/declarativeClothConfig.js',
+    });
   });
 });
 

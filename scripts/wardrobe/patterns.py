@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 from avatar_rig_kit._tooling import read_glb, read_primitive, unit
-from avatar_rig_kit.pis_weights import Skeleton, unpack_weights
+from avatar_rig_kit._weights import Skeleton, unpack_weights
 
 ROOT = Path(__file__).resolve().parents[2]
 LIB = ROOT / "assets-library"
@@ -334,9 +334,7 @@ DYES = {
 
 
 def fits(item):
-    # Keep the legacy, unqualified jacket path as the first role lookup.
-    if item in (*GEAR, "tech-jacket"):
-        return ("human", "masculine", "feminine")
+    del item
     return BASES[:2]
 
 

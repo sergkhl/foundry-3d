@@ -23,7 +23,6 @@
   ],
   "metadata": {
     "fits": {
-      "hero_tripo_p2": "protagonist-human",
       "masculine": "protagonist-masculine",
       "feminine": "protagonist-feminine"
     },
@@ -38,18 +37,6 @@
       0.0015
     ],
     "headFits": {
-      "protagonist-human": {
-        "scale": [
-          1,
-          1,
-          1
-        ],
-        "offsetM": [
-          0,
-          0,
-          0
-        ]
-      },
       "protagonist-masculine": {
         "scale": [
           1,

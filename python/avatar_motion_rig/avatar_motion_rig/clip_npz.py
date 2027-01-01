@@ -15,6 +15,8 @@ from typing import Any
 
 import numpy as np
 
+from ._quat import quat_chord_angle_deg, quat_slerp_xyzw
+
 SCHEMA_VERSION = "avatar-clip-npz-v1"
 SKELETON = "humanoid-rig-v1"
 IN_PLACE_CLIPS = frozenset(("walk", "run", "jump", "fall", "land", "hover"))
@@ -114,14 +116,8 @@ def check_loop_closure(clip: AvatarClip) -> tuple[bool, float, float]:
     Use the shorter quaternion chord, including q == -q after a full revolution.
     Normalizing in float64 avoids losing sub-degree motion near dot == 1.
     """
-    ends = clip.rot_xyzw[[0, -1]].astype(np.float64)
-    ends /= np.linalg.norm(ends, axis=-1, keepdims=True)
-    a, b = ends
-    near = np.linalg.norm(a - b, axis=-1)
-    far = np.linalg.norm(a + b, axis=-1)
-    angle = 4 * np.arctan2(np.minimum(near, far), np.maximum(near, far))
+    angle_deg = float(quat_chord_angle_deg(clip.rot_xyzw[0], clip.rot_xyzw[-1]).max())
     start, end = clip.hips_pos[[0, -1]].astype(np.float64)
-    angle_deg = float(np.degrees(angle.max()))
     dist = float(np.linalg.norm(end - start))
     # Compare at wire precision, including exactly 0.002 m stored as float32.
     closed = np.float32(angle_deg) <= LOOP_ANGLE_DEG and np.float32(dist) <= LOOP_POSITION_M
@@ -266,3 +262,52 @@ def retarget_clip_height(clip: AvatarClip, target_hips_height_m: float) -> Avata
     )
     validate_clip(result)
     return result
+
+
+def sample_clip(clip: AvatarClip, times: np.ndarray, fps: float) -> AvatarClip:
+    """Sample clip tracks at fractional frame indices using shortest-arc slerp."""
+    t_arr = np.asarray(times, dtype=np.float64)
+    if t_arr.ndim != 1 or not len(t_arr) or not np.isfinite(t_arr).all():
+        raise ValueError("times must be a nonempty 1D array of finite frame indices")
+    n = len(clip.hips_pos)
+    if float(t_arr.min()) < 0.0 or float(t_arr.max()) > float(n - 1):
+        raise ValueError("times must lie within [0, frames - 1]")
+    _positive("fps", fps)
+    i = np.minimum(n - 1, t_arr.astype(int))
+    j = np.minimum(n - 1, i + 1)
+    u = t_arr - i
+
+    def _lerp(track: np.ndarray | None) -> np.ndarray | None:
+        if track is None:
+            return None
+        alpha = u.reshape((-1,) + (1,) * (track.ndim - 1))
+        return (track[i] + alpha * (track[j] - track[i])).astype(np.float32)
+
+    q = quat_slerp_xyzw(clip.rot_xyzw[i], clip.rot_xyzw[j], u[:, None]).astype(np.float32)
+    exact = u == 0.0
+    if np.any(exact):
+        q[exact] = clip.rot_xyzw[i[exact]]
+    contacts = None
+    if clip.foot_contacts is not None:
+        contacts = clip.foot_contacts[i] & (clip.foot_contacts[j] | exact[:, None])
+    return replace(
+        clip,
+        fps=float(fps),
+        rot_xyzw=q,
+        hips_pos=_lerp(clip.hips_pos),
+        root_yaw=_lerp(clip.root_yaw),
+        root_pos=_lerp(clip.root_pos),
+        face_arkit52=_lerp(clip.face_arkit52),
+        foot_contacts=contacts,
+    )
+
+
+def resample_clip(clip: AvatarClip, subdivisions: int) -> AvatarClip:
+    """Subdivide every frame interval while preserving authored keys and duration."""
+    if not isinstance(subdivisions, int) or isinstance(subdivisions, bool) or subdivisions < 1:
+        raise ValueError("subdivisions must be a positive integer")
+    if subdivisions == 1 or len(clip.hips_pos) <= 1:
+        return clip
+    intervals = len(clip.hips_pos) - 1
+    times = np.arange(intervals * subdivisions + 1, dtype=np.float64) / subdivisions
+    return sample_clip(clip, times, float(clip.fps) * subdivisions)

@@ -12,8 +12,8 @@ from pathlib import Path
 import numpy as np
 from avatar_motion_rig.clip_npz import load_clip_npz
 from avatar_rig_kit._tooling import image_bytes, read_glb, read_primitive, unit
+from avatar_rig_kit._weights import Skeleton, _rotation, skin_vertices, unpack_weights
 from avatar_rig_kit.armpit_qa import _ktx_rgba8, quat_xyzw_to_matrix
-from avatar_rig_kit.pis_weights import Skeleton, _rotation, skin_vertices, unpack_weights
 from avatar_rig_kit.trait_basis import read_trait_basis
 from build import blender
 from export import json_file

@@ -51,7 +51,7 @@ PARENTS = {
 }
 RELEASES = {
     "neko-scholar-bust": ("neko_scholar_bust.glb", "neko-scholar", 3417, 4_500_000),
-    "stylized-human-bust": ("stylized_human_bust.glb", "protagonist-human", 4829, 5_000_000),
+    "stylized-human-bust": ("stylized_human_bust.glb", "protagonist-masculine", 4829, 5_000_000),
 }
 
 
@@ -565,7 +565,7 @@ def test_wave2_sources_and_body_hair_support(tmp_path):
     # Wave 2 catalog omits legacy rig_blend, split_blend, and vrm_core_glb.
     # Verify _sources resolves desktop runtime + Wave 2 hair cleanly and rejects -v1 IDs.
     lib = ROOT / "assets-library"
-    hero_glb = lib / "bases/protagonist-human/protagonist_hero_desktop.glb"
+    hero_glb = lib / "bases/protagonist-masculine/protagonist_masculine_desktop.glb"
     hair_glb = lib / "wearables/protagonist-hair/hair_swept_part_desktop.glb"
     if hero_glb.is_file() and hair_glb.is_file():
         paths = baker._sources(baker.HUMAN, lib)

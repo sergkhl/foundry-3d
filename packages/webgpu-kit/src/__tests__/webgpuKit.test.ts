@@ -27,6 +27,7 @@ import {
   isActualWebGPU,
   isGpuTroubleText,
   quickYields,
+  releaseTraaDepthHistory,
   resolveHairAlphaMode,
   waitForGpuDone,
   type ConsoleMessageLike,
@@ -815,5 +816,38 @@ describe('hairQuality', () => {
 
     rawTraa!.dispose();
     rawPass.dispose();
+  });
+
+  it('releaseTraaDepthHistory safely shrinks and disposes r188 TRAA previous-depth history targets', () => {
+    expect(() => releaseTraaDepthHistory(null)).not.toThrow();
+    expect(() => releaseTraaDepthHistory(undefined)).not.toThrow();
+    expect(() => releaseTraaDepthHistory({})).not.toThrow();
+    expect(() => releaseTraaDepthHistory({ _reprojection: {} })).not.toThrow();
+
+    const setSize = vi.fn();
+    const disposeDepthTexture = vi.fn();
+    const disposeTarget = vi.fn();
+    const fakeTraa = {
+      _reprojection: {
+        _previousDepthRenderTarget: {
+          setSize,
+          dispose: disposeTarget,
+          depthTexture: { dispose: disposeDepthTexture },
+        },
+      },
+    };
+    releaseTraaDepthHistory(fakeTraa);
+    expect(setSize).toHaveBeenCalledWith(1, 1);
+    expect(disposeDepthTexture).toHaveBeenCalledTimes(1);
+    expect(disposeTarget).toHaveBeenCalledTimes(1);
+
+    // Works cleanly on a real Three.js TRAANode as well.
+    const scene = new Scene();
+    const camera = new PerspectiveCamera();
+    const forward = createForwardScenePass(scene, camera, { velocity: true });
+    const realTraa = createDesktopUltraTraaNode(forward, camera, { tier: 'ultra' })!;
+    expect(() => releaseTraaDepthHistory(realTraa)).not.toThrow();
+    realTraa.dispose();
+    forward.dispose();
   });
 });

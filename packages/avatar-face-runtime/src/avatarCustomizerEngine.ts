@@ -1,5 +1,6 @@
 import {
-  AttachedBindMode, Bone, BufferAttribute, BufferGeometry, Color, Float32BufferAttribute, Group, Matrix4, MeshStandardMaterial, Object3D, SkinnedMesh, Texture, Vector2, Vector3,
+  AttachedBindMode, Bone, BufferAttribute, BufferGeometry, Color, DataTexture, Float32BufferAttribute, FloatType,
+  Group, Matrix4, MeshStandardMaterial, Object3D, RGBAFormat, SkinnedMesh, Texture, Vector2, Vector3,
   type CompressedArrayTexture, type CompressedTexture, type InterleavedBufferAttribute, type Skeleton,
 } from 'three/webgpu';
 import { ARKIT_INDEX, clamp01 } from './arkitNames.ts';
@@ -23,6 +24,7 @@ import {
   type AvatarTraitBasis, type TraitCommitBakeResult, type TraitDisplacementClampOptions,
   type TraitRelocationOwner, type TraitWeightsInput,
 } from './traitBasis.ts';
+import type { VrmCoreSolver, VrmCoreSource } from './vrmCoreSolver.ts';
 
 export * from './cage.ts';
 export * from './compressedLayers.ts';
@@ -104,6 +106,10 @@ export interface AvatarMountOptions extends AvatarPartOptions {
   headFit?: HairHeadFit | null;
   /** Append active weighted hair spring chains onto sharedSkeleton under the head bone (default true). */
   appendSpringChains?: boolean;
+  /** Optional VrmCoreSolver override used to register VRMC_springBone hair chains on this mount. */
+  vrmSolver?: VrmCoreSolver | null;
+  /** Optional glTF/scene source carrying VRMC_springBone metadata for hair spring registration. */
+  hairSpringSource?: VrmCoreSource | Object3D | null;
 }
 
 export interface AvatarBakeOptions {
@@ -403,14 +409,70 @@ function boneBindWorldMatrix(skeleton: Skeleton, index: number, out = new Matrix
   return out.copy(bone.matrixWorld);
 }
 
+type VelocityAwareSkeleton = Skeleton & {
+  previousBoneMatrices?: Float32Array | null;
+  previousBoneTexture?: DataTexture | null;
+};
+
+/**
+ * Resize skeleton boneMatrices, boneTexture, and r188 velocity-pass previousBoneMatrices /
+ * previousBoneTexture in lockstep whenever hair spring bones are appended or removed, so
+ * Three.js SkinningNode (`previousBoneMatrices.set(boneMatrices)`) never throws RangeError
+ * and MorphVelocityTracker.bonesHeld() preserves exact held-pose velocity tracking.
+ */
 function syncSkeletonBufferSize(skeleton: Skeleton): void {
+  const velSkeleton = skeleton as VelocityAwareSkeleton;
   const required = skeleton.bones.length * 16;
-  if (skeleton.boneMatrices && skeleton.boneMatrices.length !== required) {
-    skeleton.boneMatrices = new Float32Array(required);
+  const prevCurrent = skeleton.boneMatrices;
+  const prevHistory = velSkeleton.previousBoneMatrices ?? null;
+  const hadBoneTexture = skeleton.boneTexture !== null;
+  const hadPrevTexture = velSkeleton.previousBoneTexture != null;
+
+  if (prevCurrent && prevCurrent.length !== required) {
+    const nextCurrent = new Float32Array(required);
+    const keepLen = Math.min(prevCurrent.length, required);
+    nextCurrent.set(prevCurrent.subarray(0, keepLen));
+    for (let i = keepLen; i < required; i += 16) {
+      nextCurrent[i] = 1;
+      nextCurrent[i + 5] = 1;
+      nextCurrent[i + 10] = 1;
+      nextCurrent[i + 15] = 1;
+    }
+    skeleton.boneMatrices = nextCurrent;
   }
+
   if (skeleton.boneTexture) {
     skeleton.boneTexture.dispose();
     skeleton.boneTexture = null;
+  }
+  if (velSkeleton.previousBoneTexture) {
+    velSkeleton.previousBoneTexture.dispose();
+    velSkeleton.previousBoneTexture = null;
+  }
+
+  if (hadBoneTexture || hadPrevTexture) {
+    skeleton.computeBoneTexture();
+  }
+
+  if (prevHistory) {
+    // Match the exact (possibly texture-padded) length of skeleton.boneMatrices so
+    // Three.js SkinningNode's `previousBoneMatrices.set(boneMatrices)` never overflows
+    // and MorphVelocityTracker.bonesHeld() sees `current.length === previous.length`.
+    const targetLen = skeleton.boneMatrices ? skeleton.boneMatrices.length : required;
+    const nextPrev = new Float32Array(targetLen);
+    const keepLen = Math.min(prevHistory.length, targetLen);
+    nextPrev.set(prevHistory.subarray(0, keepLen));
+    if (targetLen > keepLen && skeleton.boneMatrices) {
+      nextPrev.set(skeleton.boneMatrices.subarray(keepLen, targetLen), keepLen);
+    }
+    velSkeleton.previousBoneMatrices = nextPrev;
+    const boneTex = (skeleton as { boneTexture: DataTexture | null }).boneTexture;
+    if (hadPrevTexture && boneTex) {
+      const { width, height } = boneTex.image as { width: number; height: number };
+      const prevTex = new DataTexture(nextPrev, width, height, RGBAFormat, FloatType);
+      prevTex.needsUpdate = true;
+      velSkeleton.previousBoneTexture = prevTex;
+    }
   }
 }
 
@@ -458,15 +520,190 @@ function transformVectorAttribute(
   return out;
 }
 
-interface PreparedSharedHairBind {
-  readonly geometry: BufferGeometry;
-  readonly appliedFit: ResolvedHairHeadFit;
+interface PreparedSpringChainAppend {
   readonly appendedBones: Bone[];
   readonly appendedParents: Bone[];
   readonly appendedInverses: Matrix4[];
+  readonly appendedTipBones: Bone[];
+  readonly appendedTipParents: Bone[];
   readonly activeSpringJointNames: string[];
   readonly remappedSkeleton: Skeleton;
+}
+
+interface PreparedSharedHairBind extends PreparedSpringChainAppend {
+  readonly geometry: BufferGeometry;
+  readonly appliedFit: ResolvedHairHeadFit;
   readonly ownsGeometry: boolean;
+}
+
+function collectActiveSkinBoneIndices(geometry: BufferGeometry): Set<number> {
+  const activeIndices = new Set<number>();
+  const skinIdxAttr = geometry.getAttribute('skinIndex');
+  const skinWgtAttr = geometry.getAttribute('skinWeight');
+  if (skinIdxAttr && skinWgtAttr) {
+    for (let i = 0; i < skinIdxAttr.count; i++) {
+      for (let k = 0; k < 4; k++) {
+        if (skinWgtAttr.getComponent(i, k) > 0) {
+          activeIndices.add(skinIdxAttr.getComponent(i, k));
+        }
+      }
+    }
+  }
+  return activeIndices;
+}
+
+function copySpringBoneNodeMetadata(src: Object3D, dst: Object3D): void {
+  if (Number.isInteger(src.userData.gltfNodeIndex)) {
+    dst.userData.gltfNodeIndex = src.userData.gltfNodeIndex;
+  }
+  if (Number.isInteger(src.userData.nodeIndex)) {
+    dst.userData.nodeIndex = src.userData.nodeIndex;
+  }
+}
+
+function buildAppendedSpringChainPlan(
+  sourceSkeleton: Skeleton,
+  retainedBones: readonly Bone[],
+  retainedInverses: readonly Matrix4[],
+  orderedIndices: readonly number[],
+  options: {
+    readonly errorLabel: 'hair' | 'wearable';
+    readonly fallbackRoot?: { readonly bone: Bone; readonly bindWorld: Matrix4 };
+    readonly transformBindWorld: (
+      srcBindWorld: Matrix4,
+      parentSrcIdx: number | undefined,
+      parentBindWorld: Matrix4,
+    ) => Matrix4;
+    readonly tipScale?: readonly [number, number, number];
+  },
+): PreparedSpringChainAppend | null {
+  if (retainedBones.length + orderedIndices.length > 96) {
+    throw new RangeError(
+      `Shared skeleton with appended ${options.errorLabel} springs exceeds 96 joints (${retainedBones.length + orderedIndices.length})`,
+    );
+  }
+  const appendedBones: Bone[] = [];
+  const appendedParents: Bone[] = [];
+  const appendedInverses: Matrix4[] = [];
+  const appendedTipBones: Bone[] = [];
+  const appendedTipParents: Bone[] = [];
+  const activeSpringJointNames: string[] = [];
+
+  if (orderedIndices.length > 0) {
+    const srcBones = sourceSkeleton.bones;
+    const tempSkeleton = {
+      bones: retainedBones as Bone[],
+      boneInverses: retainedInverses as Matrix4[],
+    } as Skeleton;
+    const bindWorldByBone = new Map<Bone, Matrix4>();
+    if (options.fallbackRoot) {
+      bindWorldByBone.set(options.fallbackRoot.bone, options.fallbackRoot.bindWorld);
+    }
+    const clonedBySrcIdx = new Map<number, Bone>();
+    const retainedByName = new Map<string, { bone: Bone; idx: number }>();
+    retainedBones.forEach((b, idx) => retainedByName.set(b.name, { bone: b, idx }));
+    const srcBoneToIdx = new Map<Object3D, number>();
+    srcBones.forEach((b, idx) => srcBoneToIdx.set(b, idx));
+    const activeSet = new Set<number>(orderedIndices);
+
+    for (const srcIdx of orderedIndices) {
+      const srcBone = srcBones[srcIdx]!;
+      const parentSrcIdx = srcBone.parent ? srcBoneToIdx.get(srcBone.parent) : undefined;
+      let parentBone: Bone | undefined = options.fallbackRoot?.bone;
+      let parentBindWorld: Matrix4 | undefined = options.fallbackRoot?.bindWorld;
+      if (parentSrcIdx !== undefined && (options.fallbackRoot ? parentSrcIdx > 0 : true)) {
+        const clonedParent = clonedBySrcIdx.get(parentSrcIdx);
+        if (clonedParent) {
+          parentBone = clonedParent;
+          parentBindWorld = bindWorldByBone.get(clonedParent);
+        } else {
+          const existing = retainedByName.get(srcBones[parentSrcIdx]!.name);
+          if (existing) {
+            parentBone = existing.bone;
+            parentBindWorld = boneBindWorldMatrix(tempSkeleton, existing.idx);
+          } else if (!options.fallbackRoot) {
+            parentBone = undefined;
+            parentBindWorld = undefined;
+          }
+        }
+      } else if (!options.fallbackRoot) {
+        parentBone = undefined;
+        parentBindWorld = undefined;
+      }
+      if (!parentBone || !parentBindWorld) return null;
+
+      const srcBindWorld = boneBindWorldMatrix(sourceSkeleton, srcIdx);
+      const newBindWorld = options.transformBindWorld(srcBindWorld, parentSrcIdx, parentBindWorld);
+      const newBindInv = newBindWorld.clone().invert();
+      const localMatrix = parentBindWorld.clone().invert().multiply(newBindWorld);
+
+      const cloned = new Bone();
+      cloned.name = srcBone.name;
+      cloned.position.setFromMatrixPosition(localMatrix);
+      cloned.quaternion.setFromRotationMatrix(localMatrix);
+      cloned.scale.set(1, 1, 1);
+      copySpringBoneNodeMetadata(srcBone, cloned);
+
+      clonedBySrcIdx.set(srcIdx, cloned);
+      bindWorldByBone.set(cloned, newBindWorld);
+      appendedBones.push(cloned);
+      appendedParents.push(parentBone);
+      appendedInverses.push(newBindInv);
+      activeSpringJointNames.push(cloned.name);
+    }
+
+    // Clone unweighted spring tip child bones as pure scene-graph children (never added to
+    // sharedSkeleton.bones so the skin palette stays compact while VRMC_springBone tips resolve).
+    const [tsx, tsy, tsz] = options.tipScale ?? [1, 1, 1];
+    for (const srcIdx of orderedIndices) {
+      const srcBone = srcBones[srcIdx]!;
+      const clonedParent = clonedBySrcIdx.get(srcIdx);
+      if (!clonedParent) continue;
+      for (const child of srcBone.children) {
+        const childSrcIdx = srcBoneToIdx.get(child);
+        if (childSrcIdx !== undefined && activeSet.has(childSrcIdx)) continue;
+        if (!(child instanceof Bone)) continue;
+        const tip = new Bone();
+        tip.name = child.name;
+        tip.position.set(child.position.x * tsx, child.position.y * tsy, child.position.z * tsz);
+        tip.quaternion.copy(child.quaternion);
+        tip.scale.set(1, 1, 1);
+        copySpringBoneNodeMetadata(child, tip);
+        appendedTipBones.push(tip);
+        appendedTipParents.push(clonedParent);
+      }
+    }
+  }
+
+  return {
+    appendedBones,
+    appendedParents,
+    appendedInverses,
+    appendedTipBones,
+    appendedTipParents,
+    activeSpringJointNames,
+    remappedSkeleton: {
+      bones: [...retainedBones, ...appendedBones],
+      boneInverses: [...retainedInverses, ...appendedInverses],
+    } as Skeleton,
+  };
+}
+
+function attachAppendedSpringBones(skeleton: Skeleton, plan: PreparedSpringChainAppend): void {
+  if (!plan.appendedBones.length && !plan.appendedTipBones.length) return;
+  for (let i = 0; i < plan.appendedBones.length; i++) {
+    const bone = plan.appendedBones[i]!;
+    const parent = plan.appendedParents[i]!;
+    parent.add(bone);
+    skeleton.bones.push(bone);
+    skeleton.boneInverses.push(plan.appendedInverses[i]!);
+  }
+  for (let i = 0; i < plan.appendedTipBones.length; i++) {
+    plan.appendedTipParents[i]!.add(plan.appendedTipBones[i]!);
+  }
+  if (plan.appendedBones.length) {
+    syncSkeletonBufferSize(skeleton);
+  }
 }
 
 /**
@@ -497,18 +734,7 @@ function prepareSharedHairBind(
   );
 
   // Collect active weighted joints from skinIndex/skinWeight (never appending unweighted end handles).
-  const activeIndices = new Set<number>();
-  const skinIdxAttr = sourceGeometry.getAttribute('skinIndex');
-  const skinWgtAttr = sourceGeometry.getAttribute('skinWeight');
-  if (sourceSkeleton && skinIdxAttr && skinWgtAttr) {
-    for (let i = 0; i < skinIdxAttr.count; i++) {
-      for (let k = 0; k < 4; k++) {
-        if (skinWgtAttr.getComponent(i, k) > 0) {
-          activeIndices.add(skinIdxAttr.getComponent(i, k));
-        }
-      }
-    }
-  }
+  const activeIndices = sourceSkeleton ? collectActiveSkinBoneIndices(sourceGeometry) : new Set<number>();
 
   // Include ancestor bones up to source head so appended spring chains remain connected.
   const activeSpringIndices: number[] = [];
@@ -611,81 +837,39 @@ function prepareSharedHairBind(
     geometry.boundingBox = geometry.boundingSphere = null;
   }
 
-  const appendedBones: Bone[] = [];
-  const appendedParents: Bone[] = [];
-  const appendedInverses: Matrix4[] = [];
-  const activeSpringJointNames: string[] = [];
-
-  if (activeSpringIndices.length > 0 && sourceSkeleton) {
-    const targetHeadBone = retainedBones[targetHeadIdx]!;
-    const bindWorldByBone = new Map<Bone, Matrix4>();
-    bindWorldByBone.set(targetHeadBone, targetHeadWorld);
-    const clonedBySrcIdx = new Map<number, Bone>();
-    const retainedByName = new Map<string, { bone: Bone; idx: number }>();
-    retainedBones.forEach((b, idx) => retainedByName.set(b.name, { bone: b, idx }));
-    const srcBoneToIdx = new Map<Object3D, number>();
-    srcBones.forEach((b, idx) => srcBoneToIdx.set(b, idx));
-
-    for (const srcIdx of activeSpringIndices) {
-      const srcBone = srcBones[srcIdx]!;
-      const srcBindWorld = boneBindWorldMatrix(sourceSkeleton, srcIdx);
-      const srcPos = new Vector3().setFromMatrixPosition(srcBindWorld);
-      const newPos = new Vector3(
-        origin.x + (srcPos.x - sourceHead.x) * sx,
-        origin.y + (srcPos.y - sourceHead.y) * sy,
-        origin.z + (srcPos.z - sourceHead.z) * sz,
-      );
-      const newBindWorld = srcBindWorld.clone().setPosition(newPos);
-      const newBindInv = newBindWorld.clone().invert();
-
-      const parentSrcIdx = srcBone.parent ? srcBoneToIdx.get(srcBone.parent) : 0;
-      let parentBone: Bone = targetHeadBone;
-      let parentBindWorld: Matrix4 = targetHeadWorld;
-      if (parentSrcIdx !== undefined && parentSrcIdx > 0) {
-        const clonedParent = clonedBySrcIdx.get(parentSrcIdx);
-        if (clonedParent) {
-          parentBone = clonedParent;
-          parentBindWorld = bindWorldByBone.get(clonedParent)!;
-        } else {
-          const existing = retainedByName.get(srcBones[parentSrcIdx]!.name);
-          if (existing) {
-            parentBone = existing.bone;
-            parentBindWorld = boneBindWorldMatrix(tempSkeleton, existing.idx);
-          }
-        }
-      }
-
-      const localMatrix = parentBindWorld.clone().invert().multiply(newBindWorld);
-      const cloned = new Bone();
-      cloned.name = srcBone.name;
-      cloned.position.setFromMatrixPosition(localMatrix);
-      cloned.quaternion.setFromRotationMatrix(localMatrix);
-      cloned.scale.set(1, 1, 1);
-
-      clonedBySrcIdx.set(srcIdx, cloned);
-      bindWorldByBone.set(cloned, newBindWorld);
-      appendedBones.push(cloned);
-      appendedParents.push(parentBone);
-      appendedInverses.push(newBindInv);
-      activeSpringJointNames.push(cloned.name);
-    }
-  }
-
-  const combinedBones = [...retainedBones, ...appendedBones];
-  const combinedInverses = [...retainedInverses, ...appendedInverses];
-  const remappedSkeleton = {
-    bones: combinedBones,
-    boneInverses: combinedInverses,
-  } as Skeleton;
+  const targetHeadBone = retainedBones[targetHeadIdx]!;
+  const springPlan: PreparedSpringChainAppend = activeSpringIndices.length > 0 && sourceSkeleton
+    ? buildAppendedSpringChainPlan(sourceSkeleton, retainedBones, retainedInverses, activeSpringIndices, {
+      errorLabel: 'hair',
+      fallbackRoot: { bone: targetHeadBone, bindWorld: targetHeadWorld },
+      transformBindWorld: (srcBindWorld) => {
+        const srcPos = new Vector3().setFromMatrixPosition(srcBindWorld);
+        const newPos = new Vector3(
+          origin.x + (srcPos.x - sourceHead.x) * sx,
+          origin.y + (srcPos.y - sourceHead.y) * sy,
+          origin.z + (srcPos.z - sourceHead.z) * sz,
+        );
+        return srcBindWorld.clone().setPosition(newPos);
+      },
+      tipScale: fit.scale,
+    })!
+    : {
+      appendedBones: [],
+      appendedParents: [],
+      appendedInverses: [],
+      appendedTipBones: [],
+      appendedTipParents: [],
+      activeSpringJointNames: [],
+      remappedSkeleton: {
+        bones: [...retainedBones],
+        boneInverses: [...retainedInverses],
+      } as Skeleton,
+    };
 
   return {
+    ...springPlan,
     geometry,
     appliedFit: fit,
-    appendedBones,
-    appendedParents,
-    appendedInverses,
-    activeSpringJointNames,
-    remappedSkeleton,
     ownsGeometry,
   };
 }
@@ -703,13 +887,6 @@ function detachAppendedSpringBones(skeleton: Skeleton, bones: readonly Bone[]): 
   syncSkeletonBufferSize(skeleton);
 }
 
-interface PreparedWearableSpringBind {
-  readonly appendedBones: Bone[];
-  readonly appendedParents: Bone[];
-  readonly appendedInverses: Matrix4[];
-  readonly remappedSkeleton: Skeleton;
-}
-
 /**
  * Append active weighted wearable spring-chain bones (e.g. Standard/Mobile VRMC_springBone
  * cloak chains parented under `upperChest`/`chest`/`spine`/`hips`) onto the shared skeleton
@@ -720,26 +897,15 @@ function prepareWearableSpringChainBind(
   sourceSkeleton: Skeleton | undefined,
   retainedBones: readonly Bone[],
   retainedInverses: readonly Matrix4[],
-): PreparedWearableSpringBind | null {
+): PreparedSpringChainAppend | null {
   if (!sourceSkeleton?.bones.length) return null;
-  const skinIdxAttr = sourceGeometry.getAttribute('skinIndex');
-  const skinWgtAttr = sourceGeometry.getAttribute('skinWeight');
-  if (!skinIdxAttr || !skinWgtAttr) return null;
+  const activeIndices = collectActiveSkinBoneIndices(sourceGeometry);
+  if (activeIndices.size === 0) return null;
 
-  const retainedByName = new Map<string, { bone: Bone; idx: number }>();
-  retainedBones.forEach((b, idx) => retainedByName.set(b.name, { bone: b, idx }));
+  const retainedNames = new Set(retainedBones.map(b => b.name));
   const srcBones = sourceSkeleton.bones;
   const srcBoneToIdx = new Map<Object3D, number>();
   srcBones.forEach((b, idx) => srcBoneToIdx.set(b, idx));
-
-  const activeIndices = new Set<number>();
-  for (let i = 0; i < skinIdxAttr.count; i++) {
-    for (let k = 0; k < 4; k++) {
-      if (skinWgtAttr.getComponent(i, k) > 0) {
-        activeIndices.add(skinIdxAttr.getComponent(i, k));
-      }
-    }
-  }
 
   const needed = new Set<number>();
   for (const idx of activeIndices) {
@@ -749,7 +915,7 @@ function prepareWearableSpringChainBind(
     let anchored = false;
     while (cursor !== undefined) {
       const bone: Bone = srcBones[cursor]!;
-      if (retainedByName.has(bone.name) || needed.has(cursor)) {
+      if (retainedNames.has(bone.name) || needed.has(cursor)) {
         anchored = true;
         break;
       }
@@ -767,69 +933,15 @@ function prepareWearableSpringChainBind(
   for (let i = 0; i < srcBones.length; i++) {
     if (needed.has(i)) orderedIndices.push(i);
   }
-  if (retainedBones.length + orderedIndices.length > 96) {
-    throw new RangeError(
-      `Shared skeleton with appended wearable springs exceeds 96 joints (${retainedBones.length + orderedIndices.length})`,
-    );
-  }
 
-  const tempSkeleton = {
-    bones: retainedBones as Bone[],
-    boneInverses: retainedInverses as Matrix4[],
-  } as Skeleton;
-  const bindWorldByBone = new Map<Bone, Matrix4>();
-  const clonedBySrcIdx = new Map<number, Bone>();
-  const appendedBones: Bone[] = [];
-  const appendedParents: Bone[] = [];
-  const appendedInverses: Matrix4[] = [];
-
-  for (const srcIdx of orderedIndices) {
-    const srcBone = srcBones[srcIdx]!;
-    const parentSrcIdx = srcBone.parent ? srcBoneToIdx.get(srcBone.parent) : undefined;
-    if (parentSrcIdx === undefined) return null;
-    let parentBone: Bone | undefined;
-    let parentBindWorld: Matrix4 | undefined;
-    const clonedParent = clonedBySrcIdx.get(parentSrcIdx);
-    if (clonedParent) {
-      parentBone = clonedParent;
-      parentBindWorld = bindWorldByBone.get(clonedParent);
-    } else {
-      const existing = retainedByName.get(srcBones[parentSrcIdx]!.name);
-      if (existing) {
-        parentBone = existing.bone;
-        parentBindWorld = boneBindWorldMatrix(tempSkeleton, existing.idx);
-      }
-    }
-    if (!parentBone || !parentBindWorld) return null;
-
-    const srcBindWorld = boneBindWorldMatrix(sourceSkeleton, srcIdx);
-    const srcParentBindWorld = boneBindWorldMatrix(sourceSkeleton, parentSrcIdx);
-    const localMatrix = srcParentBindWorld.clone().invert().multiply(srcBindWorld);
-    const newBindWorld = parentBindWorld.clone().multiply(localMatrix);
-    const newBindInv = newBindWorld.clone().invert();
-
-    const cloned = new Bone();
-    cloned.name = srcBone.name;
-    cloned.position.setFromMatrixPosition(localMatrix);
-    cloned.quaternion.setFromRotationMatrix(localMatrix);
-    cloned.scale.set(1, 1, 1);
-
-    clonedBySrcIdx.set(srcIdx, cloned);
-    bindWorldByBone.set(cloned, newBindWorld);
-    appendedBones.push(cloned);
-    appendedParents.push(parentBone);
-    appendedInverses.push(newBindInv);
-  }
-
-  return {
-    appendedBones,
-    appendedParents,
-    appendedInverses,
-    remappedSkeleton: {
-      bones: [...retainedBones, ...appendedBones],
-      boneInverses: [...retainedInverses, ...appendedInverses],
-    } as Skeleton,
-  };
+  return buildAppendedSpringChainPlan(sourceSkeleton, retainedBones, retainedInverses, orderedIndices, {
+    errorLabel: 'wearable',
+    transformBindWorld: (srcBindWorld, parentSrcIdx, parentBindWorld) => {
+      const srcParentBindWorld = boneBindWorldMatrix(sourceSkeleton, parentSrcIdx!);
+      const localMatrix = srcParentBindWorld.clone().invert().multiply(srcBindWorld);
+      return parentBindWorld.clone().multiply(localMatrix);
+    },
+  });
 }
 
 /**
@@ -867,16 +979,7 @@ export function bindSharedHairToSkeleton(
     };
   }
 
-  for (let i = 0; i < prepared.appendedBones.length; i++) {
-    const bone = prepared.appendedBones[i]!;
-    const parent = prepared.appendedParents[i]!;
-    parent.add(bone);
-    sharedSkeleton.bones.push(bone);
-    sharedSkeleton.boneInverses.push(prepared.appendedInverses[i]!);
-  }
-  if (prepared.appendedBones.length) {
-    syncSkeletonBufferSize(sharedSkeleton);
-  }
+  attachAppendedSpringBones(sharedSkeleton, prepared);
 
   const working = new SkinnedMesh(prepared.geometry, mesh.material);
   working.name = mesh.name;
@@ -886,6 +989,7 @@ export function bindSharedHairToSkeleton(
   try {
     bindShared(working, sharedSkeleton);
   } catch (error) {
+    for (const tip of prepared.appendedTipBones) tip.removeFromParent();
     detachAppendedSpringBones(sharedSkeleton, prepared.appendedBones);
     if (prepared.ownsGeometry) prepared.geometry.dispose();
     if (working.geometry !== prepared.geometry && working.geometry !== sourceGeometry) {
@@ -910,6 +1014,7 @@ export function bindSharedHairToSkeleton(
     detach() {
       if (detached) return;
       detached = true;
+      for (const tip of prepared.appendedTipBones) tip.removeFromParent();
       detachAppendedSpringBones(sharedSkeleton, prepared.appendedBones);
       if (mesh.geometry !== sourceGeometry) {
         mesh.geometry.dispose();
@@ -1148,6 +1253,9 @@ function adaptPbr(material: SkinnedMesh['material'], options: AvatarMaterialOpti
     }),
     ...options,
   });
+  if (live) {
+    result.setMicroPoreEnabled(live.microPoreEnabled);
+  }
   if (live && options.skinDetails === undefined && options.skinUndertone === undefined) {
     result.uSkinUndertone.value = live.uSkinUndertone.value;
     result.uFreckles.value = live.uFreckles.value;
@@ -1556,16 +1664,114 @@ function sourceState(mesh: SkinnedMesh) {
     inverse: mesh.bindMatrixInverse.clone() };
 }
 
+function readSpringBoneExtension(data: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  const ext = (data?.gltfExtensions ?? data?.extensions) as Record<string, unknown> | undefined;
+  const spring = ext?.VRMC_springBone as { springs?: unknown[] } | undefined;
+  return spring?.springs?.length ? (spring as Record<string, unknown>) : undefined;
+}
+
+/**
+ * Resolve VRMC_springBone metadata from explicit hairSpringSource, mesh.userData, or
+ * mesh.parent.userData and remap node indices onto the live mounted bones under headBone.
+ */
+function buildMountedHairSpringSource(
+  mesh: SkinnedMesh,
+  sharedSkeleton: Skeleton,
+  headBone: Bone | undefined,
+  explicitSource?: VrmCoreSource | Object3D | null,
+  previousParent?: Object3D | null,
+): VrmCoreSource | null {
+  const rawSource: VrmCoreSource | undefined = explicitSource
+    ? ('scene' in explicitSource ? explicitSource : { scene: explicitSource })
+    : undefined;
+  const springExt =
+    (rawSource?.parser?.json?.extensions?.VRMC_springBone as { springs?: unknown[] } | undefined)?.springs?.length
+      ? rawSource!.parser!.json!.extensions!.VRMC_springBone
+      : readSpringBoneExtension(rawSource?.userData)
+        ?? readSpringBoneExtension(rawSource?.scene.userData)
+        ?? readSpringBoneExtension(mesh.userData)
+        ?? readSpringBoneExtension(previousParent?.userData);
+  if (!springExt) return null;
+
+  const anchor = headBone ?? sharedSkeleton.bones.find(b => b.name === 'head') ?? mesh;
+  const liveByName = new Map<string, Object3D>();
+  const liveByIndex = new Map<number, Object3D>();
+  for (const bone of sharedSkeleton.bones) {
+    if (bone.name) liveByName.set(bone.name, bone);
+  }
+  anchor.traverse(node => {
+    if (node.name) liveByName.set(node.name, node);
+    const idx = node.userData.gltfNodeIndex ?? node.userData.nodeIndex;
+    if (Number.isInteger(idx)) liveByIndex.set(idx as number, node);
+  });
+
+  const nodes: Object3D[] = [];
+  const registerMapped = (idx: number, srcNode?: Object3D, nodeName?: string) => {
+    const byIdx = liveByIndex.get(idx);
+    if (byIdx) {
+      nodes[idx] = byIdx;
+      return;
+    }
+    const name = nodeName ?? srcNode?.name;
+    if (name && liveByName.has(name)) {
+      nodes[idx] = liveByName.get(name)!;
+      return;
+    }
+    if (srcNode) nodes[idx] = srcNode;
+  };
+
+  if (rawSource?.nodes) {
+    rawSource.nodes.forEach((node, i) => {
+      if (node) registerMapped(i, node);
+    });
+  }
+  if (rawSource?.parser?.json?.nodes) {
+    rawSource.parser.json.nodes.forEach((def, i) => {
+      if (!nodes[i]) registerMapped(i, undefined, def.name);
+    });
+  }
+  rawSource?.scene.traverse(node => {
+    const idx = rawSource.parser?.associations?.get(node)?.nodes
+      ?? node.userData.gltfNodeIndex
+      ?? node.userData.nodeIndex;
+    if (Number.isInteger(idx) && !nodes[idx as number]) {
+      registerMapped(idx as number, node);
+    }
+  });
+  for (const [idx, node] of liveByIndex) {
+    if (!nodes[idx]) nodes[idx] = node;
+  }
+
+  return {
+    scene: anchor,
+    parser: rawSource?.parser,
+    nodes: nodes.length > 0 ? nodes : undefined,
+    userData: { gltfExtensions: { VRMC_springBone: springExt } },
+  };
+}
+
 interface MountedPart extends AvatarPart {
   source: ReturnType<typeof sourceState>;
   convert?: (positions: Float32Array) => void;
   visible: boolean;
   appendedSpringBones?: Bone[];
+  appendedTipBones?: Bone[];
+  unregisterHairSprings?: () => void;
+  hairSpringSource?: VrmCoreSource | Object3D | null;
+  vrmSolverOverride?: VrmCoreSolver | null;
+  sourceParent?: Object3D | null;
 }
 
 function detach(part: MountedPart, sharedSkeleton?: Skeleton): void {
-  const { mesh, source, appendedSpringBones } = part;
+  const { mesh, source, appendedSpringBones, appendedTipBones } = part;
+  // Unregister hair springs BEFORE detaching spring bones from the skeleton so
+  // VrmCoreSolver restores rest rotations cleanly and drops all segment references.
+  part.unregisterHairSprings?.();
+  part.unregisterHairSprings = undefined;
   mesh.removeFromParent();
+  if (appendedTipBones?.length) {
+    for (const tip of appendedTipBones) tip.removeFromParent();
+  }
   if (appendedSpringBones?.length && sharedSkeleton) {
     detachAppendedSpringBones(sharedSkeleton, appendedSpringBones);
   }
@@ -1599,17 +1805,65 @@ export class AvatarLiveRig {
   private currentHatTuck = 0;
   private currentGoggleTuck = 0;
   private _baseAssetId?: string;
+  private _vrmSolver?: VrmCoreSolver | null;
 
-  constructor(sharedSkeleton: Skeleton, root: Object3D = new Group(), options: { baseAssetId?: string } = {}) {
+  constructor(
+    sharedSkeleton: Skeleton,
+    root: Object3D = new Group(),
+    options: { baseAssetId?: string; vrmSolver?: VrmCoreSolver | null } = {},
+  ) {
     this.sharedSkeleton = sharedSkeleton;
     this.root = root;
     this._baseAssetId = options.baseAssetId;
+    this._vrmSolver = options.vrmSolver ?? null;
     validateSkeleton(sharedSkeleton);
     for (const bone of sharedSkeleton.bones) if (!bone.parent) root.add(bone);
   }
 
   get baseAssetId(): string | undefined { return this._baseAssetId; }
   setBaseAssetId(assetId: string | undefined): void { this._baseAssetId = assetId; }
+
+  get vrmSolver(): VrmCoreSolver | null { return this._vrmSolver ?? null; }
+
+  /** Attach or swap the VrmCoreSolver used for mounted hair spring chains (cleanly re-registering active hair). */
+  setVrmSolver(solver: VrmCoreSolver | null | undefined): void {
+    const next = solver ?? null;
+    if (this._vrmSolver === next) return;
+    this._vrmSolver = next;
+    const hairPart = this.mounted.get('hair');
+    if (hairPart && !hairPart.vrmSolverOverride) {
+      hairPart.unregisterHairSprings?.();
+      hairPart.unregisterHairSprings = undefined;
+      if (next) {
+        hairPart.unregisterHairSprings = this.registerMountedHairSprings(
+          next,
+          hairPart.mesh,
+          hairPart.hairSpringSource,
+          hairPart.sourceParent,
+        );
+      }
+    }
+  }
+
+  private registerMountedHairSprings(
+    solver: VrmCoreSolver | null | undefined,
+    mesh: SkinnedMesh,
+    explicitSource?: VrmCoreSource | Object3D | null,
+    previousParent?: Object3D | null,
+  ): (() => void) | undefined {
+    if (!solver) return undefined;
+    const headBone = this.sharedSkeleton.bones.find(b => b.name === 'head');
+    const springSource = buildMountedHairSpringSource(
+      mesh,
+      this.sharedSkeleton,
+      headBone,
+      explicitSource,
+      previousParent,
+    );
+    if (!springSource) return undefined;
+    this.root.updateMatrixWorld(true);
+    return solver.registerHairSprings(springSource, headBone);
+  }
 
   get parts(): ReadonlyMap<string, AvatarPart> { return this.mounted; }
   get hideRegionMask(): number { return this.combinedMask; }
@@ -2022,24 +2276,18 @@ export class AvatarLiveRig {
     }
     this.resumeEditing();
     if (slot === 'head') this.disposeHeadPoseNormals();
+    const sourceParent = mesh.parent;
     if (previous) detach(previous, this.sharedSkeleton);
     const springAppend = preparedHair ?? preparedWearableSprings;
     if (springAppend && springAppend.appendedBones.length > 0) {
-      for (let i = 0; i < springAppend.appendedBones.length; i++) {
-        const bone = springAppend.appendedBones[i]!;
-        const parent = springAppend.appendedParents[i]!;
-        parent.add(bone);
-        this.sharedSkeleton.bones.push(bone);
-        this.sharedSkeleton.boneInverses.push(springAppend.appendedInverses[i]!);
-      }
-      syncSkeletonBufferSize(this.sharedSkeleton);
+      attachAppendedSpringBones(this.sharedSkeleton, springAppend);
     }
     mesh.geometry = staged.geometry;
     mesh.material = staged.material;
     mesh.bindMode = AttachedBindMode;
     mesh.bind(this.sharedSkeleton, mesh.bindMatrix);
     if (convert || preparedHair || preparedWearableSprings) Object.assign(mesh, { boundingBox: null, boundingSphere: null });
-    this.mounted.set(slot, {
+    const mountedPart: MountedPart = {
       ...options,
       ...(isClothPanel ? { clothPanel: true } : {}),
       mesh,
@@ -2048,8 +2296,27 @@ export class AvatarLiveRig {
       convert,
       visible: mesh.visible,
       ...(springAppend?.appendedBones.length ? { appendedSpringBones: springAppend.appendedBones } : {}),
-    });
+      ...(springAppend?.appendedTipBones.length ? { appendedTipBones: springAppend.appendedTipBones } : {}),
+      ...(options.hairSpringSource !== undefined ? { hairSpringSource: options.hairSpringSource } : {}),
+      ...(options.vrmSolver !== undefined ? { vrmSolverOverride: options.vrmSolver } : {}),
+      sourceParent,
+    };
     this.root.add(mesh);
+    if (isHairSlot) {
+      const solver = options.vrmSolver !== undefined ? options.vrmSolver : this._vrmSolver;
+      try {
+        mountedPart.unregisterHairSprings = this.registerMountedHairSprings(
+          solver,
+          mesh,
+          options.hairSpringSource,
+          sourceParent,
+        );
+      } catch (error) {
+        detach(mountedPart, this.sharedSkeleton);
+        throw error;
+      }
+    }
+    this.mounted.set(slot, mountedPart);
     if (slot === 'hair' && (this.currentHatTuck > 0 || this.currentGoggleTuck > 0 || this.targetHairTuck.hideHair)) {
       this.applyHairTuckWeightsToMeshes();
     }

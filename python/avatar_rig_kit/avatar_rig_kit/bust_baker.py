@@ -126,7 +126,7 @@ class Portrait:
 
 NEKO = Portrait("neko-scholar-bust", "Neko Scholar", "neko-scholar", 4_500_000, 0.997, 0.282)
 HUMAN = Portrait(
-    "stylized-human-bust", "Stylized Explorer", "protagonist-human", 5_000_000, 1.132, 0.386
+    "stylized-human-bust", "Stylized Explorer", "protagonist-masculine", 5_000_000, 1.132, 0.386
 )
 PORTRAITS = {p.id: p for p in (NEKO, HUMAN)}
 
@@ -807,7 +807,7 @@ def _materials(doc, portrait, source, raw, hair, charts):
             doc.data[k].append("KHR_mesh_quantization")
 
     if not portrait.cat and raw is None:
-        # Wave 2 protagonist-human ships separate Face and Body KTX2 materials.
+        # Modular protagonist bases ship separate Face and Body KTX2 materials.
         src_images = {}
         head_mat_idx = next(m for m in source.data["meshes"] if m["name"] == "Head")["primitives"][0]["material"]
         body_mat_idx = next(m for m in source.data["meshes"] if m["name"] == "Body")["primitives"][0]["material"]

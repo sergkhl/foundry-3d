@@ -13,7 +13,7 @@ import numpy as np
 
 from .._gltf import hierarchy
 from .._tooling import read_primitive, require
-from ..pis_weights import Skeleton
+from .._weights import Skeleton
 from ._geometry import unit
 
 

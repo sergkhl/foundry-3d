@@ -14,6 +14,7 @@ from avatar_rig_kit import compute_sha256, verify_linear_uastc_tint_mask
 from avatar_rig_kit._gltf import hierarchy, read_glb_chunks, write_glb_chunks
 from avatar_rig_kit._portrait import pixels
 from avatar_rig_kit._wearable_geometry import TriangleIndex
+from avatar_rig_kit._weights import Skeleton
 from avatar_rig_kit.cage_baker import bake_cage
 from avatar_rig_kit.hair_card_gen import Scalp, curves_groom
 from avatar_rig_kit.hair_card_gen._geometry import build_card_strip, tuck_slivers, unit
@@ -33,9 +34,8 @@ from avatar_rig_kit.hair_card_gen.quality import (
     validate_rig,
 )
 from avatar_rig_kit.hair_card_gen.styles import STYLES, guide_locks
-from avatar_rig_kit.pis_weights import Skeleton
 from avatar_rig_kit.sync_shared_assets import _validate_wave2_hair_glb
-from avatar_rig_kit.trait_basis import FACE_TRAITS, read_trait_basis
+from avatar_rig_kit.trait_basis import MODULAR_FACE_TRAITS, read_trait_basis
 
 LIBRARY = tools.FOUNDRY_ROOT / "assets-library"
 WEARABLES = LIBRARY / "wearables"
@@ -699,23 +699,32 @@ def test_rigid_mounts_and_extreme_clearance(delivery, tier):
     assert verify_linear_uastc_tint_mask(tint)["dimensions"] == [size, size]
     casing = np.vstack(list(parts.values()))
 
-    # The pre-existing rigid wearables must also remain safe on their
-    # original base across independent facial traits and expression bounds.
-    original = LIBRARY / "bases/protagonist-human"
-    pivot = np.asarray(_json(original / "landmarks.json")["joints"]["head"])
-    hero = tools.read_glb(original / f"protagonist_hero_{tier}.glb")
-    head = next(i for i, n in enumerate(hero.data["nodes"]) if n.get("name") == "head")
-    np.testing.assert_allclose(hierarchy(hero.data["nodes"])[1][head, :3, 3], pivot, atol=1e-6, rtol=0)
-    attrs, faces, morphs = tools.read_primitive(hero, "Head")
-    basis = read_trait_basis(original / f"protagonist_traits_{tier}.bin")
-    assert len(morphs) == 52 and len(FACE_TRAITS) == 8
-    traits = np.asarray([basis.traits[k].meshes["Head"] for k in FACE_TRAITS], float)
-    expressions = np.asarray(list(morphs.values()), float)
-    # Independent [-1, 1] traits and [0, 1] expression channels, including
-    # simultaneous jawOpen and mouthSmileLeft / mouthSmileRight.
-    center = (attrs["POSITION"] - pivot + 0.5 * expressions.sum(0))[faces]
-    uncertainty = (abs(traits).sum(0) + 0.5 * abs(expressions).sum(0))[faces]
-    _assert_separated(center, casing, 0.010, uncertainty)
-
+    # Rigid wearables must remain strictly clear across both modular bases under
+    # one-hot modular facial traits and ARKit-52 expression bounds.
     clear = _json(HAIR / "manifest.json")["metadata"]["stylesClearance"][STYLES[0]]
-    _assert_separated(center, goggles + clear["foreheadOffsetM"], 0, uncertainty)
+    for base in BASES:
+        base_dir = LIBRARY / "bases" / base
+        stem = base.replace("-", "_")
+        pivot = np.asarray(_json(base_dir / "landmarks.json")["joints"]["head"])
+        fit = meta["headFits"][base]
+        hero = tools.read_glb(base_dir / f"{stem}_{tier}.glb")
+        head = next(i for i, n in enumerate(hero.data["nodes"]) if n.get("name") == "head")
+        np.testing.assert_allclose(hierarchy(hero.data["nodes"])[1][head, :3, 3], pivot, atol=1e-6, rtol=0)
+        attrs, faces, morphs = tools.read_primitive(hero, "Head")
+        basis = read_trait_basis(base_dir / f"{stem}_traits_{tier}.bin")
+        assert len(morphs) == 52 and len(MODULAR_FACE_TRAITS) == 17
+        zeros = np.zeros_like(attrs["POSITION"], dtype=float)
+        groups = {}
+        for key in MODULAR_FACE_TRAITS:
+            groups.setdefault(key.split("_", 1)[0], [zeros]).append(
+                basis.traits[key].meshes["Head"].astype(float)
+            )
+        lo = sum(np.minimum.reduce(deltas) for deltas in groups.values())
+        hi = sum(np.maximum.reduce(deltas) for deltas in groups.values())
+        expressions = np.asarray(list(morphs.values()), float)
+        center = (attrs["POSITION"] - pivot + 0.5 * (lo + hi) + 0.5 * expressions.sum(0))[faces]
+        uncertainty = (0.5 * (hi - lo) + 0.5 * abs(expressions).sum(0))[faces]
+        fitted_casing = casing * fit["scale"] + fit["offsetM"]
+        fitted_goggles = (goggles + clear["foreheadOffsetM"]) * fit["scale"] + fit["offsetM"]
+        _assert_separated(center, fitted_casing, 0.001, uncertainty)
+        _assert_separated(center, fitted_goggles, 0, uncertainty)

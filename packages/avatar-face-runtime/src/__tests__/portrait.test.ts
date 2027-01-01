@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  AgXToneMapping, AnimationClip, BasicShadowMap, Bone, BufferGeometry, Color, CubeRenderTarget, CustomToneMapping, DirectionalLight, DoubleSide,
+  AgXToneMapping, AnimationClip, BasicShadowMap, Bone, BufferAttribute, BufferGeometry, Color, CubeRenderTarget, CustomToneMapping, DirectionalLight, DoubleSide,
   DataUtils, EquirectangularReflectionMapping, Float32BufferAttribute, FrontSide, Group, HalfFloatType,
+  Int16BufferAttribute, InterleavedBuffer, InterleavedBufferAttribute,
   LinearSRGBColorSpace, Mesh, MeshPhysicalNodeMaterial, MeshStandardMaterial, MeshStandardNodeMaterial,
   Matrix4, NoColorSpace, NodeFrame, PMREMGenerator, PerspectiveCamera, PlaneGeometry, Quaternion,
   QuaternionKeyframeTrack, RGBAFormat, RGFormat, RenderTarget, RepeatWrapping, SRGBColorSpace, Scene, ShadowNode,
-  Skeleton, SkinnedMesh, Texture, UnsignedByteType, Vector2, Vector3, WGSLNodeBuilder, WebGPURenderer,
+  Skeleton, SkinnedMesh, Texture, Uint8BufferAttribute, UnsignedByteType, Vector2, Vector3, WGSLNodeBuilder, WebGPURenderer,
   type Camera,
 } from 'three/webgpu';
 import { lights, materialEnvRotation } from 'three/tsl';
@@ -1301,9 +1302,14 @@ describe('portraitBustBinder', () => {
     const oldDispose = vi.spyOn(oldCardMat, 'dispose');
     binding.setHairAlphaMode('alphaHash');
     expect(binding.alphaMode).toBe('alphaHash');
+    const hashedCardMat = cards.material as AvatarHairMaterial;
+    expect(hashedCardMat.alphaMode).toBe('alphaHash');
+    expect(hashedCardMat.alphaHash).toBe(true);
+    expect(hashedCardMat.map).toBe(oldCardMat.map);
+    expect(oldDispose).not.toHaveBeenCalled();
+    // Returning to mask reuses the exact cached original material with zero disposal.
+    binding.setHairAlphaMode('mask');
     expect(cards.material).toBe(oldCardMat);
-    expect((cards.material as AvatarHairMaterial).alphaMode).toBe('alphaHash');
-    expect((cards.material as AvatarHairMaterial).alphaHash).toBe(true);
     expect(oldDispose).not.toHaveBeenCalled();
 
     binding.dispose();
@@ -1669,10 +1675,40 @@ describe('lifted portrait engine helpers', () => {
         expect(real.binding.eyeMaterials.caruncle!.envMapRotation.y).toBeCloseTo(rig.scene.environmentRotation.y);
         real.update({ dt: 0.1, time: 1.2, rig, paused: true });
         expect(real.binding.eyeMaterials.left!.uPupilScale.value).toBe(1);
+        const firstRimPass = real.rimPass!;
         const stdSettings = resolvePortraitQualitySettings('standard', realManifest);
         real.applyQuality(stdSettings, rig);
         expect(real.rimPass).toBeUndefined();
+        expect(firstRimPass.disposed).toBe(false);
+        expect(firstRimPass.renderTarget.width).toBe(1);
+        expect(firstRimPass.renderTarget.height).toBe(1);
         expect(real.binding.alphaToCoverage).toBe(true);
+        // Returning to desktop-ultra reuses the parked rim pass and restores 256x256 with identical TextureNode cache key.
+        const skinKeyAfterStd = real.binding.skinMaterials[0]!.customProgramCacheKey();
+        real.applyQuality(ultraSettings, rig);
+        expect(real.rimPass).toBe(firstRimPass);
+        expect(firstRimPass.renderTarget.width).toBe(256);
+        expect(firstRimPass.renderTarget.height).toBe(256);
+        const skinKeyUltra1 = real.binding.skinMaterials[0]!.customProgramCacheKey();
+        expect(skinKeyUltra1).not.toBe(skinKeyAfterStd);
+        real.applyQuality(stdSettings, rig);
+        expect(real.binding.skinMaterials[0]!.customProgramCacheKey()).toBe(skinKeyAfterStd);
+        const cardMesh = real.binding.hairCardMeshes.find(m => m.name === 'HairCombed')!;
+        const stdHairMat = cardMesh.material as AvatarHairMaterial;
+        const stdHairVersion = stdHairMat.version;
+        real.applyQuality(ultraSettings, rig);
+        expect(real.binding.skinMaterials[0]!.customProgramCacheKey()).toBe(skinKeyUltra1);
+        const ultraHairMat = cardMesh.material as AvatarHairMaterial;
+        const ultraHairVersion = ultraHairMat.version;
+        expect(ultraHairMat).not.toBe(stdHairMat);
+        expect(ultraHairMat.map).toBe(stdHairMat.map);
+        // Subsequent warm toggles swap between cached lean mask and alphaHash materials (0 version bumps).
+        real.applyQuality(stdSettings, rig);
+        expect(cardMesh.material).toBe(stdHairMat);
+        expect(stdHairMat.version).toBe(stdHairVersion);
+        real.applyQuality(ultraSettings, rig);
+        expect(cardMesh.material).toBe(ultraHairMat);
+        expect(ultraHairMat.version).toBe(ultraHairVersion);
       } finally {
         real.dispose();
       }
@@ -1683,9 +1719,15 @@ describe('lifted portrait engine helpers', () => {
       expect(ultraPass.forward.velocityNode!.value).toMatchObject({ format: RGFormat, type: HalfFloatType });
       expect(ultraPass.pipeline.outputColorTransform).toBe(false);
       expect(ultraPass.realistic.value).toBe(false);
+      expect('activate' in ultraPass).toBe(false);
       ultraPass.realistic.value = true;
       expect(ultraPass.realistic.value).toBe(true);
+      ultraPass.setActive(false);
+      ultraPass.setActive(true);
       ultraPass.reset();
+      expect(ultraPass.forward.scenePass.renderTarget.width).toBe(1);
+      expect(ultraPass.forward.scenePass.renderTarget.height).toBe(1);
+      ultraPass.setActive(true);
       ultraPass.dispose();
     } finally {
       rig.dispose();
@@ -1798,6 +1840,41 @@ describe('lifted portrait engine helpers', () => {
       gpuFrameAvgMs: null,
       rimDepthPassLastMs: null,
     });
+  });
+
+  it('pre-widens unnormalized 8/16-bit integer vertex attributes at bind time for stable WebGPU cache keys', () => {
+    const gltf = buildRealisticGltf();
+    const head = gltf.scene.getObjectByName('Head_Skin') as SkinnedMesh;
+    head.geometry.setAttribute('skinIndex', new Uint8BufferAttribute([0, 1, 2, 3, 1, 0, 0, 0, 2, 0, 0, 0], 4));
+    head.geometry.setAttribute('skinWeight', new BufferAttribute(new Uint8Array([255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0]), 4, true));
+    head.geometry.setAttribute('customSigned', new Int16BufferAttribute([-2, 3, 4], 1));
+    const interleaved = new InterleavedBuffer(new Uint16Array([1, 2, 3, 4, 5, 6]), 2);
+    head.geometry.setAttribute('customInterleaved', new InterleavedBufferAttribute(interleaved, 2, 0));
+
+    const eyeTex = new Texture();
+    const binding = bindPortraitBust(gltf, {
+      id: 'realistic-female',
+      style: 'realistic',
+      hairAlphaMode: 'mask',
+      createEyeReflection: () => ({ texture: eyeTex, dispose: () => {} }),
+    });
+    try {
+      const skinIndex = head.geometry.getAttribute('skinIndex') as BufferAttribute;
+      expect(skinIndex.array).toBeInstanceOf(Uint32Array);
+      expect(Array.from(skinIndex.array)).toEqual([0, 1, 2, 3, 1, 0, 0, 0, 2, 0, 0, 0]);
+      // Normalized attributes (e.g. UNORM8 skinWeight) and interleaved attributes stay untouched.
+      const skinWeight = head.geometry.getAttribute('skinWeight') as BufferAttribute;
+      expect(skinWeight.array).toBeInstanceOf(Uint8Array);
+      expect(skinWeight.normalized).toBe(true);
+      const signed = head.geometry.getAttribute('customSigned') as BufferAttribute;
+      expect(signed.array).toBeInstanceOf(Int32Array);
+      expect(Array.from(signed.array)).toEqual([-2, 3, 4]);
+      const interleavedAttr = head.geometry.getAttribute('customInterleaved') as InterleavedBufferAttribute;
+      expect(interleavedAttr.data.array).toBeInstanceOf(Uint16Array);
+    } finally {
+      binding.dispose();
+      eyeTex.dispose();
+    }
   });
 
   it('exposes the Three-free ./speech subpath entry cleanly', () => {

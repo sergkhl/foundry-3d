@@ -23,10 +23,7 @@ from PIL import Image
 def head_fits():
     data = json.loads((LIB / "wearables/protagonist-hair/manifest.json").read_text())
     clearance = data["metadata"]["stylesClearance"]["hair_swept_part"]
-    return {
-        "protagonist-human": {"scale": [1, 1, 1], "offsetM": [0, 0, 0]},
-        **clearance["headFits"],
-    }
+    return dict(clearance["headFits"])
 
 
 def srgb_to_linear(x):

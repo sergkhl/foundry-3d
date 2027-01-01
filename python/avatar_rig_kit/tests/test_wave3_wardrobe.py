@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from avatar_rig_kit._tooling import image_bytes, read_glb, read_primitive, run_blender_script
+from avatar_rig_kit._weights import Skeleton, skin_vertices, unpack_weights
 from avatar_rig_kit.armpit_qa import (
     _ktx_rgba8,
     audit_glb_shoulder_armpit,
@@ -18,7 +19,6 @@ from avatar_rig_kit.armpit_qa import (
 from avatar_rig_kit.cage_baker import CageProjector, read_cage_bin
 from avatar_rig_kit.hair_card_gen.binding import bind_hair
 from avatar_rig_kit.hair_card_gen.fit import BAND_SLOPE, BAND_Y, GOGGLE_OFFSET
-from avatar_rig_kit.pis_weights import Skeleton, skin_vertices, unpack_weights
 from avatar_rig_kit.trait_basis import read_trait_basis
 from avatar_rig_kit.wearable_bvh_qa import SCULPT_CORNERS, check_bvh_intersections
 
@@ -64,8 +64,6 @@ def test_catalog_inventory_and_role_identity(catalog, item):
     m = entry["metadata"]
     assert entry["id"] == item and m["slot"] == GARMENTS.get(item, "headAccessory")
     bases = set(BASES)
-    if item in (*GEAR, "explorer-tech-jacket"):
-        bases.add("protagonist-human")
     assert set(m["fits"].values()) == bases
     if item in GEAR:
         assert m["socket"] == "Socket_Head" and m["parentBone"] == "head"
@@ -430,10 +428,7 @@ def test_split_collar_has_a_bevel_metal_return_and_separate_lining(synced, tier,
 
 @pytest.mark.parametrize(
     "item,base",
-    [
-        *((item, base) for item in ("explorer-tshirt", SUIT, "explorer-tech-jacket") for base in BASES),
-        ("explorer-tech-jacket", "protagonist-human"),
-    ],
+    [(item, base) for item in ("explorer-tshirt", SUIT, "explorer-tech-jacket") for base in BASES],
 )
 @pytest.mark.parametrize("tier", TIERS)
 def test_packed_armpits_in_locomotion(synced, item, base, tier):
@@ -457,7 +452,7 @@ def test_stand_collar_retains_skin_below_the_neck_joint(synced, tier):
     """Keep the cut edge recessed even in the original human's forward lean."""
     fits = synced["explorer-tech-jacket"]["metadata"]["fitFiles"]
     for base, files in fits.items():
-        stem = "protagonist_hero" if base == "protagonist-human" else base.replace("-", "_")
+        stem = base.replace("-", "_")
         doc = read_glb(LIBRARY / "bases" / base / f"{stem}_{tier}.glb")
         body, faces, _ = read_primitive(doc, "Body")
         sk = Skeleton.from_gltf(doc)

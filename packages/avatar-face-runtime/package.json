@@ -22,6 +22,10 @@
       "types": "./dist/cloth/index.d.ts",
       "default": "./dist/cloth/index.js"
     },
+    "./cloth-config": {
+      "types": "./dist/cloth/declarativeClothConfig.d.ts",
+      "default": "./dist/cloth/declarativeClothConfig.js"
+    },
     "./driver": {
       "types": "./dist/tutorFaceDriver.d.ts",
       "default": "./dist/tutorFaceDriver.js"

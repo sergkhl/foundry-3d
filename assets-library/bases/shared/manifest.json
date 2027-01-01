@@ -1,0 +1,71 @@
+{
+  "id": "shared",
+  "category": "base",
+  "version": "1.0.0",
+  "license": "CC-BY-4.0",
+  "visibility": "public",
+  "description": "Shared linear UASTC head realism detail maps (cosmetic/scar decals, periodic micro-pores, and 4-channel wrinkles) referenced by all modular protagonist bases.",
+  "source": "Foundry 3D / scripts/protagonist/realism.py",
+  "files": [
+    {
+      "role": "cosmetic_decal_ktx2",
+      "path": "bases/shared/head_cosmetic_decal.ktx2",
+      "sha256": "fe7511191eb663f1f21a3ed885c8303e64be613a8b2747b13def5cef45a9675f",
+      "sizeBytes": 19230,
+      "tier": "shared"
+    },
+    {
+      "role": "micro_pore_ktx2",
+      "path": "bases/shared/head_micro_pore.ktx2",
+      "sha256": "72ae9f6a2d2b2f4be2b12eaa338165d23c02c6e10ea5952a45abcb83c0199f61",
+      "sizeBytes": 21559,
+      "tier": "shared"
+    },
+    {
+      "role": "wrinkle_ktx2",
+      "path": "bases/shared/head_wrinkle.ktx2",
+      "sha256": "1211b692bdf1e112c65032cd9a12e8ccfec9bfd7c46b5dd1bf078988b8290f3f",
+      "sizeBytes": 2154,
+      "tier": "shared"
+    }
+  ],
+  "metadata": {
+    "skinDetails": {
+      "firstResidentMip": {
+        "cosmetic_decal_ktx2": 1,
+        "micro_pore_ktx2": 0,
+        "wrinkle_ktx2": 0
+      },
+      "markUVOffset": [
+        0,
+        0.0859375
+      ],
+      "markBoxes": {
+        "brow_scar": [
+          0.55,
+          0.22,
+          0.72,
+          0.36
+        ],
+        "cheek_scar": [
+          0.24,
+          0.43,
+          0.42,
+          0.56
+        ],
+        "nose_bridge_band": [
+          0.42,
+          0.36,
+          0.58,
+          0.44
+        ]
+      },
+      "wrinkleChannels": [
+        "forehead",
+        "glabella",
+        "crowsFeet",
+        "nasolabial"
+      ]
+    }
+  }
+}

@@ -3,14 +3,16 @@ import {
   AttachedBindMode, Bone, BufferGeometry, Color, CompressedArrayTexture, CompressedTexture,
   DetachedBindMode, DoubleSide, Float32BufferAttribute, Group, Int8BufferAttribute,
   InterleavedBuffer, InterleavedBufferAttribute, Matrix4, Mesh, MeshStandardMaterial,
-  RGBA_ASTC_4x4_Format, Skeleton, SkinnedMesh, SRGBColorSpace, Texture,
-  Uint8BufferAttribute, Uint16BufferAttribute, Vector3,
+  NodeFrame, PerspectiveCamera, Quaternion, RGBA_ASTC_4x4_Format, RenderTarget, Scene, Skeleton,
+  SkinnedMesh, SRGBColorSpace, Texture, Uint8BufferAttribute, Uint16BufferAttribute, Vector3,
+  WGSLNodeBuilder, WebGPURenderer, type Node,
 } from 'three/webgpu';
+import { lights, mrt, output, velocity } from 'three/tsl';
 import * as runtimeExports from '../index.ts';
 import {
   ARKIT_COUNT, ARKIT_NAMES, AvatarLiveRig, AvatarMaterial, AvatarProportionSolver, AvatarTraitApplier,
   CANONICAL_F3DT_SOCKETS, CANONICAL_TRAIT_IDS, CageProjector, DEFAULT_AVATAR_RECIPE,
-  MODULAR_BODY_TRAIT_IDS, MODULAR_TRAIT_IDS, bakeAvatar,
+  MODULAR_BODY_TRAIT_IDS, MODULAR_TRAIT_IDS, VrmCoreSolver, applyMorphAwareVelocityFix, bakeAvatar,
   createAvatarMaterial, parseTraitBasis, serializeTraitBasis, updateCompressedArrayLayer,
   type AvatarRecipe, type AvatarTraitEntry,
 } from '../index.ts';
@@ -811,4 +813,338 @@ describe('bake-on-commit', () => {
       headMat.dispose();
     },
   );
+});
+
+describe('AvatarLiveRig hair spring registration and MorphVelocityTracker compatibility', () => {
+  function buildVelocityGraph(mesh: SkinnedMesh) {
+    const renderer = new WebGPURenderer({ canvas: { width: 1, height: 1 } as HTMLCanvasElement });
+    Object.assign(renderer, { hasFeature: () => false, _bindings: { getSharedBindGroup: (g: unknown) => g } });
+    const target = new RenderTarget(8, 8, { count: 2 });
+    target.textures[0]!.name = 'output';
+    target.textures[1]!.name = 'velocity';
+    renderer.setRenderTarget(target);
+    renderer.setMRT(mrt({ output, velocity }));
+
+    const builder = new WGSLNodeBuilder(mesh, renderer) as WGSLNodeBuilder & {
+      scene: Scene; lightsNode: ReturnType<typeof lights>; getUniformBufferLimit(): number;
+      build(): void;
+      uniforms: { vertex: Array<{ name: string; node: { value: unknown } }> };
+      updateBeforeNodes: Node[]; updateNodes: Node[]; updateAfterNodes: Node[];
+    };
+    const camera = new PerspectiveCamera(90, 1, 0.1, 10);
+    camera.position.z = 2;
+    camera.updateMatrixWorld();
+    builder.camera = camera;
+    builder.scene = new Scene();
+    builder.lightsNode = lights([]);
+    builder.getUniformBufferLimit = () => 65536;
+    builder.build();
+    const frame = new NodeFrame() as NodeFrame & { updateAfterNode(node: Node): void };
+    Object.assign(frame, { camera, object: mesh, material: mesh.material, renderer, scene: builder.scene });
+    return {
+      held: builder.uniforms.vertex.find(u => u.name === 'portraitPoseHeld')?.node,
+      draw(id: number) {
+        frame.frameId = id;
+        frame.renderId++;
+        for (const node of builder.updateBeforeNodes) frame.updateBeforeNode(node);
+        for (const node of builder.updateNodes) frame.updateNode(node);
+        for (const node of builder.updateAfterNodes) frame.updateAfterNode(node);
+      },
+    };
+  }
+
+  function makeSpringHairMesh(prefix: string): { mesh: SkinnedMesh; sourceGroup: Group } {
+    const sourceGroup = new Group();
+    const head = Object.assign(new Bone(), { name: 'head' });
+    head.position.set(0, 1.55, 0);
+    head.userData.gltfNodeIndex = 0;
+    const lock0 = Object.assign(new Bone(), { name: `${prefix}_0` });
+    lock0.position.set(0.05, 0.04, -0.05);
+    lock0.userData.gltfNodeIndex = 1;
+    const lock1 = Object.assign(new Bone(), { name: `${prefix}_1` });
+    lock1.position.set(0, -0.08, -0.02);
+    lock1.userData.gltfNodeIndex = 2;
+    // Unweighted spring tip child (excluded from skin palette, retained as tip for VrmCoreSolver).
+    const lockEnd = Object.assign(new Bone(), { name: `${prefix}_end` });
+    lockEnd.position.set(0, -0.06, -0.01);
+    lockEnd.userData.gltfNodeIndex = 3;
+    head.add(lock0);
+    lock0.add(lock1);
+    lock1.add(lockEnd);
+    sourceGroup.add(head);
+    sourceGroup.updateMatrixWorld(true);
+
+    const hairSkeleton = new Skeleton([head, lock0, lock1, lockEnd]);
+    const g = new BufferGeometry();
+    g.setAttribute('position', new Float32BufferAttribute([
+      0, 1.60, 0,
+      0.05, 1.59, -0.05,
+      0.05, 1.51, -0.07,
+    ], 3));
+    g.setAttribute('normal', new Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1], 3));
+    g.setAttribute('uv', new Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
+    g.setAttribute('skinIndex', new Uint16BufferAttribute([
+      0, 0, 0, 0,
+      1, 0, 0, 0,
+      2, 0, 0, 0,
+    ], 4));
+    g.setAttribute('skinWeight', new Float32BufferAttribute([
+      1, 0, 0, 0,
+      1, 0, 0, 0,
+      1, 0, 0, 0,
+    ], 4));
+    g.setIndex([0, 1, 2]);
+    const mesh = new SkinnedMesh(g, new MeshStandardMaterial({ name: 'Hair_Cards' }));
+    mesh.name = 'Body_Hair';
+    mesh.bind(hairSkeleton, new Matrix4());
+    sourceGroup.add(mesh);
+    sourceGroup.userData.gltfExtensions = {
+      VRMC_springBone: {
+        springs: [{
+          name: `${prefix}_chain`,
+          joints: [
+            { node: 1, gravityDir: [1, 0, 0], gravityPower: 0.8, stiffness: 0.4, dragForce: 0.15 },
+            { node: 2, gravityDir: [1, 0, 0], gravityPower: 0.8, stiffness: 0.4, dragForce: 0.15 },
+            { node: 3 },
+          ],
+        }],
+      },
+    };
+    return { mesh, sourceGroup };
+  }
+
+  it('wires VrmCoreSolver.registerHairSprings on hair mount/swap/unmount without breaking MorphVelocityTracker', () => {
+    const root = new Group();
+    const hips = Object.assign(new Bone(), { name: 'hips' });
+    hips.position.set(0, 0.95, 0);
+    const spine = Object.assign(new Bone(), { name: 'spine' });
+    spine.position.set(0, 0.25, 0);
+    const chest = Object.assign(new Bone(), { name: 'chest' });
+    chest.position.set(0, 0.20, 0);
+    const headBone = Object.assign(new Bone(), { name: 'head' });
+    headBone.position.set(0, 0.15, 0);
+    hips.add(spine);
+    spine.add(chest);
+    chest.add(headBone);
+    root.add(hips);
+    root.updateMatrixWorld(true);
+
+    // 4 base bones -> 4x4 boneTexture (64 floats); appending 2 hair bones crosses to 8x8 (256 floats)!
+    const sharedSkeleton = new Skeleton([hips, spine, chest, headBone]);
+    const solver = new VrmCoreSolver({
+      scene: root,
+      nodes: [hips, spine, chest, headBone],
+      userData: {
+        gltfExtensions: {
+          VRMC_vrm: { humanoid: { humanBones: { hips: { node: 0 }, head: { node: 3 } } } },
+        },
+      },
+    });
+    const registerSpy = vi.spyOn(solver, 'registerHairSprings');
+
+    const headTemplate = skin(sharedSkeleton, 1, true);
+    const head = new SkinnedMesh(headTemplate.geometry, createAvatarMaterial({ liveRegions: false }));
+    head.name = 'Head';
+    head.bind(sharedSkeleton, new Matrix4());
+    // Weight head strictly to headBone (index 3).
+    const headSkinIdx = head.geometry.getAttribute('skinIndex');
+    for (let i = 0; i < headSkinIdx.count; i++) headSkinIdx.setX(i, 3);
+
+    const body = skin(sharedSkeleton, 1, false);
+    body.name = 'Body';
+
+    const rig = new AvatarLiveRig(sharedSkeleton, root, { vrmSolver: solver });
+    rig.mount('body', body);
+    rig.mount('head', head);
+
+    // Attach MorphVelocityTracker to Head BEFORE mounting hair springs and run initial velocity frames.
+    const tracker = applyMorphAwareVelocityFix(head, head.material);
+    const velGraph = buildVelocityGraph(head);
+    velGraph.draw(1);
+    velGraph.draw(2);
+    expect(velGraph.held?.value).toBe(true);
+    const velSkel = sharedSkeleton as Skeleton & { previousBoneMatrices?: Float32Array };
+    expect(velSkel.previousBoneMatrices?.length).toBe(sharedSkeleton.boneMatrices?.length);
+    expect(sharedSkeleton.boneMatrices?.length).toBe(64);
+
+    // 1. Mount Hair A: appends weighted spring bones (not tip), crosses boneTexture power-of-two boundary
+    //    (4 -> 6 bones, 64 -> 256 floats), registers springs on VrmCoreSolver, and keeps velocity synced.
+    const { mesh: hairA } = makeSpringHairMesh('hairA');
+    rig.mount('hair', hairA, { hair: { alphaMode: 'mask' } });
+    expect(registerSpy).toHaveBeenCalledTimes(1);
+    expect(sharedSkeleton.bones.map(b => b.name)).toEqual(['hips', 'spine', 'chest', 'head', 'hairA_0', 'hairA_1']);
+    expect(sharedSkeleton.boneMatrices?.length).toBe(256);
+    expect(velSkel.previousBoneMatrices?.length).toBe(sharedSkeleton.boneMatrices?.length);
+
+    const hairA0 = sharedSkeleton.bones.find(b => b.name === 'hairA_0')!;
+    const hairA1 = sharedSkeleton.bones.find(b => b.name === 'hairA_1')!;
+    const restA0 = hairA0.quaternion.clone();
+    const restA1 = hairA1.quaternion.clone();
+
+    // Stepping VrmCoreSolver actively swings mounted hair spring joints while Head stays held!
+    solver.step(0.1);
+    expect(hairA0.quaternion.angleTo(restA0)).toBeGreaterThan(0.01);
+    expect(hairA1.quaternion.angleTo(restA1)).toBeGreaterThan(0.01);
+
+    // MorphVelocityTracker draws cleanly after skeleton expansion and active hair spring swing!
+    expect(() => velGraph.draw(3)).not.toThrow();
+    expect(() => velGraph.draw(4)).not.toThrow();
+    expect(velGraph.held?.value).toBe(true);
+
+    // 2. Swap to Hair B: unregisters Hair A springs cleanly before detaching Hair A bones, registers Hair B.
+    const { mesh: hairB } = makeSpringHairMesh('hairB');
+    rig.mount('hair', hairB, { hair: { alphaMode: 'mask' } });
+    expect(registerSpy).toHaveBeenCalledTimes(2);
+    expect(sharedSkeleton.bones.map(b => b.name)).toEqual(['hips', 'spine', 'chest', 'head', 'hairB_0', 'hairB_1']);
+    // Hair A bones were restored to rest before detachment.
+    expect(hairA0.quaternion.angleTo(restA0)).toBeLessThan(1e-6);
+
+    const hairB0 = sharedSkeleton.bones.find(b => b.name === 'hairB_0')!;
+    const restB0 = hairB0.quaternion.clone();
+    solver.step(0.1);
+    expect(hairB0.quaternion.angleTo(restB0)).toBeGreaterThan(0.01);
+    // Hair A is unregistered so stepping solver never touches detached Hair A bones again.
+    expect(hairA0.quaternion.angleTo(restA0)).toBeLessThan(1e-6);
+    expect(() => velGraph.draw(5)).not.toThrow();
+    expect(velGraph.held?.value).toBe(true);
+
+    // 3. Unmount Hair B: unregisters springs, shrinks boneTexture cleanly back to 4x4 (64 floats), velocity stays intact.
+    rig.unmount('hair');
+    expect(sharedSkeleton.bones.map(b => b.name)).toEqual(['hips', 'spine', 'chest', 'head']);
+    expect(sharedSkeleton.boneMatrices?.length).toBe(64);
+    expect(velSkel.previousBoneMatrices?.length).toBe(sharedSkeleton.boneMatrices?.length);
+    expect(hairB0.quaternion.angleTo(restB0)).toBeLessThan(1e-6);
+    solver.step(0.1);
+    expect(hairB0.quaternion.angleTo(restB0)).toBeLessThan(1e-6);
+    expect(() => velGraph.draw(6)).not.toThrow();
+    expect(() => velGraph.draw(7)).not.toThrow();
+    expect(velGraph.held?.value).toBe(true);
+
+    // 4. Genuine Head bone motion is still detected (held === false) after hair mount/unmount cycle.
+    headBone.rotation.y = 0.2;
+    headBone.updateMatrixWorld(true);
+    velGraph.draw(8);
+    expect(velGraph.held?.value).toBe(false);
+    velGraph.draw(9);
+    expect(velGraph.held?.value).toBe(true);
+
+    tracker.dispose();
+    rig.dispose();
+  });
+
+  it('appends wearable cloak spring chains via velocity-safe syncSkeletonBufferSize and detaches cleanly on unmount', () => {
+    const root = new Group();
+    const hips = Object.assign(new Bone(), { name: 'hips' });
+    hips.position.set(0, 0.95, 0);
+    const spine = Object.assign(new Bone(), { name: 'spine' });
+    spine.position.set(0, 0.20, 0);
+    const upperChest = Object.assign(new Bone(), { name: 'upperChest' });
+    upperChest.position.set(0, 0.25, 0);
+    const headBone = Object.assign(new Bone(), { name: 'head' });
+    headBone.position.set(0, 0.18, 0);
+    hips.add(spine);
+    spine.add(upperChest);
+    upperChest.add(headBone);
+    root.add(hips);
+    root.updateMatrixWorld(true);
+
+    // 4 base bones -> 4x4 boneTexture (64 floats); appending 2 cloak spring bones crosses to 8x8 (256 floats).
+    const sharedSkeleton = new Skeleton([hips, spine, upperChest, headBone]);
+    const headTemplate = skin(sharedSkeleton, 1, true);
+    const head = new SkinnedMesh(headTemplate.geometry, createAvatarMaterial({ liveRegions: false }));
+    head.name = 'Head';
+    head.bind(sharedSkeleton, new Matrix4());
+    const headSkinIdx = head.geometry.getAttribute('skinIndex');
+    for (let i = 0; i < headSkinIdx.count; i++) headSkinIdx.setX(i, 3);
+
+    const body = skin(sharedSkeleton, 1, false);
+    body.name = 'Body';
+
+    const rig = new AvatarLiveRig(sharedSkeleton, root);
+    rig.mount('body', body);
+    rig.mount('head', head);
+
+    const tracker = applyMorphAwareVelocityFix(head, head.material);
+    const velGraph = buildVelocityGraph(head);
+    velGraph.draw(1);
+    velGraph.draw(2);
+    expect(velGraph.held?.value).toBe(true);
+    const velSkel = sharedSkeleton as Skeleton & {
+      previousBoneMatrices?: Float32Array;
+      previousBoneTexture?: { image: { width: number; height: number } } | null;
+    };
+    expect(sharedSkeleton.boneMatrices?.length).toBe(64);
+    expect(velSkel.previousBoneMatrices?.length).toBe(64);
+
+    // Build a separable cloak panel wearable with VRMC_springBone chain + unweighted tip under upperChest.
+    const cloakGroup = new Group();
+    const srcUpperChest = Object.assign(new Bone(), { name: 'upperChest' });
+    srcUpperChest.position.set(0, 1.40, 0);
+    const drape0 = Object.assign(new Bone(), { name: 'Cloak_Center_0' });
+    drape0.position.set(0, -0.25, -0.10);
+    const drape1 = Object.assign(new Bone(), { name: 'Cloak_Center_1' });
+    drape1.position.set(0, -0.35, -0.05);
+    const drapeEnd = Object.assign(new Bone(), { name: 'Cloak_Center_end' });
+    drapeEnd.position.set(0, -0.25, -0.02);
+    srcUpperChest.add(drape0);
+    drape0.add(drape1);
+    drape1.add(drapeEnd);
+    cloakGroup.add(srcUpperChest);
+    cloakGroup.updateMatrixWorld(true);
+
+    const cloakSkel = new Skeleton([srcUpperChest, drape0, drape1, drapeEnd]);
+    const g = new BufferGeometry();
+    g.setAttribute('position', new Float32BufferAttribute([
+      0, 1.40, -0.08,
+      0, 1.15, -0.18,
+      0, 0.80, -0.23,
+    ], 3));
+    g.setAttribute('normal', new Float32BufferAttribute([0, 0, -1, 0, 0, -1, 0, 0, -1], 3));
+    g.setAttribute('uv', new Float32BufferAttribute([0.5, 1, 0.5, 0.5, 0.5, 0], 2));
+    g.setAttribute('skinIndex', new Uint16BufferAttribute([
+      0, 0, 0, 0,
+      1, 0, 0, 0,
+      2, 0, 0, 0,
+    ], 4));
+    g.setAttribute('skinWeight', new Float32BufferAttribute([
+      1, 0, 0, 0,
+      1, 0, 0, 0,
+      1, 0, 0, 0,
+    ], 4));
+    g.setIndex([0, 1, 2]);
+    const cloakPanel = new SkinnedMesh(g, new MeshStandardMaterial({ name: 'Cloak_Mat' }));
+    cloakPanel.name = 'Cloak_Panel';
+    cloakPanel.userData.clothPanel = true;
+    cloakPanel.bind(cloakSkel, new Matrix4());
+    cloakGroup.add(cloakPanel);
+
+    // Mount cloak panel (preparedHair is null, preparedWearableSprings is active -> no null-dereference!).
+    rig.mount('backAccessory', cloakPanel, { clothPanel: true });
+    expect(sharedSkeleton.bones.map(b => b.name)).toEqual([
+      'hips', 'spine', 'upperChest', 'head', 'Cloak_Center_0', 'Cloak_Center_1',
+    ]);
+    // Unweighted tip child is attached under Cloak_Center_1 in scene graph without inflating skin palette.
+    const liveDrape1 = sharedSkeleton.bones.find(b => b.name === 'Cloak_Center_1')!;
+    expect(liveDrape1.children.map(c => c.name)).toEqual(['Cloak_Center_end']);
+    expect(sharedSkeleton.boneMatrices?.length).toBe(256);
+    expect(velSkel.previousBoneMatrices?.length).toBe(256);
+    expect(velSkel.previousBoneTexture?.image).toMatchObject({ width: 8, height: 8 });
+    expect(() => velGraph.draw(3)).not.toThrow();
+    expect(() => velGraph.draw(4)).not.toThrow();
+    expect(velGraph.held?.value).toBe(true);
+
+    // Unmount cloak panel: spring bones & tips detach and velocity buffers shrink cleanly back to 64 floats.
+    rig.unmount('backAccessory');
+    expect(sharedSkeleton.bones.map(b => b.name)).toEqual(['hips', 'spine', 'upperChest', 'head']);
+    expect(upperChest.children.map(c => c.name)).toEqual(['head']);
+    expect(liveDrape1.children).toHaveLength(0);
+    expect(sharedSkeleton.boneMatrices?.length).toBe(64);
+    expect(velSkel.previousBoneMatrices?.length).toBe(64);
+    expect(() => velGraph.draw(5)).not.toThrow();
+    expect(() => velGraph.draw(6)).not.toThrow();
+    expect(velGraph.held?.value).toBe(true);
+
+    tracker.dispose();
+    rig.dispose();
+  });
 });

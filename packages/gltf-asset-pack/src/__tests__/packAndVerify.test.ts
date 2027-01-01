@@ -397,6 +397,15 @@ describe('Unit: UASTC_HDR Hard Rejection', () => {
     expect(() => parseAndValidateKtx2(floatUastc, { label: 'floatUastc' })).toThrow(/UASTC_HDR/);
     expect(() => getPreset('uastc_hdr')).toThrow(/UASTC_HDR/);
 
+    // Fail-closed: assertNotUastcHdr rejects truncated (< 80 B), non-KTX2 magic, and invalid DFD ranges.
+    expect(() => assertNotUastcHdr(new Uint8Array(0), 'empty')).toThrow(/too short/);
+    expect(() => assertNotUastcHdr(new Uint8Array(79), 'short79')).toThrow(/too short/);
+    expect(() => assertNotUastcHdr(new Uint8Array(128).fill(0x89), 'badMagic')).toThrow(/Invalid KTX2 magic/);
+    const badDfd = buildSyntheticKtx2({ colorModel: DFD_MODEL_ETC1S });
+    const badDfdBuf = Buffer.from(badDfd);
+    badDfdBuf.writeUInt32LE(badDfdBuf.length + 32, 48); // dfdOffset past EOF
+    expect(() => assertNotUastcHdr(new Uint8Array(badDfdBuf), 'badDfd')).toThrow(/Invalid KTX2 DFD range/);
+
     // Sanity check: valid ETC1S and LDR UASTC pass cleanly.
     const validEtc1s = buildSyntheticKtx2({ colorModel: DFD_MODEL_ETC1S, transferFunction: DFD_TRANSFER_SRGB });
     const validUastc = buildSyntheticKtx2({ colorModel: DFD_MODEL_UASTC, transferFunction: DFD_TRANSFER_LINEAR });
@@ -818,6 +827,9 @@ async function buildSyntheticWave2HairGlb(opts: {
   includeProxyNormal?: boolean;
   targetName?: string | null;
   includeNormalMorph?: boolean;
+  includeGoggleTuck?: boolean;
+  goggleNormalMorph?: boolean;
+  goggleNanDelta?: boolean;
   coneAngle?: number;
 } = {}): Promise<Uint8Array> {
   const io = await getNodeIO();
@@ -875,6 +887,30 @@ async function buildSyntheticWave2HairGlb(opts: {
       target.setAttribute('NORMAL', morphNrm);
     }
     prim.addTarget(target);
+  }
+
+  if (opts.includeGoggleTuck) {
+    const gogglePos = doc
+      .createAccessor('goggleTuck_pos')
+      .setType('VEC3')
+      .setArray(
+        new Float32Array(
+          opts.goggleNanDelta
+            ? [0, Number.NaN, -0.01, -0.01, -0.01, -0.01, 0, -0.02, 0]
+            : [0, -0.008, -0.012, -0.005, -0.008, -0.012, 0, -0.012, -0.005],
+        ),
+      )
+      .setBuffer(buf);
+    const goggleTarget = doc.createPrimitiveTarget('goggleTuck').setAttribute('POSITION', gogglePos);
+    if (opts.goggleNormalMorph) {
+      const goggleNrm = doc
+        .createAccessor('goggleTuck_nrm')
+        .setType('VEC3')
+        .setArray(new Float32Array([0, 0, 0, 0, 0, 0, 0, 0, 0]))
+        .setBuffer(buf);
+      goggleTarget.setAttribute('NORMAL', goggleNrm);
+    }
+    prim.addTarget(goggleTarget);
   }
 
   const mesh = doc
@@ -1044,6 +1080,129 @@ describe('Unit: Wave 2 Rigid Socket & Hair hatTuck Verification', () => {
     const badLimitReport = await verifyGlbBytes(badLimit, { requireHatTuckMorph: true });
     expect(badLimitReport.ok).toBe(false);
     expect(badLimitReport.vrm.invalidNodeReferences.some((e) => e.includes('cone.angle'))).toBe(true);
+  });
+
+  it('verifies goggleTuck morph target (POSITION-only, finite, morph budget) whenever present or required', async () => {
+    // 1. Valid Body_Hair with both hatTuck and goggleTuck passes requireHatTuckMorph, requireGoggleTuckMorph, and CLI.
+    const bothGlb = await buildSyntheticWave2HairGlb({ includeGoggleTuck: true });
+    const bothReport = await verifyGlbBytes(bothGlb, {
+      requireHatTuckMorph: true,
+      requireGoggleTuckMorph: true,
+    });
+    expect(bothReport.ok).toBe(true);
+    expect(bothReport.geometry.totalMorphTargets).toBe(2);
+
+    const dir = await mkdtemp(join(tmpdir(), 'foundry-goggle-tuck-cli-'));
+    try {
+      const glbPath = join(dir, 'hair_both.glb');
+      await writeFile(glbPath, bothGlb);
+      const cli = await runCli([
+        '--verify-only',
+        glbPath,
+        '--require-hat-tuck-morph',
+        '--require-goggle-tuck-morph',
+        '--json',
+      ]);
+      expect(cli.exitCode).toBe(0);
+      expect((JSON.parse(cli.stdout) as { ok: boolean }).ok).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+
+    // 2. Missing goggleTuck fails requireGoggleTuckMorph.
+    const hatOnly = await buildSyntheticWave2HairGlb({ includeGoggleTuck: false });
+    const missingGoggle = await verifyGlbBytes(hatOnly, { requireGoggleTuckMorph: true });
+    expect(missingGoggle.ok).toBe(false);
+    expect(missingGoggle.errors.some((e) => e.includes('goggleTuck'))).toBe(true);
+
+    // 3. Present goggleTuck with NORMAL attribute fails even without explicit requireGoggleTuckMorph.
+    const badGoggleNormal = await buildSyntheticWave2HairGlb({
+      includeGoggleTuck: true,
+      goggleNormalMorph: true,
+    });
+    const badNormalDefault = await verifyGlbBytes(badGoggleNormal);
+    expect(badNormalDefault.ok).toBe(false);
+    expect(badNormalDefault.errors.some((e) => e.includes('goggleTuck') && e.includes('POSITION-only'))).toBe(true);
+    const badNormalWithHat = await verifyGlbBytes(badGoggleNormal, { requireHatTuckMorph: true });
+    expect(badNormalWithHat.ok).toBe(false);
+    expect(badNormalWithHat.errors.some((e) => e.includes('goggleTuck') && e.includes('POSITION-only'))).toBe(true);
+
+    // 4. Present goggleTuck with non-finite POSITION delta fails cleanly.
+    const badGoggleNan = await buildSyntheticWave2HairGlb({
+      includeGoggleTuck: true,
+      goggleNanDelta: true,
+    });
+    const nanReport = await verifyGlbBytes(badGoggleNan, { requireGoggleTuckMorph: true });
+    expect(nanReport.ok).toBe(false);
+    expect(nanReport.errors.some((e) => e.includes('non-finite POSITION'))).toBe(true);
+
+    // 5. Morph VRAM budget enforcement fails when hair morphs exceed maxHairMorphVramMiB.
+    const overBudgetReport = await verifyGlbBytes(bothGlb, {
+      requireGoggleTuckMorph: true,
+      maxHairMorphVramMiB: 0.00001,
+    });
+    expect(overBudgetReport.ok).toBe(false);
+    expect(overBudgetReport.errors.some((e) => e.includes('hair morph budget'))).toBe(true);
+  });
+
+  it('enforces preset defaultMaxSize (overridable by --max-size) and requireMeshopt in --verify-only --preset', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'foundry-verify-preset-'));
+    try {
+      // 1. Unpacked GLB without Meshopt MUST fail `--verify-only --preset demo-webp-exp`.
+      const rawGlb = await buildSyntheticTexturedVrmGlb();
+      const rawPath = join(dir, 'raw.glb');
+      await writeFile(rawPath, rawGlb);
+      const rawCli = await runCli(['--verify-only', rawPath, '--preset', 'demo-webp-exp', '--json']);
+      expect(rawCli.exitCode).toBe(1);
+      const rawReport = JSON.parse(rawCli.stdout) as { ok: boolean; errors: string[] };
+      expect(rawReport.ok).toBe(false);
+      expect(rawReport.errors.some((e) => e.includes('EXT_meshopt_compression'))).toBe(true);
+
+      // 2. Oversized 1536px WebP packed with Meshopt MUST fail default 1024px preset cap,
+      //    and PASS when `--max-size 2048` overrides defaultMaxSize (in either flag order).
+      const io = await getNodeIO();
+      const doc = new Document();
+      const buf = doc.createBuffer();
+      const scene = doc.createScene('Scene');
+      const bigPng = await makeTestPng(1536, 1536, 100, 140, 180);
+      const tex = doc.createTexture('BigTex').setImage(bigPng).setMimeType('image/png');
+      const mat = doc.createMaterial('BigMat').setBaseColorTexture(tex);
+      const pos = doc.createAccessor().setType('VEC3').setArray(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0])).setBuffer(buf);
+      scene.addChild(doc.createNode('N').setMesh(doc.createMesh('M').addPrimitive(doc.createPrimitive().setAttribute('POSITION', pos).setMaterial(mat))));
+      const bigSrc = await io.writeBinary(doc);
+
+      const bigPath = join(dir, 'big_webp.glb');
+      await packGlb({ input: bigSrc, output: bigPath, preset: 'demo-webp-exp', maxSize: 1536 });
+
+      const failDefaultSize = await runCli(['--verify-only', bigPath, '--preset', 'demo-webp-exp', '--json']);
+      expect(failDefaultSize.exitCode).toBe(1);
+      const failReport = JSON.parse(failDefaultSize.stdout) as { ok: boolean; errors: string[] };
+      expect(failReport.errors.some((e) => e.includes('1024px'))).toBe(true);
+
+      const passOverrideAfter = await runCli([
+        '--verify-only',
+        bigPath,
+        '--preset',
+        'demo-webp-exp',
+        '--max-size',
+        '2048',
+        '--json',
+      ]);
+      expect(passOverrideAfter.exitCode).toBe(0);
+
+      const passOverrideBefore = await runCli([
+        '--verify-only',
+        bigPath,
+        '--max-size',
+        '2048',
+        '--preset',
+        'demo-webp-exp',
+        '--json',
+      ]);
+      expect(passOverrideBefore.exitCode).toBe(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

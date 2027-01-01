@@ -16,6 +16,7 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Quaternion, Vector
 
+from ._quat import ensure_sign_continuity
 from .clip_npz import (
     DIGITS,
     HUMANOID_BONES,
@@ -1275,12 +1276,7 @@ GLTF_TO_BLENDER = np.array(((1.0, 0.0, 0.0), (0.0, 0.0, -1.0), (0.0, 1.0, 0.0)))
 
 def _continuous(q):
     """Normalize and choose the representative nearest the previous sample."""
-    q = np.asarray(q, dtype=np.float32)
-    q /= np.linalg.norm(q, axis=-1, keepdims=True)
-    high = q.astype(np.float64)
-    flips = np.sum(high[1:] * high[:-1], axis=-1, keepdims=True) < 0
-    q[1:] *= np.cumprod(np.where(flips, -1, 1), axis=0)
-    return q
+    return ensure_sign_continuity(q)
 
 
 def _wire_rotations(rig, pose):

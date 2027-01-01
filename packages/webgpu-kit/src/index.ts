@@ -55,6 +55,7 @@ export {
   DEFAULT_HAIR_ALPHA_CUTOFF,
   HAIR_QUALITY_TIERS,
   hasVelocityMrt,
+  releaseTraaDepthHistory,
   resolveHairAlphaMode,
   type DesktopUltraRcasNode,
   type DesktopUltraRcasOptions,

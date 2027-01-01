@@ -31,8 +31,8 @@ from avatar_rig_kit import (
 )
 from avatar_rig_kit._gltf import ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER, Document
 from avatar_rig_kit._tooling import read_glb
+from avatar_rig_kit._weights import Skeleton, pack_weights, skin_vertices
 from avatar_rig_kit.armpit_qa import main as armpit_qa_main
-from avatar_rig_kit.pis_weights import Skeleton, pack_weights, skin_vertices
 from PIL import Image
 
 

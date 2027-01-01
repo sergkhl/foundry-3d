@@ -12,9 +12,9 @@ sys.path[:0] = [
 import numpy as np
 from atelier import fresh_bind, material, source_file, uv_map
 from avatar_rig_kit._tooling import read_glb, read_primitive, require, smooth, unit
+from avatar_rig_kit._weights import unpack_weights
 from avatar_rig_kit.cage_baker import CageData, bake_cage, write_cage_bin
 from avatar_rig_kit.garment_fitter import clamp_and_normalize_skin_weights
-from avatar_rig_kit.pis_weights import unpack_weights
 from patterns import BASES, GARMENTS, TIERS, Form, base_dir, stem
 from pruning import deletion
 from sweep import topology

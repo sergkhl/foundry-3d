@@ -215,6 +215,12 @@ describe('Desktop Ultra rim entry depth', () => {
     expect(pass.render(renderer, scene)).toBe(true);
     expect(draw.mock.calls[2]![4]).toBe(second);
     expect(draw.mock.calls[3]![4]).toBe(first);
+    // Bumping source.version without changing positionNode keeps RimSkinEntry warm (0 recompiles on Ultra toggles).
+    const firstDispose = vi.spyOn(first, 'dispose');
+    head.material.needsUpdate = true;
+    expect(pass.render(renderer, scene, { force: true })).toBe(true);
+    expect(draw.mock.calls[5]![4]).toBe(first);
+    expect(firstDispose).not.toHaveBeenCalled();
     pass.dispose();
   });
 

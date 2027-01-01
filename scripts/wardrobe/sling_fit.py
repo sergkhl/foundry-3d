@@ -18,9 +18,9 @@ sys.path[:0] = [
 import numpy as np
 from atelier import fresh_bind, material, source_file, uv_map
 from avatar_rig_kit._tooling import read_glb, read_primitive, smooth, unit
+from avatar_rig_kit._weights import unpack_weights
 from avatar_rig_kit.cage_baker import write_cage_bin
 from avatar_rig_kit.garment_fitter import clamp_and_normalize_skin_weights
-from avatar_rig_kit.pis_weights import unpack_weights
 from patterns import BASES, GARMENTS, TIERS, Form, Pattern, stem
 from sweep import topology, tree
 from tailor import mannequin, mesh_object, set_weights, transfer

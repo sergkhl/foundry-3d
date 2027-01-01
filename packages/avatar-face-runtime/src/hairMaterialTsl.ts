@@ -436,9 +436,11 @@ export class AvatarHairMaterial extends AvatarMaterial {
   private alphaInitialized = false;
   private appliedHashFloor = -1;
   private appliedMaskCutoff = -1;
+  private readonly initOptions: AvatarHairMaterialOptions;
 
   constructor(options: AvatarHairMaterialOptions = {}) {
     super({ ...options, liveRegions: false });
+    this.initOptions = { ...options };
     this.name = 'AvatarHair';
     this.flowMap = options.flowMap ?? null;
     this.depthMap = options.depthMap ?? null;
@@ -723,6 +725,63 @@ export class AvatarHairMaterial extends AvatarMaterial {
       alphaToCoverage: resolution.alphaToCoverage ?? false,
       doubleSide: resolution.doubleSide,
     });
+  }
+
+  /**
+   * Copy live scalar/color uniforms from another `AvatarHairMaterial` without
+   * mutating shader graph structure or cloning textures.
+   */
+  syncParametersFrom(source: AvatarHairMaterial): void {
+    this.color.copy(source.color);
+    this.roughness = source.roughness;
+    this.metalness = source.metalness;
+    this.opacity = source.opacity;
+    this.uCelStrength.value = source.uCelStrength.value;
+    this.uHairCenter.value.copy(source.uHairCenter.value);
+    this.uHairRadii.value.copy(source.uHairRadii.value);
+    this.uNormalTransfer.value = source.uNormalTransfer.value;
+    this.uAnisotropy.value = source.uAnisotropy.value;
+    this.uPrimaryShift.value = source.uPrimaryShift.value;
+    this.uSpecSharpness.value = source.uSpecSharpness.value;
+    this.uSecondaryShift.value = source.uSecondaryShift.value;
+    this.uSecondaryStrength.value = source.uSecondaryStrength.value;
+    this.uRimTransmission.value = source.uRimTransmission.value;
+    this.uRootAO.value = source.uRootAO.value;
+    this.uFiberDetail.value = source.uFiberDetail.value;
+    this.uStrandIdVariation.value = source.uStrandIdVariation.value;
+    this.uShadowAlphaCutoff.value = source.uShadowAlphaCutoff.value;
+    this.uTintR.value.copy(source.uTintR.value);
+    this.uTintG.value.copy(source.uTintG.value);
+    this.uTintB.value.copy(source.uTintB.value);
+    this.uTintA.value.copy(source.uTintA.value);
+    this.uTintStrength.value = source.uTintStrength.value;
+    this.uUnmaskedTintColor.value.copy(source.uUnmaskedTintColor.value);
+    this.uUnmaskedTintReferenceColor.value.copy(source.uUnmaskedTintReferenceColor.value);
+    this.uUnmaskedTintStrength.value = source.uUnmaskedTintStrength.value;
+  }
+
+  /**
+   * Create a lean sibling `AvatarHairMaterial` compiled strictly for `resolution`
+   * while borrowing the exact same Texture instances (zero `texture.clone()`).
+   * Swapping cached siblings on a mesh avoids warm shader/pipeline recompiles
+   * across Standard (`mask`) <-> Ultra (`alphaHash`) toggles with zero fragment overhead.
+   */
+  cloneForAlphaResolution(resolution: AvatarHairAlphaResolution): AvatarHairMaterial {
+    const variant = new AvatarHairMaterial({
+      ...this.initOptions,
+      alphaMode: resolution.alphaMode,
+      alphaCutoff: this.maskCutoffValue,
+      alphaToCoverage: resolution.alphaToCoverage ?? false,
+      hashAlphaFloor: this.hashAlphaFloorValue,
+    });
+    variant.name = this.name;
+    variant.userData = { ...this.userData };
+    variant.syncParametersFrom(this);
+    if (this.blendCoverageMultiplier) {
+      variant.setBlendCoverageMultiplier(this.blendCoverageMultiplier);
+    }
+    variant.applyHairAlphaResolution(resolution);
+    return variant;
   }
 
   /** Static convenience helper delegating to `material.applyHairAlphaResolution(resolution)`. */

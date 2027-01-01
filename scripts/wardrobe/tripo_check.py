@@ -17,9 +17,9 @@ sys.path[:0] = [
 
 import numpy as np
 from avatar_rig_kit._tooling import read_glb, read_primitive, require, unit
+from avatar_rig_kit._weights import skin_vertices
 from avatar_rig_kit.armpit_qa import build_standard_pose_transforms
 from avatar_rig_kit.cage_baker import CageProjector, read_cage_bin
-from avatar_rig_kit.pis_weights import skin_vertices
 from avatar_rig_kit.trait_basis import read_trait_basis
 from mathutils.bvhtree import BVHTree
 from motion import motion_poses

@@ -3,12 +3,7 @@ import {
   type BufferGeometry, type Mesh, type SkinnedMesh,
 } from 'three/webgpu';
 import { buildBoneConvexHulls, type BoneConvexHullSet, type BoneHullOptions } from './convexHullCollider.ts';
-
-export function shouldEnableOpenClothSim(
-  tier: 'mobile' | 'standard' | 'desktop-ultra' | 'ultra', optIn: boolean,
-): boolean {
-  return optIn === true && (tier === 'desktop-ultra' || tier === 'ultra');
-}
+export { shouldEnableOpenClothSim } from './declarativeClothConfig.ts';
 
 export interface OpenClothSimOptions {
   enabled?: boolean;

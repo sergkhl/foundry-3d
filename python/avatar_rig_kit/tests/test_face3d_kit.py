@@ -92,7 +92,7 @@ def _asset(path):
 
 
 def test_protagonist_face3d_toml():
-    path = ROOT / "assets-library/bases/protagonist-human/face3d.toml"
+    path = ROOT / "assets-library/bases/protagonist-masculine/face3d.toml"
     cfg = rig.load_config(path)
     assert cfg == clean.load_config(path)
     assert cfg["version"] == 2

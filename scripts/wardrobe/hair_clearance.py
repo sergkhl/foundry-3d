@@ -12,10 +12,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python/avatar_rig_kit"))
 
 from avatar_rig_kit._tooling import read_glb, require
+from avatar_rig_kit._weights import skin_vertices, unpack_weights
 from avatar_rig_kit.cage_baker import CageProjector, read_cage_bin
 from avatar_rig_kit.hair_card_gen.binding import bind_hair
 from avatar_rig_kit.hair_card_gen.styles import STYLES
-from avatar_rig_kit.pis_weights import skin_vertices, unpack_weights
 from avatar_rig_kit.trait_basis import read_trait_basis
 from motion import CLIPS, motion_poses
 from patterns import ARMOUR_TILES, GARMENTS, LIB, ROOT, Form, base_dir, base_path, stem

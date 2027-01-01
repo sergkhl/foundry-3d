@@ -50,16 +50,15 @@ _WAVE2_HAIR_MAX_SKIN_JOINTS = 30
 _RELEASE = "40f277d894f5e80ddcdf55eea81c3fd2f1e3cb9a"
 _UPDATED_AT = "2026-12-29T20:14:47Z"
 _MANIFEST_DIGESTS = {
-    "406dca81a1eecd2c5dc6d890cffda54a7092b1afa426a9bbed08b0051304df81",
-    "a0fba4774915e1fe4951c0af6a9ce9ca22a47f238f43b04451eb78d71a3064c4",
+    "99b82d8ce8e6a69fadadbbe99455df2804176b3296697c126f3f1138ecedfd65",
 }
 _EXTERNAL_SHA = {
-    "companion_desktop.glb": "8c992d40c890092b142907f75ec5956ea5e149cc01ed5e108d1075be99fb6f52",
-    "companion_mobile.glb": "c4eb0322b46decf965cb0453dc563d37b7472f8730a3ae355bb40f489ac50b69",
-    "companion/walk.npz": "f306598591b3fbcc5ad8044876ada2a25039dffee6cebb9ee0a8e44af2997816",
-    "companion/run.npz": "703c330cbf2b6acfec6c89ef50fb6fb4d61e71eda092b62d9ab8906d6028ea1f",
-    "protagonist_hero/walk.npz": "a617b98f30a9196285a09987447d29ae7553fa22696823e3936f618dec58285f",
-    "protagonist_hero/run.npz": "341f3e57f0aff50ba7c0d8bebb199c43af5040cdbbb28b21e07ad298e4dca97c",
+    "companion_desktop.glb": "01209bca3df250c25a6f5c13803353b2446d72c4c34446b7b0cb8102d37621dc",
+    "companion_mobile.glb": "518ce14f00d2864e5f2093fb5e9ed52e7f29912b9e67587bb665d76b4f3228bb",
+    "companion/walk.npz": "eb6b7d8c7d14933ab821c0f5e4c375e3a2d57610d0f2e52f3b56dd44b269e32e",
+    "companion/run.npz": "5f9a86a9b50ac81b3280e339e138514bacbd40147f58eb84a599446953ae3418",
+    "protagonist_hero/walk.npz": "8827f9c1643f5729b761ad4b388be449071d04f7376d0ac5effc7114ab83402f",
+    "protagonist_hero/run.npz": "a3f24e0b2e82529e625c304f20a261174f596e68df04aeec7ee78a08fb2d8a66",
     "protagonist_hero/jump.npz": "d4dc05c303258a13586ddc772e4cb2a47f7bd5353fb7b92a0da94949acd7f196",
     "protagonist_hero/fall.npz": "510956d0f539f6f7ee5a02d5f536b14fb93f006d4a741aabc6e1f9720c480905",
     "protagonist_hero/land.npz": "677ca706931611c0d6b3c900f06271205b5e5360c772f74fa1407981813bb0a6",
@@ -464,10 +463,28 @@ def _deliveries(plan: _Promotion, source_dir: Path) -> None:
             wearable(_HELMET, "tint_ktx2", f"explorer_helmet_tint{suffix}.ktx2", tier)
 
     directory = avatar / "wearables"
-    if any((directory / f"{style}_{tier}.glb").is_file() for style in _HAIR_STYLES for tier in _TIERS):
+    cards = [directory / f"{style}_{tier}.glb" for style in _HAIR_STYLES for tier in _TIERS]
+    if _has_shared_groom(directory, cards, hashes):
         register_hair(plan, directory, hashes)
     else:
         plan.entries.pop(_HAIR)
+
+
+def _has_shared_groom(directory: Path, cards: list[Path], hashes: dict[str, str]) -> bool:
+    """Self-contained game cards share style names but cannot replace the shared-atlas release."""
+    if any((directory / f"{key}.ktx2").is_file() for key in GROOM_MAPS):
+        return True
+    for path in cards:
+        expected = hashes.get(f"wearables/{path.name}")
+        if expected is None:
+            if path.is_file():
+                return True  # Unlisted cards must pass the complete modular release checks.
+            continue
+        _require_digest(path, expected)
+        images = read_glb_chunks(path)[0].get("images", [])
+        if not images or any("bufferView" not in image or "uri" in image for image in images):
+            return True
+    return False
 
 
 def _tutor_sources(plan: _Promotion, library: Path) -> None:

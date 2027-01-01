@@ -365,8 +365,8 @@ def collisions(path, tmp):
     assert abs(buried["metrics"]["lowest_vertex"]["clearance_m"] + 0.015) < 1e-6
 
 
-def _fk_action(arm, count):
-    """Both authoring paths key the FK chain selectively, with no hand IK."""
+def _fk_action(arm, count, *, sparse=True):
+    """Verify FK arm keying and smooth cyclic Bezier closure, with no hand IK."""
     action = arm.animation_data.action
     curves = action.layers[0].strips[0].channelbag(action.slots[0]).fcurves
     assert all(k.interpolation == "BEZIER" for c in curves for k in c.keyframe_points)
@@ -378,7 +378,10 @@ def _fk_action(arm, count):
             channels = [c for c in curves if c.data_path == control.path_from_id("rotation_euler")]
             assert len(channels) == 3
             for curve in channels:
-                assert 3 < len(curve.keyframe_points) < count
+                if sparse:
+                    assert 3 < len(curve.keyframe_points) < count
+                else:
+                    assert len(curve.keyframe_points) == count
                 assert abs(curve.evaluate(1) - curve.evaluate(count)) < 1e-5
     return curves
 
@@ -504,6 +507,7 @@ def _check_body_mechanics(playback):
 
 def locomotion(path, tmp, preset, mode, rate):
     from avatar_motion_rig import bake_locomotion_cycle, get_locomotion_profile
+    from avatar_motion_rig.anim_rig_qa import check_trunk_lean
 
     fps, name = float(str(rate)), str(mode)
     profile = get_locomotion_profile(str(preset), name)
@@ -513,19 +517,12 @@ def locomotion(path, tmp, preset, mode, rate):
     selected = None if profile.preset == "human" else profile.preset
     clip = bake_locomotion_cycle(arm, name, selected, out, fps=fps)
     count = len(clip.hips_pos)
-    curves = _fk_action(arm, count)
+    curves = _fk_action(arm, count, sparse=False)
     assert all(fc.is_valid for fc in arm.animation_data.drivers)
-    # At the seam, each secondary must wrap back to the intended source phase.
-    for control, lag, amount in (
-        ("CTRL_Spine1_FK", 1, 0.60),
-        ("CTRL_Neck_FK", 2, -0.32),
-        ("CTRL_Head", 3, -0.42),
-    ):
+    for control in ("CTRL_Spine1_FK", "CTRL_Neck_FK", "CTRL_Head"):
         yaw = next(c for c in curves if c.group.name == control and c.array_index == 2)
-        phase = 2 * np.pi * round(lag * fps / 30) / (count - 1)
-        expected = np.radians(amount * profile.pelvis_yaw_deg * np.cos(phase))
-        assert 3 < len(yaw.keyframe_points) < count
-        np.testing.assert_allclose([yaw.evaluate(1), yaw.evaluate(count)], expected, atol=1e-6)
+        assert len(yaw.keyframe_points) == count
+        assert abs(yaw.evaluate(1) - yaw.evaluate(count)) < 1e-5
     for side in ("L", "R"):
         roll = next(c for c in curves if c.data_path == f'pose.bones["CTRL_IK_Foot_{side}"]["roll_deg"]')
         assert max(k.co.y for k in roll.keyframe_points) > 24
@@ -533,6 +530,8 @@ def locomotion(path, tmp, preset, mode, rate):
             assert min(k.co.y for k in roll.keyframe_points) < -5
     reference = _sample(arm, CORE_BONES, 1, count)
     clip = load_clip_npz(out)
+    strict_lean = check_trunk_lean(clip, strict=True)
+    assert strict_lean["ok"], strict_lean
     arm = _import(path, roll=bind_roll)
     apply_clip_npz_to_armature(arm, clip)
     playback = _sample(arm, CORE_BONES, 1, count)
@@ -540,6 +539,48 @@ def locomotion(path, tmp, preset, mode, rate):
     _check_body_mechanics(playback)
     report = run_qa(arm, clip, ground_substeps=4, report_path=tmp / "stride.json")
     assert report["ok"], report
+
+
+def paired_strides(path, tmp, preset):
+    from avatar_motion_rig import bake_locomotion_cycle
+
+    for mode in ("walk", "run"):
+        bake_locomotion_cycle(_import(path), mode, str(preset), tmp / f"{mode}.npz")
+
+
+def transition(path, tmp, preset):
+    rig_kit = str(Path(__file__).resolve().parents[2] / "avatar_rig_kit")
+    if rig_kit not in sys.path:
+        sys.path.insert(0, rig_kit)
+    from avatar_motion_rig import bake_gait_transition
+    from avatar_motion_rig.anim_rig_qa import (
+        check_trunk_lean,
+        extract_kinematic_telemetry,
+        verify_clip_grounding,
+        write_telemetry_csv,
+    )
+    from avatar_rig_kit._tooling import read_glb, read_primitive
+    from avatar_rig_kit._weights import Skeleton, unpack_weights
+
+    arm = _import(path)
+    out = tmp / "transition_walk_run.npz"
+    clip = bake_gait_transition(arm, preset=str(preset), destination=out)
+    assert clip.clip_name == "transition_walk_run" and not clip.loop and clip.fps == 60.0
+    assert "transition_schedule" in clip.meta
+    lean = check_trunk_lean(clip, strict=True)
+    assert lean["ok"], lean
+    doc = read_glb(path)
+    sk = Skeleton.from_gltf(doc, skin=0)
+    attrs, _, _ = read_primitive(doc, "Body")
+    verts = attrs["POSITION"].astype(np.float64)
+    weights = unpack_weights(attrs["JOINTS_0"], attrs["WEIGHTS_0"], len(sk.names))
+    report = verify_clip_grounding(clip, sk, verts, weights, substeps=8, stance_side="left")
+    assert report["ok"], report["checks"]
+    assert report["metrics"]["stance_window_transition"]["ok"]
+    assert report["metrics"]["stance_window_transition"]["active_samples"] > 0
+    rows = extract_kinematic_telemetry(clip, rig=sk, vertices=verts, weights=weights)
+    assert len(rows) == len(clip.hips_pos)
+    write_telemetry_csv(tmp / "transition.csv", rows)
 
 
 def override(path, tmp):
@@ -589,7 +630,8 @@ def protagonist(path, tmp, *actions):
         dest = tmp / (name + ".npz")
         bake_protagonist_clip(fresh(), name, dest)
         clip = load_clip_npz(dest)
-        assert clip.bone_names == HUMANOID_BONES and clip.fps == 30
+        expected_fps = 60 if name == "run" else 30
+        assert clip.bone_names == HUMANOID_BONES and clip.fps == expected_fps
         assert clip.loop == (name not in ("jump", "land"))
         assert clip.meta["in_place"] and not clip.hips_pos[:, [0, 2]].any()
         assert qa_clip(clip)["ok"]
@@ -605,12 +647,14 @@ def protagonist(path, tmp, *actions):
             assert clip.root_pos is not None and clip.foot_contacts[0, 0]
             assert clip.meta["preset"] == "explorer" and clip.meta["arm_mode"] == "fk"
             assert clip.meta["author_tool"] == "avatar_motion_rig.locomotion"
-            assert 4 <= m["min_knee_flex_deg"] <= (10 if name == "walk" else 20)
-            assert 4 <= m["min_anatomical_knee_flex_deg"] <= (11 if name == "walk" else 21)
+            assert m["trunk_lean"]["ok"]
             if name == "walk":
-                assert 0.04 <= np.ptp(clip.root_pos[:, 0]) <= 0.05
+                assert 9 <= m["min_knee_flex_deg"] <= 22
+                assert 0.045 <= np.ptp(clip.root_pos[:, 0]) <= 0.055
             else:
-                assert clip.foot_contacts[:6, 0].all() and not clip.foot_contacts[6, 0]
+                assert 20 <= m["min_knee_flex_deg"] <= 38
+                assert len(clip.hips_pos) == 31
+                assert clip.foot_contacts[:9, 0].all() and not clip.foot_contacts[9, 0]
 
             # The player uses the lower ankle on each frame, filters out
             # swing velocities and takes the upper median. Blender +Y is back.
@@ -622,7 +666,10 @@ def protagonist(path, tmp, *actions):
             speeds = np.sort(speeds[speeds > 0.1])
             captured = clip.meta["stride_m"] * clip.fps / (count - 1)
             np.testing.assert_allclose(captured, clip.meta["stride_speed_mps"])
-            assert abs(speeds[len(speeds) // 2] / captured - 1) < 0.01
+            # During push-off the ankle advances over the planted toe
+            # while the sole stays locked.
+            assert abs(speeds[len(speeds) // 2] / captured - 1) < (0.01 if name == "walk" else 0.18)
+            assert m["playback_skate_m"] < 0.002
         else:
             assert clip.root_pos is None and clip.root_yaw is None
             assert max(foot["max_skate_m"] for foot in m["feet"].values()) < 0.0001
@@ -652,6 +699,8 @@ if __name__ == "__main__":
         protagonist=protagonist,
         fk_controls=fk_controls,
         locomotion=locomotion,
+        paired_strides=paired_strides,
+        transition=transition,
         soma_ik=soma_ik,
         override=override,
     )

@@ -1,191 +1,39 @@
 {
   "schemaVersion": "1.0.0",
-  "updatedAt": "2026-12-31T15:00:19Z",
+  "updatedAt": "2027-01-01T05:10:59Z",
   "assets": {
-    "protagonist-human": {
-      "id": "protagonist-human",
+    "shared": {
+      "id": "shared",
       "category": "base",
       "version": "1.0.0",
       "license": "CC-BY-4.0",
       "visibility": "public",
-      "description": "Legacy-compatible protagonist with a split ARKit-52 head, fitted scalp guide, 14 sculpt traits and seven motion clips.",
-      "source": "Foundry 3D / Blender canonical quad base",
+      "description": "Shared linear UASTC head realism detail maps (cosmetic/scar decals, periodic micro-pores, and 4-channel wrinkles) referenced by all modular protagonist bases.",
+      "source": "Foundry 3D / scripts/protagonist/realism.py",
       "files": [
         {
-          "role": "rest_pose_json",
-          "path": "bases/protagonist-human/rest_pose.json",
-          "sha256": "9a88f947b31906e1975e3a890c52d9906a6b3a7ced51c79d33c80db57ed8f9a3",
-          "sizeBytes": 45198,
-          "tier": "source"
-        },
-        {
-          "role": "face_config",
-          "path": "bases/protagonist-human/face3d.toml",
-          "sha256": "9a37151091208edceeedfce4e74e226f9e855a00af978817047714230586501d",
-          "sizeBytes": 3906,
-          "tier": "source"
-        },
-        {
-          "role": "runtime_glb",
-          "path": "bases/protagonist-human/protagonist_hero_desktop.glb",
-          "sha256": "02aba8d4713ac89cbdd9e2e2e51ad472d02855f351380c139e14ebcae2ab518f",
-          "sizeBytes": 6624152,
-          "tier": "desktop"
-        },
-        {
-          "role": "runtime_glb",
-          "path": "bases/protagonist-human/protagonist_hero_mobile.glb",
-          "sha256": "0c3ce09b56df6d32969556dd2d04a2c1ff1630f8e9366380fd545593024641cf",
-          "sizeBytes": 3232272,
-          "tier": "mobile"
-        },
-        {
-          "role": "scalp_cap_glb",
-          "path": "bases/protagonist-human/protagonist_scalp_cap.glb",
-          "sha256": "d3b0f1cd1a12f680535c76c022834b914a3aed83fadbce429637e9c3a039138d",
-          "sizeBytes": 156876,
-          "tier": "shared"
-        },
-        {
-          "role": "landmarks_json",
-          "path": "bases/protagonist-human/landmarks.json",
-          "sha256": "7aea53df511ed1ab5e3398080beabdbb044f565e956b83d0443256b2a70e13b2",
-          "sizeBytes": 7806,
-          "tier": "shared"
-        },
-        {
-          "role": "trait_basis_bin",
-          "path": "bases/protagonist-human/protagonist_traits_desktop.bin",
-          "sha256": "6d17eddca002546a605b13f69b060324491bdc77a731dd5a9061d6202fc942d5",
-          "sizeBytes": 319252,
-          "tier": "desktop"
-        },
-        {
-          "role": "trait_basis_bin",
-          "path": "bases/protagonist-human/protagonist_traits_mobile.bin",
-          "sha256": "704b9cc39da78631b9111d43c77eb5dda82b7a2fb40cdc4a0a61a66a87805c73",
-          "sizeBytes": 187376,
-          "tier": "mobile"
-        },
-        {
-          "role": "head_tint_ktx2",
-          "path": "bases/protagonist-human/protagonist_head_tint.ktx2",
-          "sha256": "fa94d11703ee1edfff5d1f70d737546b6b86c03332d67b687be9015c2af4dcbc",
-          "sizeBytes": 29152,
-          "tier": "desktop"
-        },
-        {
-          "role": "head_tint_ktx2",
-          "path": "bases/protagonist-human/protagonist_head_tint_mobile.ktx2",
-          "sha256": "fa94d11703ee1edfff5d1f70d737546b6b86c03332d67b687be9015c2af4dcbc",
-          "sizeBytes": 29152,
-          "tier": "mobile"
-        },
-        {
-          "role": "body_tint_ktx2",
-          "path": "bases/protagonist-human/protagonist_body_tint.ktx2",
-          "sha256": "fc468e81727a4aa37c9c999d9937125726836c9e9c2cb896b6547a85c272c2a7",
-          "sizeBytes": 31959,
-          "tier": "desktop"
-        },
-        {
-          "role": "body_tint_ktx2",
-          "path": "bases/protagonist-human/protagonist_body_tint_mobile.ktx2",
-          "sha256": "0855b60528849a6af6312d32cacd8683fcb9fbdd055d1aa999eb1d4ee5015ec4",
-          "sizeBytes": 13945,
-          "tier": "mobile"
-        },
-        {
-          "role": "idle_npz",
-          "path": "bases/protagonist-human/clips/idle.npz",
-          "sha256": "9677fdb1b1dc114dd0fb80261c6a98a4fcac6207abd901973578fb70a96715f6",
-          "sizeBytes": 115070,
-          "tier": "shared"
-        },
-        {
-          "role": "walk_npz",
-          "path": "bases/protagonist-human/clips/walk.npz",
-          "sha256": "c6b0b6feaa6975a39d95ed070ceef5b57b84cca55fd1585f375f832bee7170f3",
-          "sizeBytes": 22447,
-          "tier": "shared"
-        },
-        {
-          "role": "run_npz",
-          "path": "bases/protagonist-human/clips/run.npz",
-          "sha256": "d3d8cca37df48d5ea98d8d53ef9bbd7ce145a8fcf47109debe47385bc4888f62",
-          "sizeBytes": 24332,
-          "tier": "shared"
-        },
-        {
-          "role": "jump_npz",
-          "path": "bases/protagonist-human/clips/jump.npz",
-          "sha256": "0047d56b23116569d60e28b7e2844fb28f343cc7c5348f4ec26e1788a6643dcc",
-          "sizeBytes": 16554,
-          "tier": "shared"
-        },
-        {
-          "role": "fall_npz",
-          "path": "bases/protagonist-human/clips/fall.npz",
-          "sha256": "3cf008766085a250aafabffb1932cb78316fcf6865671e80cc0ddc7c68cee864",
-          "sizeBytes": 26989,
-          "tier": "shared"
-        },
-        {
-          "role": "land_npz",
-          "path": "bases/protagonist-human/clips/land.npz",
-          "sha256": "6000fae8a4670e8800e30f603d39d16b8d090e3f643d067b66d2bc8ae8af7d01",
-          "sizeBytes": 18733,
-          "tier": "shared"
-        },
-        {
-          "role": "idle_happy_npz",
-          "path": "bases/protagonist-human/clips/idle_happy.npz",
-          "sha256": "71ed2fc3a87c00558c8a58eebf6c410219fac9d649366a461846930ebfca424a",
-          "sizeBytes": 100662,
-          "tier": "shared"
-        },
-        {
           "role": "cosmetic_decal_ktx2",
-          "tier": "shared",
-          "path": "bases/protagonist-human/head_cosmetic_decal.ktx2",
+          "path": "bases/shared/head_cosmetic_decal.ktx2",
+          "sha256": "fe7511191eb663f1f21a3ed885c8303e64be613a8b2747b13def5cef45a9675f",
           "sizeBytes": 19230,
-          "sha256": "fe7511191eb663f1f21a3ed885c8303e64be613a8b2747b13def5cef45a9675f"
+          "tier": "shared"
         },
         {
           "role": "micro_pore_ktx2",
-          "tier": "shared",
-          "path": "bases/protagonist-human/head_micro_pore.ktx2",
+          "path": "bases/shared/head_micro_pore.ktx2",
+          "sha256": "72ae9f6a2d2b2f4be2b12eaa338165d23c02c6e10ea5952a45abcb83c0199f61",
           "sizeBytes": 21559,
-          "sha256": "72ae9f6a2d2b2f4be2b12eaa338165d23c02c6e10ea5952a45abcb83c0199f61"
+          "tier": "shared"
         },
         {
           "role": "wrinkle_ktx2",
-          "tier": "shared",
-          "path": "bases/protagonist-human/head_wrinkle.ktx2",
+          "path": "bases/shared/head_wrinkle.ktx2",
+          "sha256": "1211b692bdf1e112c65032cd9a12e8ccfec9bfd7c46b5dd1bf078988b8290f3f",
           "sizeBytes": 2154,
-          "sha256": "1211b692bdf1e112c65032cd9a12e8ccfec9bfd7c46b5dd1bf078988b8290f3f"
+          "tier": "shared"
         }
       ],
       "metadata": {
-        "archetype": "hero_tripo_p2",
-        "rig": "humanoid-rig-v1",
-        "expressions": "ARKit-52",
-        "motion": "avatar-clip-npz-v1",
-        "tintMode": "linear-luma",
-        "topology": "canonical-quad-v1",
-        "skinReferenceColor": "#e6be9e",
-        "regionCount": 32,
-        "traitBasis": "F3DT-v1",
-        "skinJoints": 64,
-        "modularTraits": true,
-        "traitCount": 14,
-        "traitSchema": "legacy-14",
-        "headNormalStdU8": 11.902499284949524,
-        "headNormalStd255": 11.902499284949524,
-        "headNormalStdU8ByTier": {
-          "desktop": 11.902499284949524,
-          "mobile": 11.902499284949524
-        },
         "skinDetails": {
           "firstResidentMip": {
             "cosmetic_decal_ktx2": 1,
@@ -236,29 +84,29 @@
         {
           "role": "runtime_glb",
           "path": "bases/neko-scholar/companion_desktop.glb",
-          "sha256": "8c992d40c890092b142907f75ec5956ea5e149cc01ed5e108d1075be99fb6f52",
-          "sizeBytes": 8285876,
+          "sha256": "01209bca3df250c25a6f5c13803353b2446d72c4c34446b7b0cb8102d37621dc",
+          "sizeBytes": 8298040,
           "tier": "desktop"
         },
         {
           "role": "runtime_glb",
           "path": "bases/neko-scholar/companion_mobile.glb",
-          "sha256": "c4eb0322b46decf965cb0453dc563d37b7472f8730a3ae355bb40f489ac50b69",
-          "sizeBytes": 2495612,
+          "sha256": "518ce14f00d2864e5f2093fb5e9ed52e7f29912b9e67587bb665d76b4f3228bb",
+          "sizeBytes": 2507764,
           "tier": "mobile"
         },
         {
           "role": "walk_npz",
           "path": "bases/neko-scholar/clips/walk.npz",
-          "sha256": "f306598591b3fbcc5ad8044876ada2a25039dffee6cebb9ee0a8e44af2997816",
-          "sizeBytes": 17321,
+          "sha256": "bcd58379984bcefe3c7ad1abc0150232c1095c948539093fb95bf75792ad39d1",
+          "sizeBytes": 20710,
           "tier": "shared"
         },
         {
           "role": "run_npz",
           "path": "bases/neko-scholar/clips/run.npz",
-          "sha256": "703c330cbf2b6acfec6c89ef50fb6fb4d61e71eda092b62d9ab8906d6028ea1f",
-          "sizeBytes": 11971,
+          "sha256": "7f796808b426ec2651da8e57e1b5f44f9faa0a19d56edd6001afd4edde59daad",
+          "sizeBytes": 28483,
           "tier": "shared"
         }
       ],
@@ -279,27 +127,6 @@
       "description": "Refitted explorer jacket with shoulder panels, centre zip, dual pockets and bound cuffs.",
       "source": "Foundry 3D / Blender 5.3 / Data Transfer",
       "files": [
-        {
-          "role": "jacket_glb",
-          "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_desktop.glb",
-          "sha256": "b4ed4b78998426bfc7d7e4e114ef30f54360fee6344516c91d861bb219f39c8f",
-          "sizeBytes": 1255128,
-          "tier": "desktop"
-        },
-        {
-          "role": "cage_bin",
-          "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_desktop.cage.bin",
-          "sha256": "7b9f0631f5b31bbf42d006a081e55e346607d516a4948c913e1c1b123694bf96",
-          "sizeBytes": 80720,
-          "tier": "desktop"
-        },
-        {
-          "role": "delete_json",
-          "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_desktop.delete.json",
-          "sha256": "a850976fa079c668d080bf4bc1fca8e338eb20fea6408f9a07703402d754e64f",
-          "sizeBytes": 40467,
-          "tier": "desktop"
-        },
         {
           "role": "masculine_glb",
           "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_masculine_desktop.glb",
@@ -348,27 +175,6 @@
           "sha256": "f230e3eb0eb83d1edc4d390a3e5cb6f7bc627519fef18e08b32cd6c4b1d7cc83",
           "sizeBytes": 50962,
           "tier": "desktop"
-        },
-        {
-          "role": "jacket_glb",
-          "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_mobile.glb",
-          "sha256": "93ec6094cc76a1a52f1faf097d3e3bdb0553af552fb767e63a26224403ba5b10",
-          "sizeBytes": 427796,
-          "tier": "mobile"
-        },
-        {
-          "role": "cage_bin",
-          "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_mobile.cage.bin",
-          "sha256": "29ea27962f17dfbb4a50024a0c9d45c65b8894fc9e451d059c360c8e1f03f228",
-          "sizeBytes": 30360,
-          "tier": "mobile"
-        },
-        {
-          "role": "delete_json",
-          "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_mobile.delete.json",
-          "sha256": "194f03558f610403a26f82e3478f8d28dba222ceeacac2ddc7d3e9865c354da6",
-          "sizeBytes": 21935,
-          "tier": "mobile"
         },
         {
           "role": "masculine_glb",
@@ -423,7 +229,6 @@
       "metadata": {
         "slot": "outerwear",
         "fits": {
-          "hero_tripo_p2": "protagonist-human",
           "masculine": "protagonist-masculine",
           "feminine": "protagonist-feminine"
         },
@@ -462,22 +267,6 @@
         "cageRecordBytes": 20,
         "cageMesh": "Explorer_Tech_Jacket",
         "fitFiles": {
-          "protagonist-human": {
-            "desktop": {
-              "glb": "wearables/explorer-tech-jacket/explorer_tech_jacket_desktop.glb",
-              "cage": "wearables/explorer-tech-jacket/explorer_tech_jacket_desktop.cage.bin",
-              "deleteGroup": "wearables/explorer-tech-jacket/explorer_tech_jacket_desktop.delete.json",
-              "tintMask": "wearables/explorer-tech-jacket/explorer_tech_jacket_tint.ktx2",
-              "triangles": 6648
-            },
-            "mobile": {
-              "glb": "wearables/explorer-tech-jacket/explorer_tech_jacket_mobile.glb",
-              "cage": "wearables/explorer-tech-jacket/explorer_tech_jacket_mobile.cage.bin",
-              "deleteGroup": "wearables/explorer-tech-jacket/explorer_tech_jacket_mobile.delete.json",
-              "tintMask": "wearables/explorer-tech-jacket/explorer_tech_jacket_tint_mobile.ktx2",
-              "triangles": 2204
-            }
-          },
           "protagonist-masculine": {
             "desktop": {
               "glb": "wearables/explorer-tech-jacket/explorer_tech_jacket_masculine_desktop.glb",
@@ -538,7 +327,6 @@
       ],
       "metadata": {
         "fits": {
-          "hero_tripo_p2": "protagonist-human",
           "masculine": "protagonist-masculine",
           "feminine": "protagonist-feminine"
         },
@@ -553,18 +341,6 @@
           0.0015
         ],
         "headFits": {
-          "protagonist-human": {
-            "scale": [
-              1,
-              1,
-              1
-            ],
-            "offsetM": [
-              0,
-              0,
-              0
-            ]
-          },
           "protagonist-masculine": {
             "scale": [
               1,
@@ -631,7 +407,6 @@
       ],
       "metadata": {
         "fits": {
-          "hero_tripo_p2": "protagonist-human",
           "masculine": "protagonist-masculine",
           "feminine": "protagonist-feminine"
         },
@@ -681,18 +456,6 @@
           }
         },
         "headFits": {
-          "protagonist-human": {
-            "scale": [
-              1,
-              1,
-              1
-            ],
-            "offsetM": [
-              0,
-              0,
-              0
-            ]
-          },
           "protagonist-masculine": {
             "scale": [
               1,
@@ -1339,8 +1102,8 @@
         {
           "role": "head_tint_ktx2",
           "path": "bases/protagonist-masculine/protagonist_masculine_head_tint_mobile.ktx2",
-          "sha256": "55083337badb98ba331a44eb25474e91890fde29f9191f325eda821f06443d34",
-          "sizeBytes": 28989,
+          "sha256": "75ca1aa241b9de27cbd5b30a51b17b749aaef9af1542076f6b11b3fc71231d19",
+          "sizeBytes": 12087,
           "tier": "mobile"
         },
         {
@@ -1409,21 +1172,21 @@
         {
           "role": "cosmetic_decal_ktx2",
           "tier": "shared",
-          "path": "bases/protagonist-human/head_cosmetic_decal.ktx2",
+          "path": "bases/shared/head_cosmetic_decal.ktx2",
           "sizeBytes": 19230,
           "sha256": "fe7511191eb663f1f21a3ed885c8303e64be613a8b2747b13def5cef45a9675f"
         },
         {
           "role": "micro_pore_ktx2",
           "tier": "shared",
-          "path": "bases/protagonist-human/head_micro_pore.ktx2",
+          "path": "bases/shared/head_micro_pore.ktx2",
           "sizeBytes": 21559,
           "sha256": "72ae9f6a2d2b2f4be2b12eaa338165d23c02c6e10ea5952a45abcb83c0199f61"
         },
         {
           "role": "wrinkle_ktx2",
           "tier": "shared",
-          "path": "bases/protagonist-human/head_wrinkle.ktx2",
+          "path": "bases/shared/head_wrinkle.ktx2",
           "sizeBytes": 2154,
           "sha256": "1211b692bdf1e112c65032cd9a12e8ccfec9bfd7c46b5dd1bf078988b8290f3f"
         }
@@ -1562,8 +1325,8 @@
         {
           "role": "head_tint_ktx2",
           "path": "bases/protagonist-feminine/protagonist_feminine_head_tint_mobile.ktx2",
-          "sha256": "408d63834227bd17669740ca7e3eb64a64d55ad9db6d0e948afc188774472668",
-          "sizeBytes": 28590,
+          "sha256": "e66d6aa6dba440d2e9d186ad1d79ae56c711c3ecb1201db7b354f6739c58e126",
+          "sizeBytes": 12046,
           "tier": "mobile"
         },
         {
@@ -1632,21 +1395,21 @@
         {
           "role": "cosmetic_decal_ktx2",
           "tier": "shared",
-          "path": "bases/protagonist-human/head_cosmetic_decal.ktx2",
+          "path": "bases/shared/head_cosmetic_decal.ktx2",
           "sizeBytes": 19230,
           "sha256": "fe7511191eb663f1f21a3ed885c8303e64be613a8b2747b13def5cef45a9675f"
         },
         {
           "role": "micro_pore_ktx2",
           "tier": "shared",
-          "path": "bases/protagonist-human/head_micro_pore.ktx2",
+          "path": "bases/shared/head_micro_pore.ktx2",
           "sizeBytes": 21559,
           "sha256": "72ae9f6a2d2b2f4be2b12eaa338165d23c02c6e10ea5952a45abcb83c0199f61"
         },
         {
           "role": "wrinkle_ktx2",
           "tier": "shared",
-          "path": "bases/protagonist-human/head_wrinkle.ktx2",
+          "path": "bases/shared/head_wrinkle.ktx2",
           "sizeBytes": 2154,
           "sha256": "1211b692bdf1e112c65032cd9a12e8ccfec9bfd7c46b5dd1bf078988b8290f3f"
         }

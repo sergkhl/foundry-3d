@@ -12,8 +12,9 @@ from avatar_rig_kit import compute_sha256, verify_linear_uastc_tint_mask
 from avatar_rig_kit.asset_library import resolve_asset_file
 
 LIBRARY = tools.FOUNDRY_ROOT / "assets-library"
-BASES = ("protagonist-human", "protagonist-masculine", "protagonist-feminine")
-SHARED = LIBRARY / "bases" / BASES[0]
+SHARED_ASSET_ID = "shared"
+BASES = ("protagonist-masculine", "protagonist-feminine")
+SHARED = LIBRARY / "bases" / SHARED_ASSET_ID
 KEYS = ("cosmetic_decal", "micro_pore", "wrinkle")
 BOXES = {
     "brow_scar": [0.55, 0.22, 0.72, 0.36],
@@ -30,7 +31,7 @@ def realism(monkeypatch):
 
 @pytest.fixture(scope="module")
 def delivery():
-    if not (SHARED / "protagonist_hero_desktop.glb").exists():
+    if not (LIBRARY / "bases/protagonist-masculine/protagonist_masculine_desktop.glb").exists():
         pytest.skip("No base meshes in this metadata-only checkout")
     if not shutil.which("ktx"):
         pytest.skip("KTX-Software is needed for decoding the release")
@@ -38,7 +39,8 @@ def delivery():
 
 def test_shared_head_roles():
     catalog = json.loads((LIBRARY / "catalog.json").read_text())["assets"]
-    for base in BASES:
+    assert "protagonist-human" not in catalog
+    for base in (SHARED_ASSET_ID, *BASES):
         entry = json.loads((LIBRARY / "bases" / base / "manifest.json").read_text())
         assert entry == catalog[base]
         meta = entry["metadata"]["skinDetails"]
@@ -55,17 +57,6 @@ def test_shared_head_roles():
                 assert record["sizeBytes"] == expected.stat().st_size
                 assert record["sha256"] == compute_sha256(expected)
                 assert resolve_asset_file(base, role, assets_dir=LIBRARY, tier="shared") == expected
-
-
-def test_regenerating_legacy_landmarks_keeps_the_registered_cap(delivery, realism, tmp_path):
-    landmarks = importlib.import_module("landmarks")
-    doc = json.loads((SHARED / "landmarks.json").read_text())
-    landmarks.preserve_groom_grid(tmp_path, doc, SHARED)
-    assert (tmp_path / "Scalp.glb").read_bytes() == (SHARED / "protagonist_scalp_cap.glb").read_bytes()
-    with np.load(tmp_path / "GroomGrid.npz") as grid:
-        assert grid["vertices"].shape == (57**2, 3)
-        assert len(grid["triangles"]) == 2 * 56**2
-        assert len(np.unique(grid["uv"], axis=0)) == doc["scalpVertexCount"]
 
 
 def test_mask_channels_are_independent(realism):
@@ -128,5 +119,7 @@ def test_ktx2_residency_is_real_and_lossless(delivery, realism, tmp_path: Path):
     for base in BASES:
         for tier in ("desktop", "mobile"):
             path = resolve_asset_file(base, "head_tint_ktx2", assets_dir=LIBRARY, tier=tier)
+            expected_dim = 512 if tier == "mobile" else 1024
+            assert verify_linear_uastc_tint_mask(path)["dimensions"] == [expected_dim, expected_dim]
             values = np.frombuffer(tools.ktx_extract_raw_level(path, 0), np.uint8)
             assert not values[3::4].any()

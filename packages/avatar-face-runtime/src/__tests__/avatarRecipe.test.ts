@@ -367,14 +367,15 @@ describe('AvatarRecipe v1.0.0 extended schema, presets, faceFeatures, skinDetail
     expect(isModularTraitId('nose_straight')).toBe(false);
     expect(isModularTraitId(null)).toBe(false);
 
-    // Base asset ID resolution preserves protagonist-human default while mapping modular bodyType cleanly.
+    // Base asset ID resolution keeps DEFAULT_AVATAR_RECIPE.heroAssetId for saved recipe compat while defaulting to modular bases.
     expect(DEFAULT_LEGACY_BASE_ASSET_ID).toBe('protagonist-human');
+    expect(DEFAULT_AVATAR_RECIPE.heroAssetId).toBe('protagonist-human');
     expect(CANONICAL_MODULAR_BASE_ASSET_IDS).toEqual({
       masculine: 'protagonist-masculine',
       feminine: 'protagonist-feminine',
     });
-    expect(resolveBaseAssetIdForRecipe(DEFAULT_AVATAR_RECIPE)).toBe('protagonist-human');
-    expect(resolveBaseAssetIdForRecipe({})).toBe('protagonist-human');
+    expect(resolveBaseAssetIdForRecipe(DEFAULT_AVATAR_RECIPE)).toBe('protagonist-masculine');
+    expect(resolveBaseAssetIdForRecipe({})).toBe('protagonist-masculine');
     expect(resolveBaseAssetIdForRecipe({ bodyType: 'feminine' })).toBe('protagonist-feminine');
     expect(resolveBaseAssetIdForRecipe({ bodyType: 'masculine' })).toBe('protagonist-masculine');
     expect(
@@ -392,6 +393,9 @@ describe('AvatarRecipe v1.0.0 extended schema, presets, faceFeatures, skinDetail
     expect(
       resolveBaseAssetIdForRecipe(DEFAULT_AVATAR_RECIPE, { preferModularBases: true }),
     ).toBe('protagonist-masculine');
+    expect(
+      resolveBaseAssetIdForRecipe(DEFAULT_AVATAR_RECIPE, { preferModularBases: false }),
+    ).toBe('protagonist-human');
     expect(
       resolveBaseAssetIdForRecipe(
         { heroAssetId: 'protagonist-human', bodyType: 'feminine' },

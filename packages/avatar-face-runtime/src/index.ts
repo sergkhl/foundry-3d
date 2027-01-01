@@ -3,6 +3,7 @@ export * from './unifiedFaceFrame.ts';
 export * from './audioFaceDsp.ts';
 export * from './neuralFaceClient.ts';
 export * from './vrmCoreSolver.ts';
+export * from './gaitTransition.ts';
 export {
   AvatarMaterial,
   createAvatarMaterial,

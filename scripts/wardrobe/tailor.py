@@ -9,8 +9,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python/avatar_rig_
 import bpy
 import numpy as np
 from avatar_rig_kit._tooling import smooth, unit
+from avatar_rig_kit._weights import unpack_weights
 from avatar_rig_kit.garment_fitter import clamp_and_normalize_skin_weights
-from avatar_rig_kit.pis_weights import unpack_weights
 from patterns import GARMENTS, Pattern
 from upper import bodice
 

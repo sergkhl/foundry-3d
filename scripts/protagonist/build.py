@@ -6,7 +6,6 @@ without touching existing library files.
 """
 
 import argparse
-import json
 import subprocess
 from functools import partial
 from pathlib import Path
@@ -27,7 +26,7 @@ from avatar_rig_kit._tooling import read_glb, read_primitive
 from export import PACKER, ROOT, TIERS, json_file, pack, source_glb, tint
 
 HERE = Path(__file__).resolve().parent
-KINDS = ("masculine", "feminine", "human")
+KINDS = ("masculine", "feminine")
 ACTIONS = ("idle", "walk", "run", "jump", "fall", "land", "idle_happy")
 MESH_NAMES = {"desktop": ("Reduced", "ReducedHead"), "mobile": ("Mobile", "MobileHead")}
 STAGES = ("extract", "clips", "cages", "lod", "maps", "pack", "traits", "source", "verify", "install")
@@ -59,20 +58,11 @@ def clips(folder):
     figure = anatomy.Figure(folder.name)
     src = folder.parent / "original"
     r = figure.joints(src)
-    if figure.legacy:
-        # The released guide was calculated before Blender rounded the
-        # pivot to float32. Preserve the original double precision bind.
-        lm = json.loads((ROOT / "assets-library/bases/protagonist-human/landmarks.json").read_text())
-        r["positions"][list(r["names"]).index("head")] = lm["joints"]["head"]
     b = figure.body(src, r)
     np.savez(folder / "rig.npz", **r)
     np.savez(folder / "Body.npz", **b)
     blender("blender.py", folder, "clips", *ACTIONS)
     motion.write_clips(folder / "clips", r, b, folder / "corrected")
-    if figure.legacy:
-        motion.preserve_actions(
-            folder, ROOT / "assets-library/bases/protagonist-human/protagonist_hero_desktop.glb", r, b
-        )
 
 
 def cages(folder):
@@ -168,8 +158,6 @@ def traits(folder):
         sculpts.compile_basis(figure, tier, fields, meshes, points, folder / ("traits_" + tier + ".bin"))
     cap = SimpleNamespace(**anatomy.load(folder / "Cap.npz"))
     doc = landmarks.document(figure, r, b, h, cap, counts)
-    if figure.legacy:
-        landmarks.preserve_groom_grid(folder, doc, ROOT / "assets-library/bases/protagonist-human")
     json_file(folder / "landmarks.json", doc)
     json_file(folder / "sockets.json", landmarks.socket_points(r, b, h))
     json_file(folder / "regions.json", geometry.REGIONS)

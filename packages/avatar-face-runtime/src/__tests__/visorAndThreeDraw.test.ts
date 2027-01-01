@@ -482,7 +482,7 @@ describe('portraitBustBinder in-place setHairAlphaMode', () => {
     };
   }
 
-  it('preserves mesh.material identity with zero disposal across alphaHash <-> mask <-> blend switches', () => {
+  it('caches lean per-mode card materials with zero disposal or warm version bumps across alphaHash <-> mask <-> blend switches', () => {
     const binding = bindPortraitBust(makeRealisticBustFixture(), {
       id: 'realistic-female',
       style: 'realistic',
@@ -497,61 +497,73 @@ describe('portraitBustBinder in-place setHairAlphaMode', () => {
       const combedMesh = binding.hairCardMeshes.find(m => m.name === 'HairCombed')!;
       const scalpMesh = binding.hairCardMeshes.find(m => m.name === 'HairScalp')!;
       const flyMesh = binding.hairCardMeshes.find(m => m.name === 'HairFlyaways')!;
-      const combedMat = initialByMesh.get('HairCombed')!;
+      const combedMaskA2cMat = initialByMesh.get('HairCombed')!;
       const scalpMat = initialByMesh.get('HairScalp')!;
+      const flyMat = initialByMesh.get('HairFlyaways')!;
 
-      const assertIdentitiesPreserved = () => {
-        for (const mesh of binding.hairCardMeshes) {
-          expect(mesh.material).toBe(initialByMesh.get(mesh.name));
-        }
+      const assertNoDisposalAndSharedMaps = () => {
         for (const spy of disposeSpies) expect(spy).not.toHaveBeenCalled();
+        expect(scalpMesh.material).toBe(scalpMat);
+        expect(flyMesh.material).toBe(flyMat);
+        expect((combedMesh.material as AvatarHairMaterial).map).toBe(combedMaskA2cMat.map);
       };
 
-      const v0 = combedMat.version;
       binding.setHairAlphaMode('alphaHash');
-      assertIdentitiesPreserved();
-      expect(combedMat.alphaMode).toBe('alphaHash');
-      expect(combedMat.alphaHash).toBe(true);
-      expect(combedMat.alphaToCoverage).toBe(false);
-      expect(combedMat.version).toBeGreaterThan(v0);
+      assertNoDisposalAndSharedMaps();
+      const combedHashMat = combedMesh.material as AvatarHairMaterial;
+      expect(combedHashMat).not.toBe(combedMaskA2cMat);
+      expect(combedHashMat.alphaMode).toBe('alphaHash');
+      expect(combedHashMat.alphaHash).toBe(true);
+      expect(combedHashMat.alphaToCoverage).toBe(false);
       expect(combedMesh.castShadow).toBe(true);
       expect(scalpMat.alphaMode).toBe('blend');
       expect(scalpMat.premultipliedAlpha).toBe(true);
       expect(scalpMesh.renderOrder).toBe(-3);
       expect(flyMesh.renderOrder).toBe(-1);
 
-      // Verify WGSL compiles cleanly after in-place switch to alphaHash.
-      expect(compileWgsl(combedMat).fragment).toContain('pixScale');
+      // Verify lean alphaHash WGSL compiles cleanly with pixScale while mask omits it.
+      expect(compileWgsl(combedHashMat).fragment).toContain('pixScale');
+      expect(compileWgsl(combedMaskA2cMat).fragment).not.toContain('pixScale');
 
-      const v1 = combedMat.version;
+      const vMaskA2c = combedMaskA2cMat.version;
+      const vHash = combedHashMat.version;
       binding.setHairAlphaMode('mask', true);
-      assertIdentitiesPreserved();
-      expect(combedMat.alphaMode).toBe('mask');
-      expect(combedMat.alphaHash).toBe(false);
-      expect(combedMat.alphaToCoverage).toBe(true);
-      expect(combedMat.alphaTest).toBe(0);
-      expect(combedMat.version).toBeGreaterThan(v1);
-      expect(compileWgsl(combedMat).fragment).not.toContain('pixScale');
+      assertNoDisposalAndSharedMaps();
+      expect(combedMesh.material).toBe(combedMaskA2cMat);
+      expect(combedMaskA2cMat.version).toBe(vMaskA2c);
+      expect(combedMaskA2cMat.alphaMode).toBe('mask');
+      expect(combedMaskA2cMat.alphaHash).toBe(false);
+      expect(combedMaskA2cMat.alphaToCoverage).toBe(true);
+      expect(combedMaskA2cMat.alphaTest).toBe(0);
+
+      // Warm return to alphaHash reuses the cached sibling material with 0 version bumps.
+      binding.setHairAlphaMode('alphaHash');
+      assertNoDisposalAndSharedMaps();
+      expect(combedMesh.material).toBe(combedHashMat);
+      expect(combedHashMat.version).toBe(vHash);
 
       binding.setHairAlphaMode('mask', false);
-      assertIdentitiesPreserved();
-      expect(combedMat.alphaMode).toBe('mask');
-      expect(combedMat.alphaToCoverage).toBe(false);
-      expect(combedMat.alphaTest).toBeCloseTo(0.25, 6);
+      assertNoDisposalAndSharedMaps();
+      const combedMaskHardMat = combedMesh.material as AvatarHairMaterial;
+      expect(combedMaskHardMat.alphaMode).toBe('mask');
+      expect(combedMaskHardMat.alphaToCoverage).toBe(false);
+      expect(combedMaskHardMat.alphaTest).toBeCloseTo(0.25, 6);
 
       binding.setHairAlphaMode('blend');
-      assertIdentitiesPreserved();
-      expect(combedMat.alphaMode).toBe('blend');
-      expect(combedMat.transparent).toBe(true);
-      expect(combedMat.depthWrite).toBe(false);
-      expect(combedMat.premultipliedAlpha).toBe(true);
+      assertNoDisposalAndSharedMaps();
+      const combedBlendMat = combedMesh.material as AvatarHairMaterial;
+      expect(combedBlendMat.alphaMode).toBe('blend');
+      expect(combedBlendMat.transparent).toBe(true);
+      expect(combedBlendMat.depthWrite).toBe(false);
+      expect(combedBlendMat.premultipliedAlpha).toBe(true);
       expect(combedMesh.castShadow).toBe(false);
 
       binding.setHairAlphaMode('mask', true);
-      assertIdentitiesPreserved();
-      expect(combedMat.alphaMode).toBe('mask');
-      expect(combedMat.transparent).toBe(false);
-      expect(combedMat.depthWrite).toBe(true);
+      assertNoDisposalAndSharedMaps();
+      expect(combedMesh.material).toBe(combedMaskA2cMat);
+      expect(combedMaskA2cMat.alphaMode).toBe('mask');
+      expect(combedMaskA2cMat.transparent).toBe(false);
+      expect(combedMaskA2cMat.depthWrite).toBe(true);
       expect(combedMesh.castShadow).toBe(true);
     } finally {
       binding.dispose();

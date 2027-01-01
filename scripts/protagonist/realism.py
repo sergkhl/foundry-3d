@@ -21,8 +21,9 @@ from paint import lid_aperture, lip_bounds, u8
 from PIL import Image
 
 LIBRARY = tools.FOUNDRY_ROOT / "assets-library"
-BASES = ("protagonist-human", "protagonist-masculine", "protagonist-feminine")
-SHARED = Path("bases") / BASES[0]
+SHARED_ASSET_ID = "shared"
+BASES = ("protagonist-masculine", "protagonist-feminine")
+SHARED = Path("bases") / SHARED_ASSET_ID
 SIZES = {"cosmetic_decal": 512, "micro_pore": 128, "wrinkle": 128}
 MARKS = {
     "brow_scar": (0.55, 0.22, 0.72, 0.36),
@@ -374,7 +375,7 @@ def install(folder):
     target = LIBRARY / "catalog.json"
     snapshot = target.read_bytes()
     catalog = json.loads(snapshot)
-    for key in BASES:
+    for key in (SHARED_ASSET_ID, *BASES):
         entry = catalog["assets"][key]
         attach(entry, folder)
     if catalog != json.loads(snapshot):
@@ -383,7 +384,7 @@ def install(folder):
     for key in SIZES:
         filename = f"head_{key}.ktx2"
         copy_checked(folder / filename, LIBRARY / SHARED / filename)
-    for key in BASES:
+    for key in (SHARED_ASSET_ID, *BASES):
         manifest = folder / key / "manifest.json"
         manifest.parent.mkdir(exist_ok=True)
         tools.write_json(manifest, catalog["assets"][key])

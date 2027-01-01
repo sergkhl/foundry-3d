@@ -5,6 +5,7 @@ import {
   createDesktopUltraRcasNode,
   createDesktopUltraTraaNode,
   createForwardScenePass,
+  releaseTraaDepthHistory,
   resolveHairAlphaMode,
   type ForwardScenePassHandle,
   type HairAlphaResolution,
@@ -54,7 +55,8 @@ export interface PortraitUltraPass {
   readonly forward: ForwardScenePassHandle;
   readonly pipeline: RenderPipeline;
   readonly realistic: UniformNode<'bool', boolean>;
-  activate?(): void;
+  /** Mark this Ultra pass active/dormant for studio rim depth scheduling without disposing its pipelines. */
+  setActive(active: boolean): void;
   reset(): void;
   dispose(): void;
 }
@@ -139,8 +141,12 @@ export function createPortraitUltraPass(
     forward,
     pipeline,
     realistic,
-    activate() {
-      ultraPipelines.set(renderer, rig);
+    setActive(active: boolean) {
+      if (active) {
+        ultraPipelines.set(renderer, rig);
+      } else if (ultraPipelines.get(renderer) === rig) {
+        ultraPipelines.delete(renderer);
+      }
     },
     reset() {
       if (ultraPipelines.get(renderer) === rig) ultraPipelines.delete(renderer);
@@ -148,18 +154,7 @@ export function createPortraitUltraPass(
       // Reuse the node graph so toggling Ultra never accumulates per-pass bindings.
       forward.setSize(1, 1);
       traa.setSize(1, 1);
-      const traaReproj = (traa as unknown as {
-        _reprojection?: {
-          _previousDepthRenderTarget?: {
-            setSize?: (w: number, h: number) => void;
-            dispose?: () => void;
-            depthTexture?: { dispose?: () => void };
-          };
-        };
-      })._reprojection;
-      traaReproj?._previousDepthRenderTarget?.setSize?.(1, 1);
-      traaReproj?._previousDepthRenderTarget?.depthTexture?.dispose?.();
-      traaReproj?._previousDepthRenderTarget?.dispose?.();
+      releaseTraaDepthHistory(traa);
       toneMapped.setSize(1, 1);
       rcas.setSize(1, 1);
     },

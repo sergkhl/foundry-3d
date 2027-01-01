@@ -8,7 +8,7 @@ distances so the two statures share the solve.
 from dataclasses import dataclass
 
 import numpy as np
-from avatar_rig_kit.pis_weights import Skeleton
+from avatar_rig_kit._weights import Skeleton
 
 
 def ramp(a, b, x):

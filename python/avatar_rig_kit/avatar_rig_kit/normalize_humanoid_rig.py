@@ -94,6 +94,10 @@ BUST_CORE = ("root", "hips", "spine", "chest", "upperChest", "neck", "head", "le
 VRM_LEG_NODES = tuple(side + part for side in SIDES for part in ("UpperLeg", "LowerLeg", "Foot"))
 TWIST_BONES = tuple(dict(item) for item in _CANONICAL_BONES["defaultTwist4"])
 TWIST_NAMES = tuple(item["name"] for item in TWIST_BONES)
+OPTIONAL_TWIST_BONES = tuple(dict(item) for item in _CANONICAL_BONES["optionalTwist4"])
+OPTIONAL_TWIST_NAMES = tuple(item["name"] for item in OPTIONAL_TWIST_BONES)
+ALL_TWIST_BONES = TWIST_BONES + OPTIONAL_TWIST_BONES
+ALL_TWIST_NAMES = TWIST_NAMES + OPTIONAL_TWIST_NAMES
 SOCKET_PARENTS = {
     "Socket_Head": "head",
     "Socket_HeadTop": "head",
@@ -106,7 +110,7 @@ SOCKET_PARENTS = {
     "Socket_RightHand": "rightHand",
 }
 
-CANONICAL = {name: name for name in (*BASE_CORE, "jaw", *TWIST_NAMES)}
+CANONICAL = {name: name for name in (*BASE_CORE, "jaw", *ALL_TWIST_NAMES)}
 RIG_MAPS = {"vrm": CANONICAL}
 
 
@@ -388,10 +392,33 @@ def _source_nodes(data, world, rig_type):
     return rig_type, ids, pivots, redirects, sign
 
 
-def _install_skeleton(data, ids, pivots, parents, redirects, height):
+def _twist_roll(cfg, ids):
+    return {"source": ids[cfg["source"]], "rollAxis": cfg["rollAxis"], "weight": cfg["weight"]}
+
+
+def install_twist_constraints(nodes, ids, *, weighted_bones=None):
+    """Drive arms and weighted or previously constrained legs. Unknown weights include all legs."""
+    for cfg in ALL_TWIST_BONES:
+        name = cfg["name"]
+        if name in OPTIONAL_TWIST_NAMES:
+            if name not in ids:
+                continue
+            if (
+                weighted_bones is not None
+                and name not in weighted_bones
+                and "VRMC_node_constraint" not in nodes[ids[name]].get("extensions", {})
+            ):
+                continue
+        nodes[ids[name]].setdefault("extensions", {})["VRMC_node_constraint"] = {
+            "specVersion": "1.0",
+            "constraint": {"roll": _twist_roll(cfg, ids)},
+        }
+
+
+def _install_skeleton(data, ids, pivots, parents, redirects, height, weighted_optional_twists):
     nodes = data["nodes"]
     by_index = {i: name for name, i in ids.items()}
-    parent_names = {**PARENTS, "jaw": "head", **{t["name"]: t["parent"] for t in TWIST_BONES}}
+    parent_names = {**PARENTS, "jaw": "head", **{t["name"]: t["parent"] for t in ALL_TWIST_BONES}}
     for name, i in ids.items():
         if name in parent_names or name == "root":
             continue
@@ -452,13 +479,7 @@ def _install_skeleton(data, ids, pivots, parents, redirects, height):
     for scene in data.setdefault("scenes", [{"nodes": []}]):
         scene["nodes"] = [n for n in scene.get("nodes", []) if n not in managed]
         scene["nodes"].append(ids["root"])
-    for cfg in TWIST_BONES:
-        roll = {k: cfg[k] for k in ("rollAxis", "weight")}
-        roll["source"] = ids[cfg["source"]]
-        nodes[ids[cfg["name"]]].setdefault("extensions", {})["VRMC_node_constraint"] = {
-            "specVersion": "1.0",
-            "constraint": {"roll": roll},
-        }
+    install_twist_constraints(nodes, ids, weighted_bones=weighted_optional_twists)
 
 
 def _is_finite_number(value: object) -> bool:
@@ -467,6 +488,17 @@ def _is_finite_number(value: object) -> bool:
 
 def _is_node_index(value: object, node_count: int) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value < node_count
+
+
+def spring_joint_indices(data):
+    """Return procedural spring targets, excluding colliders and chain centers."""
+    springs = data.get("extensions", {}).get("VRMC_springBone", {}).get("springs", [])
+    return {
+        joint["node"]
+        for spring in springs
+        for joint in spring.get("joints", [])
+        if _is_node_index(joint.get("node"), len(data["nodes"]))
+    }
 
 
 def _validate_limit_payload(limit_obj: object, context: str) -> list[str]:
@@ -895,7 +927,7 @@ def _extensions(data, ids, meta, chains, colliders, prior_spring_limits=None):
         )
     used = data.setdefault("extensionsUsed", [])
     for name in ("VRMC_vrm", "VRMC_node_constraint", "VRMC_springBone"):
-        if name == "VRMC_node_constraint" and not any(t in ids for t in TWIST_NAMES):
+        if name == "VRMC_node_constraint" and not any(name in n.get("extensions", {}) for n in data["nodes"]):
             continue
         if name not in used and (name != "VRMC_springBone" or name in extensions):
             used.append(name)
@@ -945,10 +977,12 @@ def normalize_document(doc, *, rig_type="auto", meta=None, spring_chains=(), col
     parents, world = hierarchy(data["nodes"])
     products = [_skin_matrices(doc, skin, world) for skin in data["skins"]]
     original = []
+    weighted_nodes = set()
     for _, k, prim in _primitives(data):
         pos, j, w = _influences(doc, prim, len(products[k]))
         if np.max(np.abs(w.sum(axis=1) - 1)) > 1e-4:
             raise ValueError("Source skin weights must sum to one")
+        weighted_nodes.update(data["skins"][k]["joints"][i] for i in np.unique(j[w > 0]))
         original.append((k, prim, pos, j, w, _skin(pos, j, w, products[k])))
     points = np.concatenate([item[-1] for item in original])
     rig, ids, pivots, redirects, sign = _source_nodes(data, world, rig_type)
@@ -958,7 +992,8 @@ def normalize_document(doc, *, rig_type="auto", meta=None, spring_chains=(), col
     align = _translation(delta) @ np.diag([*basis, 1.0])
     pivots = {name: v * basis + delta if name != "root" else v for name, v in pivots.items()}
     prior_spring_limits = _extract_spring_bone_limits_by_node(data, redirects, ids)
-    _install_skeleton(data, ids, pivots, parents, redirects, height)
+    weighted_optional_twists = {name for name in OPTIONAL_TWIST_NAMES if ids.get(name) in weighted_nodes}
+    _install_skeleton(data, ids, pivots, parents, redirects, height, weighted_optional_twists)
     _extensions(data, ids, meta, spring_chains, colliders, prior_spring_limits=prior_spring_limits)
     palette = [*BASE_CORE, *TWIST_NAMES, *(n for n in ids if n not in BASE_CORE and n not in TWIST_NAMES)]
     by_index = {i: name for name, i in ids.items()} | redirects
@@ -973,8 +1008,9 @@ def normalize_document(doc, *, rig_type="auto", meta=None, spring_chains=(), col
             for i, product in zip(skin["joints"], products[k], strict=True)
             if i not in redirects
         }
-        for cfg in TWIST_BONES:
-            bind.setdefault(cfg["name"], bind.get(cfg["parent"], np.eye(4)))
+        for cfg in ALL_TWIST_BONES:
+            if cfg["name"] in ids:
+                bind.setdefault(cfg["name"], bind.get(cfg["parent"], np.eye(4)))
         targets = np.stack([bind.get(n, np.eye(4)) for n in palette])
         ibm = np.linalg.inv(baked[ordered]) @ align @ targets
         skin.update(skeleton=ids["root"], joints=ordered, inverseBindMatrices=doc.add(ibm, "MAT4"))
@@ -1022,7 +1058,7 @@ def _audit_springs(data, joint_set, errors):
     ext = data.get("extensions", {}).get("VRMC_springBone")
     if ext is None:
         return []
-    if ext.get("specVersion") != "1.0" or "VRMC_springBone" not in data["extensionsUsed"]:
+    if ext.get("specVersion") != "1.0" or "VRMC_springBone" not in data.get("extensionsUsed", []):
         errors.append("Invalid VRMC_springBone declaration")
     colliders = ext.get("colliders", [])
     groups = ext.get("colliderGroups", [])
@@ -1047,11 +1083,8 @@ def _audit_springs(data, joint_set, errors):
         if not joints or any(joint["node"] not in joint_set for joint in joints):
             errors.append("Invalid spring joints")
             continue
-        if any(
-            j["node"] in joint_set and data["nodes"][j["node"]]["name"] in (*BASE_CORE, *TWIST_NAMES)
-            for j in joints
-        ):
-            errors.append("Spring chain must not drive a core joint")
+        if any(data["nodes"][j["node"]]["name"] in (*BASE_CORE, *ALL_TWIST_NAMES) for j in joints):
+            errors.append("Spring chain must not drive a core joint or twist bone")
         if any(i < 0 or i >= len(groups) for i in chain.get("colliderGroups", [])):
             errors.append("Invalid spring collider group index")
         if any(
@@ -1153,7 +1186,7 @@ def _audit_khr_character(data, human, by_name, joint_set, errors, *, require_khr
     return True, len(valid_bones), khr_summary
 
 
-def _audit_rig(data, parents, world, errors, *, bust=False, require_khr_character=False):
+def _audit_rig(data, parents, world, errors, *, bust=False, require_khr_character=False, weighted_twists=()):
     """Audit a full VRM-Core avatar unless the baker explicitly requests the bust palette."""
     nodes = data["nodes"]
     joint_set = {i for skin in data["skins"] for i in skin["joints"]}
@@ -1218,30 +1251,49 @@ def _audit_rig(data, parents, world, errors, *, bust=False, require_khr_characte
                 errors.append(f"Invalid unskinned VRM node {name}")
             else:
                 expected[name] = ids[0]
-        if set(by_name) & (set(BASE_CORE + TWIST_NAMES) - required) or "jaw" in by_name:
+        if set(by_name) & (set(BASE_CORE + ALL_TWIST_NAMES) - required) or "jaw" in by_name:
             errors.append("Unexpected full-body skin joints on bust")
     if human != expected or (not bust and len(human) < len(CORE_54)):
         errors.append("VRMC_vrm.humanoid.humanBones does not match core palette")
     if not bust and "VRMC_node_constraint" not in used:
         errors.append("Missing VRMC_node_constraint declaration")
-    for cfg in TWIST_BONES:
+    constrained_twists = []
+    for cfg in ALL_TWIST_BONES:
         name = cfg["name"]
         i = by_name.get(name)
         if i is None:
+            if name in weighted_twists:
+                errors.append(f"Missing weighted twist joint: {name}")
             continue
-        ext = nodes[i].get("extensions", {}).get("VRMC_node_constraint", {})
-        roll = {"source": by_name.get(cfg["source"]), "rollAxis": "X", "weight": 0.5}
+        if cfg["parent"] not in by_name or parents.get(i) != by_name[cfg["parent"]]:
+            errors.append(f"Wrong parent for {name}, expected {cfg['parent']}")
+        extensions = nodes[i].get("extensions", {})
+        if "VRMC_node_constraint" not in extensions:
+            if name in TWIST_NAMES or name in weighted_twists:
+                errors.append(f"Missing VRMC_node_constraint for {name}")
+            continue
+        ext = extensions["VRMC_node_constraint"]
         if (
-            parents.get(i) != by_name.get(cfg["parent"])
+            not isinstance(ext, dict)
             or ext.get("specVersion") != "1.0"
-            or ext.get("constraint") != {"roll": roll}
+            or cfg["source"] not in by_name
+            or ext.get("constraint") != {"roll": _twist_roll(cfg, by_name)}
+            or not _is_node_index(ext["constraint"]["roll"]["source"], len(nodes))
         ):
             errors.append(f"Invalid roll constraint for {name}")
+        else:
+            constrained_twists.append(dict(cfg))
+    spring_joints = spring_joint_indices(data)
     for anim in data.get("animations", []):
-        for channel in anim["channels"]:
-            target = channel["target"].get("node")
-            if target is not None and nodes[target].get("name") in TWIST_NAMES:
-                errors.append("Twists must not be keyframed")
+        for channel in anim.get("channels", []):
+            target = channel.get("target", {}).get("node")
+            if not _is_node_index(target, len(nodes)):
+                continue
+            name = nodes[target].get("name", target)
+            if name in ALL_TWIST_NAMES:
+                errors.append(f"Twists must not be keyframed: {name}")
+            if target in spring_joints:
+                errors.append(f"Spring joints must not be keyframed: {name}")
     has_khr_ext = isinstance(data.get("extensions", {}).get("KHR_character"), dict)
     sockets = []
     for name, parent in SOCKET_PARENTS.items():
@@ -1265,7 +1317,7 @@ def _audit_rig(data, parents, world, errors, *, bust=False, require_khr_characte
         "restPose": "zero_roll_world_aligned_t_pose",
         "rootBone": "root",
         "humanoidBones": human,
-        "twistBones": [dict(t) for t in TWIST_BONES if t["name"] in by_name],
+        "twistBones": constrained_twists,
         "springBoneChains": springs,
         "sockets": sockets,
         "limits": LIMITS.copy(),
@@ -1280,7 +1332,7 @@ def _audit_rig(data, parents, world, errors, *, bust=False, require_khr_characte
         "rig": contract,
         "total_skin_joints": len(joint_set),
         "base_bones": len(set(BASE_CORE) & by_name.keys()),
-        "twist_bones": len(set(TWIST_NAMES) & by_name.keys()),
+        "twist_bones": len(constrained_twists),
         "zero_roll": not bad_rotations,
         "extensions": sorted(used),
         "sockets": sockets,
@@ -1295,7 +1347,6 @@ def audit_document(doc, *, require_khr_character=False):
     data = doc.data
     parents, world = hierarchy(data["nodes"])
     errors = []
-    audit = _audit_rig(data, parents, world, errors, require_khr_character=require_khr_character)
     matrices = [_skin_matrices(doc, skin, world) for skin in data["skins"]]
     max_influences, max_weight_error, count = 0, 0.0, 0
     xyz_min, xyz_max = np.full(3, np.inf), np.full(3, -np.inf)
@@ -1314,8 +1365,10 @@ def audit_document(doc, *, require_khr_character=False):
             errors.append("Only a single four-influence skin attribute set is allowed")
         for i, node in enumerate(data["skins"][k]["joints"]):
             bone = data["nodes"][node].get("name")
-            if bone in TWIST_NAMES:
-                twist_use[bone] += int(np.count_nonzero((j == i) & (w > 0)))
+            if bone in ALL_TWIST_NAMES:
+                vertices = np.count_nonzero(np.any((j == i) & (w > 0), axis=1))
+                if vertices:
+                    twist_use[bone] += int(vertices)
         xyz = _skin(pos, j, w, matrices[k])
         xyz_min = np.minimum(xyz_min, xyz.min(axis=0))
         xyz_max = np.maximum(xyz_max, xyz.max(axis=0))
@@ -1370,6 +1423,10 @@ def audit_document(doc, *, require_khr_character=False):
         errors.append("Dressed body exceeds mobile triangle budget")
     if body_morphs:
         errors.append("Dressed body contains morphs. Morph targets must be isolated on the Head mesh")
+    # Validate drivers once, after collecting positive influences across every skin.
+    audit = _audit_rig(
+        data, parents, world, errors, require_khr_character=require_khr_character, weighted_twists=twist_use
+    )
     audit["rig"]["heightM"] = height
     audit.update(
         ok=not errors,

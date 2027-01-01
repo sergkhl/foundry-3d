@@ -31,8 +31,8 @@ all downstream stages when changing an input.
 
 1. `extract` reads the quad loops, UVs, facial keys and hierarchy in Blender.
 2. `clips` builds a 64-joint bind, bakes seven actions and checks interpolated
-   sole contacts. The modular run has 120 Hz keys to preserve the original
-   running speed. The legacy player's 30 Hz run uses a longer cycle.
+   sole contacts. All three bases use 30 Hz walk keys and 60 Hz run keys.
+   The other five actions use 30 Hz keys.
 3. `cages` fits the body and face, weights the joint bends, sets region
    boundaries and extracts the scalp. `portrait.py` transports the neutral
    sculpt through every expression and refines the blink, smile and jaw.

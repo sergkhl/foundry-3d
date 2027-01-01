@@ -1,7 +1,7 @@
 import {
   Color, DepthTexture, FloatType, FrontSide, Matrix4, NoBlending, NodeMaterial, OrthographicCamera,
   RendererUtils, RenderTarget, Vector2, Vector3, WebGPUCoordinateSystem,
-  type Material, type Mesh, type Scene, type Skeleton, type SkinnedMesh, type Texture, type WebGPURenderer,
+  type Material, type Mesh, type Node, type Scene, type Skeleton, type SkinnedMesh, type Texture, type WebGPURenderer,
 } from 'three/webgpu';
 import { clipSpace, materialOpacity, texture, vec4 } from 'three/tsl';
 import { DEFAULT_HAIR_ALPHA_CUTOFF, type HairQualityTier } from './hairQuality.ts';
@@ -66,7 +66,8 @@ const SIZE = 512;
 const DEPTH_SCALE = 2 ** 20;
 type SourceMaterial = NodeMaterial & { map?: Texture; alphaMap?: Texture; isRealisticSkinMaterial?: boolean };
 interface Entry {
-  version: number;
+  skinPositionNode?: Node | null;
+  blockerVersion: number;
   map?: Texture;
   alphaMap?: Texture;
   skin?: NodeMaterial;
@@ -162,14 +163,36 @@ export function createRimDepthTransmissionPass(options: RimDepthTransmissionOpti
 
   function depthFor(mesh: Mesh, material: Material): NodeMaterial {
     const source = material as SourceMaterial;
+    const posNode = source.castShadowPositionNode ?? source.positionNode ?? null;
     let entry = materials.get(source);
-    if (!entry || entry.version !== source.version || entry.map !== source.map || entry.alphaMap !== source.alphaMap) {
-      if (entry) release(entry);
-      entry = { version: source.version, map: source.map, alphaMap: source.alphaMap, lastDraw: drawNumber };
+    if (!entry) {
+      entry = {
+        skinPositionNode: posNode,
+        blockerVersion: source.version,
+        map: source.map,
+        alphaMap: source.alphaMap,
+        lastDraw: drawNumber,
+      };
       materials.set(source, entry);
     }
     entry.lastDraw = drawNumber;
-    if (isSkin(mesh, source)) return entry.skin ??= entryMaterial(source, true);
+    if (isSkin(mesh, source)) {
+      // Skin depth entry depends only on positionNode; binding/clearing rimDepthMap
+      // bumps source.version for the beauty pass without changing the skin depth shader.
+      if (entry.skin && entry.skinPositionNode !== posNode) {
+        entry.skin.dispose();
+        entry.skin = undefined;
+      }
+      entry.skinPositionNode = posNode;
+      return entry.skin ??= entryMaterial(source, true);
+    }
+    if (entry.blocker && (entry.blockerVersion !== source.version || entry.map !== source.map || entry.alphaMap !== source.alphaMap)) {
+      entry.blocker.dispose();
+      entry.blocker = undefined;
+    }
+    entry.blockerVersion = source.version;
+    entry.map = source.map;
+    entry.alphaMap = source.alphaMap;
     const depth = entry.blocker ??= entryMaterial(source, false);
     // Both are live material uniforms. Changing opacity or a nonzero alpha
     // cutoff does not increment Three's material version.

@@ -184,27 +184,44 @@ describe('Skin normals, pores and expressions', () => {
     expect(shader(fallback, false).fragment).toContain('dpdx( v_positionView )');
   });
 
-  it('omits pore RNM and gradients in Standard while preserving crease and oral color nodes', () => {
+  it('gates pore RNM via uMicroPoreEnabled uniform in Standard with zero live shader recompiles or needsUpdate flips', () => {
     const microPoreMap = tile(), wrinkleMap = tile();
     const skin = new RealisticSkinMaterial({ normalMap: new Texture(), microPoreMap, wrinkleMap });
-    const color = skin.colorNode, normal = skin.normalNode;
+    const color = skin.colorNode, normal = skin.normalNode, ao = skin.aoNode, rough = skin.roughnessNode;
+    const versionBefore = skin.version;
+    const strengthBefore = skin.uMicroPoreStrength.value;
+
+    const compiled = shader(skin);
+    expect(compiled.binding('uMicroPoreEnabled')).toBe(skin.uMicroPoreEnabled);
+    expect(compiled.fragment).toContain('object.uMicroPoreEnabled');
+    expect(compiled.textureName(microPoreMap)).toBeDefined();
+    expect(compiled.textureName(wrinkleMap)).toBeDefined();
+    expect(compiled.fragment.match(/textureSampleGrad\(/g)).toHaveLength(1);
+    expect(compiled.fragment.match(/0\.014 \)/g)).toHaveLength(1);
+    expect(compiled.fragment).not.toMatch(/sqrt\( .*Roughness \* Roughness/);
+
     skin.setMicroPoreEnabled(false);
-    const version = skin.version;
-    const standard = shader(skin);
-    expect(standard.textureName(microPoreMap)).toBeUndefined();
-    expect(standard.textureName(wrinkleMap)).toBeDefined();
-    expect(standard.fragment).not.toMatch(/textureSampleGrad|uMicroPore/);
-    expect(standard.fragment.match(/0\.014 \)/g)).toHaveLength(1);
-    expect(standard.fragment).not.toMatch(/sqrt\( .*Roughness \* Roughness/);
+    expect(skin.microPoreEnabled).toBe(false);
+    expect(skin.uMicroPoreEnabled.value).toBe(0);
+    expect(skin.uMicroPoreStrength.value).toBe(strengthBefore);
+    expect(skin.version).toBe(versionBefore);
     expect(skin.colorNode).toBe(color);
-    expect(skin.normalNode).not.toBe(normal);
-    skin.setMicroPoreEnabled(false);
-    expect(skin.version).toBe(version);
-    expect(shader(skin.clone()).textureName(microPoreMap)).toBeUndefined();
+    expect(skin.normalNode).toBe(normal);
+    expect(skin.aoNode).toBe(ao);
+    expect(skin.roughnessNode).toBe(rough);
+
+    const clonedDisabled = skin.clone();
+    expect(clonedDisabled.microPoreEnabled).toBe(false);
+    expect(clonedDisabled.uMicroPoreEnabled.value).toBe(0);
+    clonedDisabled.dispose();
+
     skin.setMicroPoreEnabled(true);
+    expect(skin.microPoreEnabled).toBe(true);
+    expect(skin.uMicroPoreEnabled.value).toBe(1);
+    expect(skin.uMicroPoreStrength.value).toBe(strengthBefore);
+    expect(skin.version).toBe(versionBefore);
     expect(skin.normalNode).toBe(normal);
     expect(skin.colorNode).toBe(color);
-    expect(shader(skin).fragment.match(/textureSampleGrad\(/g)).toHaveLength(1);
   });
 
   it('rejects nonlinear, premultiplied, HDR, RGB and incorrectly sized detail maps', () => {

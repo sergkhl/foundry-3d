@@ -65,8 +65,17 @@ function prefix(label?: string): string {
  */
 export function assertNotUastcHdr(bytes: Uint8Array, label?: string): void {
   const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (buf.length < 80) return;
-  if (buf.subarray(0, 12).toString('hex') !== KTX2_MAGIC_HEX) return;
+  if (buf.length < 80) {
+    throw new Error(
+      `${prefix(label)}Invalid KTX2: buffer too short (${buf.length} bytes; expected at least 80 bytes).`,
+    );
+  }
+  const magicHex = buf.subarray(0, 12).toString('hex');
+  if (magicHex !== KTX2_MAGIC_HEX) {
+    throw new Error(
+      `${prefix(label)}Invalid KTX2 magic: ${magicHex} (expected ${KTX2_MAGIC_HEX}).`,
+    );
+  }
 
   const vkFormat = buf.readUInt32LE(12);
   if (vkFormat === VK_FORMAT_ASTC_4X4_SFLOAT_BLOCK_EXT) {
@@ -78,21 +87,24 @@ export function assertNotUastcHdr(bytes: Uint8Array, label?: string): void {
 
   const dfdOffset = buf.readUInt32LE(48);
   const dfdLength = buf.readUInt32LE(52);
-  if (dfdOffset + 16 <= buf.length && dfdLength >= 16) {
-    const colorModel = buf[dfdOffset + 12];
-    if (colorModel === DFD_MODEL_UASTC_HDR_4X4 || colorModel === DFD_MODEL_UASTC_HDR_6X6) {
+  if (dfdOffset < 80 || dfdLength < 16 || dfdOffset + dfdLength > buf.length) {
+    throw new Error(
+      `${prefix(label)}Invalid KTX2 DFD range: offset=${dfdOffset}, length=${dfdLength}, buffer=${buf.length}.`,
+    );
+  }
+  const colorModel = buf[dfdOffset + 12];
+  if (colorModel === DFD_MODEL_UASTC_HDR_4X4 || colorModel === DFD_MODEL_UASTC_HDR_6X6) {
+    throw new Error(
+      `${prefix(label)}Rejected UASTC_HDR KTX2 texture (DFD colorModel=${colorModel}). ` +
+      'Only ETC1S (163) and LDR UASTC (166) are allowed; UASTC_HDR explodes to RGBA16F (Three.js KTX2Loader.js:245).',
+    );
+  }
+  if (colorModel === DFD_MODEL_UASTC && dfdLength >= 44 && dfdOffset + 32 <= buf.length) {
+    const sampleDataType = buf[dfdOffset + 31] ?? 0;
+    if ((sampleDataType & KHR_DF_SAMPLE_DATATYPE_FLOAT) !== 0) {
       throw new Error(
-        `${prefix(label)}Rejected UASTC_HDR KTX2 texture (DFD colorModel=${colorModel}). ` +
-        'Only ETC1S (163) and LDR UASTC (166) are allowed; UASTC_HDR explodes to RGBA16F (Three.js KTX2Loader.js:245).',
+        `${prefix(label)}Rejected UASTC_HDR float-sample KTX2 texture (DFD colorModel=166, sampleDataType=0x${sampleDataType.toString(16)}).`,
       );
-    }
-    if (colorModel === DFD_MODEL_UASTC && dfdLength >= 44 && dfdOffset + 32 <= buf.length) {
-      const sampleDataType = buf[dfdOffset + 31] ?? 0;
-      if ((sampleDataType & KHR_DF_SAMPLE_DATATYPE_FLOAT) !== 0) {
-        throw new Error(
-          `${prefix(label)}Rejected UASTC_HDR float-sample KTX2 texture (DFD colorModel=166, sampleDataType=0x${sampleDataType.toString(16)}).`,
-        );
-      }
     }
   }
 }

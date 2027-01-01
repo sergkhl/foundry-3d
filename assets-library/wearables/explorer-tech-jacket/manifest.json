@@ -7,27 +7,6 @@
   "source": "Foundry 3D / Blender 5.3 / Data Transfer",
   "files": [
     {
-      "role": "jacket_glb",
-      "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_desktop.glb",
-      "sha256": "b4ed4b78998426bfc7d7e4e114ef30f54360fee6344516c91d861bb219f39c8f",
-      "sizeBytes": 1255128,
-      "tier": "desktop"
-    },
-    {
-      "role": "cage_bin",
-      "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_desktop.cage.bin",
-      "sha256": "7b9f0631f5b31bbf42d006a081e55e346607d516a4948c913e1c1b123694bf96",
-      "sizeBytes": 80720,
-      "tier": "desktop"
-    },
-    {
-      "role": "delete_json",
-      "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_desktop.delete.json",
-      "sha256": "a850976fa079c668d080bf4bc1fca8e338eb20fea6408f9a07703402d754e64f",
-      "sizeBytes": 40467,
-      "tier": "desktop"
-    },
-    {
       "role": "masculine_glb",
       "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_masculine_desktop.glb",
       "sha256": "348eef006f26ce7692e6727de9a6194afded102000bfb56352e564cd8b86f9d5",
@@ -75,27 +54,6 @@
       "sha256": "f230e3eb0eb83d1edc4d390a3e5cb6f7bc627519fef18e08b32cd6c4b1d7cc83",
       "sizeBytes": 50962,
       "tier": "desktop"
-    },
-    {
-      "role": "jacket_glb",
-      "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_mobile.glb",
-      "sha256": "93ec6094cc76a1a52f1faf097d3e3bdb0553af552fb767e63a26224403ba5b10",
-      "sizeBytes": 427796,
-      "tier": "mobile"
-    },
-    {
-      "role": "cage_bin",
-      "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_mobile.cage.bin",
-      "sha256": "29ea27962f17dfbb4a50024a0c9d45c65b8894fc9e451d059c360c8e1f03f228",
-      "sizeBytes": 30360,
-      "tier": "mobile"
-    },
-    {
-      "role": "delete_json",
-      "path": "wearables/explorer-tech-jacket/explorer_tech_jacket_mobile.delete.json",
-      "sha256": "194f03558f610403a26f82e3478f8d28dba222ceeacac2ddc7d3e9865c354da6",
-      "sizeBytes": 21935,
-      "tier": "mobile"
     },
     {
       "role": "masculine_glb",
@@ -150,7 +108,6 @@
   "metadata": {
     "slot": "outerwear",
     "fits": {
-      "hero_tripo_p2": "protagonist-human",
       "masculine": "protagonist-masculine",
       "feminine": "protagonist-feminine"
     },
@@ -189,22 +146,6 @@
     "cageRecordBytes": 20,
     "cageMesh": "Explorer_Tech_Jacket",
     "fitFiles": {
-      "protagonist-human": {
-        "desktop": {
-          "glb": "wearables/explorer-tech-jacket/explorer_tech_jacket_desktop.glb",
-          "cage": "wearables/explorer-tech-jacket/explorer_tech_jacket_desktop.cage.bin",
-          "deleteGroup": "wearables/explorer-tech-jacket/explorer_tech_jacket_desktop.delete.json",
-          "tintMask": "wearables/explorer-tech-jacket/explorer_tech_jacket_tint.ktx2",
-          "triangles": 6648
-        },
-        "mobile": {
-          "glb": "wearables/explorer-tech-jacket/explorer_tech_jacket_mobile.glb",
-          "cage": "wearables/explorer-tech-jacket/explorer_tech_jacket_mobile.cage.bin",
-          "deleteGroup": "wearables/explorer-tech-jacket/explorer_tech_jacket_mobile.delete.json",
-          "tintMask": "wearables/explorer-tech-jacket/explorer_tech_jacket_tint_mobile.ktx2",
-          "triangles": 2204
-        }
-      },
       "protagonist-masculine": {
         "desktop": {
           "glb": "wearables/explorer-tech-jacket/explorer_tech_jacket_masculine_desktop.glb",

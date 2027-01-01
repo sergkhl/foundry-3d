@@ -16,11 +16,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python/avatar_rig_
 
 import numpy as np
 from avatar_rig_kit._tooling import read_glb, read_primitive, require
+from avatar_rig_kit._weights import skin_vertices, unpack_weights
 from avatar_rig_kit.armpit_qa import _prepare_audit, build_standard_pose_transforms
 from avatar_rig_kit.cage_baker import CageProjector, read_cage_bin
 from avatar_rig_kit.hair_card_gen.binding import bind_hair
 from avatar_rig_kit.hair_card_gen.styles import STYLES
-from avatar_rig_kit.pis_weights import skin_vertices, unpack_weights
 from avatar_rig_kit.trait_basis import read_trait_basis
 from avatar_rig_kit.wearable_bvh_qa import SCULPT_CORNERS, check_bvh_intersections
 from cloak import CLOTH

@@ -23,9 +23,9 @@ import numpy as np
 
 from ._tooling import read_glb, read_primitive, require, run_blender_script, unit, write_json
 from ._wearable_geometry import bvh_type, dot, face_normals, mesh_pair, triangles, vertices
+from ._weights import Skeleton, skin_vertices, unpack_weights
 from .armpit_qa import load_npz_clip_transforms
 from .cage_baker import _closest_weights, _nearest_faces, bake_cage, compute_delete_group, write_cage_bin
-from .pis_weights import Skeleton, skin_vertices, unpack_weights
 from .wearable_bvh_qa import check_bvh_intersections, check_wearable_fit
 
 DEFAULT_MIN_CLEARANCE_M = 0.0025
