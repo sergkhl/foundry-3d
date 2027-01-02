@@ -13,7 +13,7 @@ uv run python -m avatar_rig_kit.sync_shared_assets --verify-only
 ```python
 from avatar_rig_kit import resolve_asset_file, verify_catalog
 
-hero = resolve_asset_file("protagonist-human", "runtime_glb", tier="desktop")
+hero = resolve_asset_file("protagonist-masculine", "runtime_glb", tier="desktop")
 report = verify_catalog(include_optional=True)
 assert report["ok"], report["issues"]
 ```
@@ -24,11 +24,11 @@ Pass `tier` whenever a role has multiple variants (`desktop`, `mobile`, `shared`
 
 | Directory | Contents |
 | --- | --- |
-| `bases/protagonist-human/` | Protagonist split-head VRM-Core rig, linear-luma tint masks, rest pose, face config, and locomotion clips. |
+| `bases/protagonist-masculine/` | Canonical masculine split-head VRM-Core rig, 19-trait F3DT basis, rest pose, face config, and locomotion clips. |
+| `bases/protagonist-feminine/` | Canonical feminine split-head VRM-Core rig, 19-trait F3DT basis, rest pose, face config, and locomotion clips. |
 | `bases/neko-scholar/` | Companion split-head VRM-Core rig and locomotion clips. |
-| `wearables/explorer-tech-jacket/` | Fitted jacket GLBs, `.cage.bin` barycentric transfer cages, delete groups, and linear-UASTC tint masks. |
-| `wearables/forehead-goggles/` | Rigid `Socket_Head` goggles with universal and per-hairstyle fits. |
-| `wearables/protagonist-hair/` | Four sculpted single-mesh hairstyles with KTX2 maps and `VRMC_springBone` physics. |
+| `bases/shared/` | Shared realistic head maps (`head_micro_pore.ktx2`, `head_wrinkle.ktx2`, `head_cosmetic_decal.ktx2`). |
+| `wearables/` | Unisex modular wardrobe (`explorer-boots`, `explorer-ceramic-suit`, `explorer-field-pants`, `explorer-helmet`, `explorer-survey-cloak`, `explorer-tech-jacket`, `explorer-tshirt`, `forehead-goggles`, `protagonist-hair`) with per-base `.cage.bin` transfer cages, `.delete.json` masks, and linear-UASTC tint masks. |
 | `tutors/` | Talking-head tutor bust manifests (`neko-scholar-bust`, `stylized-human-bust`, `realistic-female`). See [tutors/README.md](tutors/README.md). |
 
 ## Privacy Boundary

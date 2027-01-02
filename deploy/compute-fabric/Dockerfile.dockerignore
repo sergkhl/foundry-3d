@@ -1,5 +1,7 @@
 .git
+.local
 .venv
+scratch
 **/node_modules
 **/__pycache__
 **/*.pyc
@@ -7,11 +9,14 @@
 .pytest_cache
 .ruff_cache
 assets-library
+assets-sources
 models
 packages
 docs
 deploy
+scripts
 python/avatar_rig_kit
+python/avatar_portrait_gnm
 python/avatar_motion_rig
 python/avatar_mocap_py
 python/compute_fabric/tests

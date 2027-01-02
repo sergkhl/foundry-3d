@@ -104,6 +104,22 @@ describe('vramGate (Three.js r188 renderer.info.resources + GPUTimer)', () => {
     })).toThrow('Asset GPU VRAM');
   });
 
+  it('keeps named planar reflections in total VRAM and charges static reflection maps as assets', () => {
+    const size = 979 * 612 * 8;
+    const resources = [
+      { type: 'textures', name: 'Reflection / Mirror 1', size },
+      { type: 'textures', name: 'Reflection / Floor', size },
+      { type: 'textures', name: 'Reflection map', size },
+      { type: 'textures', name: '', size },
+      { type: 'attributes', name: 'Reflection / Floor', size },
+    ];
+    const snapshot = collectLiveVramSnapshot({ resources });
+    expect(snapshot.totalBytes).toBe(5 * size);
+    expect(snapshot.assetBytes).toBe(3 * size);
+    expect(snapshot.resourceCount).toBe(resources.length);
+    expect(() => assertLiveVramBudget(snapshot, { maxTotalMB: 20, maxAssetMB: 16 })).toThrow('Total GPU VRAM');
+  });
+
   it('uses the live r188 framebuffer on cold Standard frames and charges unknown textures', () => {
     const pixels = 720 * 900;
     const renderTarget = { isPostProcessingRenderTarget: true, width: 720, height: 900 };

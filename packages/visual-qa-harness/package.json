@@ -3,6 +3,12 @@
   "version": "0.1.0",
   "license": "MIT",
   "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE*"
+  ],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
@@ -12,6 +18,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./vram-gate": {
+      "types": "./dist/vramGate.d.ts",
+      "default": "./dist/vramGate.js"
     }
   },
   "scripts": {

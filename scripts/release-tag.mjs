@@ -135,16 +135,16 @@ function main() {
     }
     if (runChecks) {
       runCommand('pnpm', ['contracts:check']);
-      runCommand('pnpm', ['-r', 'run', 'typecheck']);
-      runCommand('pnpm', ['-r', 'run', 'test']);
       runCommand('pnpm', ['-r', 'run', 'build']);
       verifyBuiltDistDirs();
+      runCommand('pnpm', ['-r', 'run', 'typecheck']);
+      runCommand('pnpm', ['-r', 'run', 'test']);
     } else {
       console.log('[dry-run] Planned verification & build steps:');
       console.log('  1. pnpm contracts:check');
-      console.log('  2. pnpm -r run typecheck');
-      console.log('  3. pnpm -r run test');
-      console.log('  4. pnpm -r run build');
+      console.log('  2. pnpm -r run build');
+      console.log('  3. pnpm -r run typecheck');
+      console.log('  4. pnpm -r run test');
     }
     console.log('[dry-run] Planned detached tag-only release commit steps:');
     console.log(`  5. git checkout --detach ${mainSha}`);
@@ -164,13 +164,13 @@ function main() {
   }
 
   runCommand('pnpm', ['contracts:check']);
-  runCommand('pnpm', ['-r', 'run', 'typecheck']);
-  runCommand('pnpm', ['-r', 'run', 'test']);
   for (const relDir of DIST_PACKAGES) {
     rmSync(resolve(REPO_ROOT, relDir), { recursive: true, force: true });
   }
   runCommand('pnpm', ['-r', 'run', 'build']);
   verifyBuiltDistDirs();
+  runCommand('pnpm', ['-r', 'run', 'typecheck']);
+  runCommand('pnpm', ['-r', 'run', 'test']);
 
   let detached = false;
   try {

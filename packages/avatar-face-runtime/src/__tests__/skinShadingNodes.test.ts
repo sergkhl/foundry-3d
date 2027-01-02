@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
@@ -22,6 +22,57 @@ import {
 } from '../index.ts';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
+const ASSETS_ROOT = process.env.FOUNDRY_ASSETS_DIR
+  ? resolve(process.env.FOUNDRY_ASSETS_DIR)
+  : resolve(REPO_ROOT, 'assets-library');
+const REAL_COSMETIC_DECAL_PATH = resolve(ASSETS_ROOT, 'bases/shared/head_cosmetic_decal.ktx2');
+
+function buildSyntheticZstdKtx2(size: number, levelCount: number): Uint8Array {
+  const magic = [0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a];
+  const dfdOffset = 80 + levelCount * 24;
+  const dfdLength = 44;
+  const kvdOffset = dfdOffset + dfdLength;
+  const kvdLength = 16;
+  const payloads = Array.from({ length: levelCount }, (_, lv) => {
+    const dim = Math.max(1, size >> lv);
+    const blocks = Math.ceil(dim / 4) * Math.ceil(dim / 4);
+    const bytes = new Uint8Array(8 + lv);
+    new DataView(bytes.buffer).setUint32(0, 0xfd2fb528, true);
+    bytes[4] = lv & 0xff;
+    return { lv, bytes, uncompressedByteLength: blocks * 16 };
+  });
+  let cursor = kvdOffset + kvdLength;
+  const offsets = new Array<number>(levelCount);
+  for (let lv = levelCount - 1; lv >= 0; lv--) {
+    offsets[lv] = cursor;
+    cursor += payloads[lv]!.bytes.byteLength;
+  }
+  const buf = new Uint8Array(cursor);
+  buf.set(magic, 0);
+  const view = new DataView(buf.buffer);
+  view.setUint32(20, size, true);
+  view.setUint32(24, size, true);
+  view.setUint32(28, 0, true);
+  view.setUint32(32, 0, true);
+  view.setUint32(36, 1, true);
+  view.setUint32(40, levelCount, true);
+  view.setUint32(44, 2, true); // Zstd supercompression
+  view.setUint32(48, dfdOffset, true);
+  view.setUint32(52, dfdLength, true);
+  view.setUint32(56, kvdOffset, true);
+  view.setUint32(60, kvdLength, true);
+  view.setBigUint64(64, 0n, true);
+  view.setBigUint64(72, 0n, true);
+  for (let lv = 0; lv < levelCount; lv++) {
+    const entry = 80 + lv * 24;
+    view.setBigUint64(entry, BigInt(offsets[lv]!), true);
+    view.setBigUint64(entry + 8, BigInt(payloads[lv]!.bytes.byteLength), true);
+    view.setBigUint64(entry + 16, BigInt(payloads[lv]!.uncompressedByteLength), true);
+    buf.set(payloads[lv]!.bytes, offsets[lv]!);
+  }
+  view.setUint32(dfdOffset, dfdLength, true);
+  return buf;
+}
 
 function linearRgbaTile(size = 128): DataTexture {
   const tex = new DataTexture(new Uint8Array(size * size * 4), size, size, RGBAFormat, UnsignedByteType);
@@ -461,9 +512,8 @@ describe('AvatarMaterial lean realistic head WGSL and live skinDetails controls'
   });
 
   it('enforces <= 256px / <= 88 KiB cosmetic decal VRAM cap cleanly at load time without mutating shared textures in AvatarMaterial', () => {
-    // 1. Pre-transcode KTX2 mip-0 stripper drops the real 512px head_cosmetic_decal.ktx2 to 256px (<= 88 KiB 8bpp).
-    const realPath = resolve(REPO_ROOT, 'assets-library/bases/shared/head_cosmetic_decal.ktx2');
-    const raw = new Uint8Array(readFileSync(realPath));
+    // 1. Pre-transcode KTX2 mip-0 stripper drops a 512px 10-mip Zstd KTX2 decal to 256px (<= 88 KiB 8bpp).
+    const raw = buildSyntheticZstdKtx2(512, 10);
     const capped = capCosmeticDecalKtx2Bytes(raw);
     const view = new DataView(capped.buffer, capped.byteOffset, capped.byteLength);
     expect(view.getUint32(20, true)).toBe(COSMETIC_DECAL_MAX_SIZE);
@@ -526,4 +576,21 @@ describe('AvatarMaterial lean realistic head WGSL and live skinDetails controls'
     expect(raw512.image).toMatchObject({ width: 256, height: 256 });
     expect((raw512.image.data as Uint8Array).byteLength).toBe(256 * 256 * 4);
   });
+
+  it.skipIf(!existsSync(REAL_COSMETIC_DECAL_PATH))(
+    'caps the real local head_cosmetic_decal.ktx2 payload to <= 256px / <= 88 KiB when present',
+    () => {
+      const raw = new Uint8Array(readFileSync(REAL_COSMETIC_DECAL_PATH));
+      const capped = capCosmeticDecalKtx2Bytes(raw);
+      const view = new DataView(capped.buffer, capped.byteOffset, capped.byteLength);
+      expect(view.getUint32(20, true)).toBe(COSMETIC_DECAL_MAX_SIZE);
+      expect(view.getUint32(24, true)).toBe(COSMETIC_DECAL_MAX_SIZE);
+      expect(view.getUint32(40, true)).toBe(9);
+      for (let lv = 0; lv < 9; lv++) {
+        const offset = Number(view.getBigUint64(80 + lv * 24, true));
+        expect(view.getUint32(offset, true)).toBe(0xfd2fb528);
+      }
+      expect(capCosmeticDecalKtx2Bytes(capped)).toBe(capped);
+    },
+  );
 });

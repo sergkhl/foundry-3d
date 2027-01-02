@@ -8,6 +8,7 @@
   "scripts": {
     "typecheck": "pnpm -r --if-present run typecheck",
     "test": "pnpm -r --if-present run test",
+    "test:perf": "FOUNDRY_STRICT_PERF=1 pnpm --filter @foundry-3d/avatar-face-runtime exec vitest run src/__tests__/cpuPerfBudgets.test.ts",
     "build": "pnpm -r --if-present run build",
     "contracts:check": "node contracts/check-contracts.mjs"
   },

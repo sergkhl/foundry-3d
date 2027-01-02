@@ -949,6 +949,16 @@ def verify_glb(path, portrait):
 
 def _sources(portrait, root, *, hair_asset=None, hair_role=None):
     _require(not portrait.base.endswith("-v1"), f"Legacy -v1 base asset ID is forbidden: {portrait.base}")
+    hair_override = (os.environ.get("FOUNDRY_BUST_HAIR_GLB") or "").strip() if not portrait.cat else ""
+    selected_asset = None
+    if not portrait.cat and not hair_override:
+        selected_asset = (
+            hair_asset or (os.environ.get("FOUNDRY_BUST_HAIR_ASSET") or "").strip() or DEFAULT_HAIR_ASSET
+        )
+        _require(
+            not selected_asset.endswith("-v1"),
+            f"Legacy -v1 hair asset ID is forbidden: {selected_asset}",
+        )
 
     def fetch(name, role, tier="desktop"):
         return asset_library.resolve_asset_file(name, role, assets_dir=root, tier=tier)
@@ -979,17 +989,9 @@ def _sources(portrait, root, *, hair_asset=None, hair_role=None):
             raw_path = fetch_optional(portrait.base, "vrm_core_glb", tier="desktop")
             if raw_path is not None:
                 paths["raw"] = raw_path
-        hair_override = (os.environ.get("FOUNDRY_BUST_HAIR_GLB") or "").strip()
         if hair_override:
             paths["hair"] = Path(hair_override).expanduser().resolve()
         else:
-            selected_asset = (
-                hair_asset or (os.environ.get("FOUNDRY_BUST_HAIR_ASSET") or "").strip() or DEFAULT_HAIR_ASSET
-            )
-            _require(
-                not selected_asset.endswith("-v1"),
-                f"Legacy -v1 hair asset ID is forbidden: {selected_asset}",
-            )
             selected_role = (
                 hair_role or (os.environ.get("FOUNDRY_BUST_HAIR_ROLE") or "").strip() or DEFAULT_HAIR_ROLE
             )

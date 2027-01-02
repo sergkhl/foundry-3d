@@ -250,15 +250,14 @@ importers:
         version: 5.1.2(@types/node@22.20.8)(vite@7.3.8(@types/node@22.20.8))
 
   packages/webgpu-kit:
-    dependencies:
-      three:
-        specifier: 0.188.0
-        version: 0.188.0
     devDependencies:
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.8
       '@types/three':
+        specifier: 0.188.0
+        version: 0.188.0
+      three:
         specifier: 0.188.0
         version: 0.188.0
       typescript:

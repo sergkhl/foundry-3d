@@ -564,6 +564,54 @@ def test_locomotion_and_missing_vrm_fail_even_with_an_ok_pack_flag(delivery, mon
 def test_wave2_sources_and_body_hair_support(tmp_path):
     # Wave 2 catalog omits legacy rig_blend, split_blend, and vrm_core_glb.
     # Verify _sources resolves desktop runtime + Wave 2 hair cleanly and rejects -v1 IDs.
+    import hashlib
+    import json
+
+    synth_root = tmp_path / "assets-library"
+    hero_rel = "bases/protagonist-masculine/protagonist_masculine_desktop.glb"
+    hair_rel = "wearables/protagonist-hair/hair_swept_part_desktop.glb"
+    for rel, payload in ((hero_rel, b"glTF-synth-hero"), (hair_rel, b"glTF-synth-hair")):
+        dst = synth_root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(payload)
+
+    def _entry(rel, payload, role):
+        return {
+            "role": role,
+            "tier": "desktop",
+            "path": rel,
+            "sizeBytes": len(payload),
+            "sha256": hashlib.sha256(payload).hexdigest(),
+        }
+
+    synth_catalog = {
+        "schemaVersion": "1.0.0",
+        "updatedAt": "2027-01-02T00:00:00Z",
+        "assets": {
+            baker.HUMAN.base: {
+                "id": baker.HUMAN.base,
+                "category": "base",
+                "version": "1.0.0",
+                "license": "CC-BY-4.0",
+                "description": "Synthetic base fixture",
+                "files": [_entry(hero_rel, b"glTF-synth-hero", "runtime_glb")],
+            },
+            baker.DEFAULT_HAIR_ASSET: {
+                "id": baker.DEFAULT_HAIR_ASSET,
+                "category": "wearable",
+                "version": "1.0.0",
+                "license": "CC-BY-4.0",
+                "description": "Synthetic hair fixture",
+                "files": [_entry(hair_rel, b"glTF-synth-hair", baker.DEFAULT_HAIR_ROLE)],
+            },
+        },
+    }
+    (synth_root / "catalog.json").write_text(json.dumps(synth_catalog), encoding="utf-8")
+    synth_paths = baker._sources(baker.HUMAN, synth_root)
+    assert synth_paths["desktop"] == (synth_root / hero_rel).resolve()
+    assert synth_paths["hair"] == (synth_root / hair_rel).resolve()
+    assert "labels" not in synth_paths and "raw" not in synth_paths
+
     lib = ROOT / "assets-library"
     hero_glb = lib / "bases/protagonist-masculine/protagonist_masculine_desktop.glb"
     hair_glb = lib / "wearables/protagonist-hair/hair_swept_part_desktop.glb"

@@ -232,7 +232,8 @@ function assetUsage(
       || name === 'Sharpen / Output' || name === 'Sharpen / Input') colorPixels = Math.max(colorPixels, entry.size / 8);
     if (name === 'Shadow / Depth' || name === 'Pass / Depth' || name === 'output' || name === 'velocity'
       || name === 'RimEntryDepth' || name === 'RimDepth' || name.startsWith('RimDepth / ') || name === 'EyeReflection_Equirect'
-      || name.startsWith('PMREM') || name.startsWith('TRAA / ') || name.startsWith('Sharpen / ')) {
+      || name.startsWith('Reflection / ') || name.startsWith('PMREM')
+      || name.startsWith('TRAA / ') || name.startsWith('Sharpen / ')) {
       targetBytes += entry.size;
     }
   }

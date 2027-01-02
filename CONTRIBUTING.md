@@ -14,7 +14,7 @@ Contributions are welcome via issues and pull requests.
 pnpm install
 uv sync --all-packages
 pnpm contracts:check
-pnpm -r run typecheck && pnpm -r run test && pnpm -r run build
+pnpm -r run build && pnpm -r run typecheck && pnpm -r run test
 uv run ruff check python && uv run pytest python -q
 ```
 

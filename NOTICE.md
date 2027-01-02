@@ -11,8 +11,11 @@ licenses as listed in `pnpm-lock.yaml` and `uv.lock`.
   MIT License, Copyright (c) 2026 VibeGameEngine. See
   `packages/avatar-face-runtime/LICENSE.mesh-2-hair` and
   `python/avatar_rig_kit/avatar_rig_kit/hair_card_gen/NOTICE`.
+- **openClothSim** (`packages/avatar-face-runtime/src/cloth/openClothSim.ts`):
+  Apache-2.0 License architectural inspiration and attribution (`ig-shadow-walker/openClothSim`).
+  See `packages/avatar-face-runtime/LICENSE.openClothSim`.
 - **Google GNM** (`python/avatar_mocap_py/avatar_mocap_py/gnm_provider.py`,
-  `python/avatar_rig_kit/avatar_rig_kit/gnm_head_bust_baker.py`):
+  `python/avatar_portrait_gnm/avatar_portrait_gnm/gnm_head_bust_baker.py`):
   Apache-2.0 License. Checkpoints and weights are not bundled in this repository;
   users download upstream model files separately under their upstream terms.
 - **Blender Python API (`bpy`) & Procedural Hair Nodes:**
