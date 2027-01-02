@@ -1,0 +1,468 @@
+import { Color, Matrix4, MeshStandardMaterial, Vector2, Vector3, Vector4, } from 'three/webgpu';
+import { D_GGX, F_Schlick, Fn, V_GGX_SmithCorrelated, ambientOcclusion, cameraViewMatrix, diffuseContribution, dot, float, ivec2, materialNormal, mix, normalMap, normalView, normalViewGeometry, normalWorld, overrideNode, positionViewDirection, positionWorld, roughness, smoothstep, specularColorBlended, specularF90, texture, textureLoad, textureSize, uniform, uv, vec2, vec3, vec4, } from 'three/tsl';
+import { StudioLightingModel, StudioStandardNodeMaterial, assertTextureFormat } from './avatarMaterialNodes.js';
+import { computeSkinCurvature, createPreIntegratedSkinLutTexture, getSharedPreIntegratedSkinLutTexture, sampleMicroPoreDetail, samplePreIntegratedSkinLut, sampleWrinkleDetail, } from './skinShadingNodes.js';
+export { createPreIntegratedSkinLutTexture, getSharedPreIntegratedSkinLutTexture };
+function validateMaps(options) {
+    // KTX2Loader exposes the transcoded GPU format. Reject HDR transcodes as
+    // well as non-linear or premultiplied data in the independent mask channels.
+    for (const role of ['map', 'normalMap', 'ormSssMap', 'skinLutMap', 'microPoreMap', 'microPoreMaskMap', 'wrinkleMap']) {
+        const tex = options[role];
+        if (!tex)
+            continue;
+        assertTextureFormat(tex, role, {
+            ldr: true,
+            linear: role !== 'map',
+            unpremultiplied: role !== 'map',
+            rgba: role === 'ormSssMap' || role === 'microPoreMap' || role === 'wrinkleMap',
+        });
+        if ((role === 'microPoreMap' || role === 'wrinkleMap') && tex.image) {
+            const { width, height } = tex.image;
+            if (width !== height || (width !== 128 && !(role === 'microPoreMap' && width === 256))) {
+                throw new Error(role + ' requires a 128x128' + (role === 'microPoreMap' ? ' or 256x256' : '') + ' tile');
+            }
+        }
+    }
+}
+const FULL_LIP_GLOSS = 0.42;
+// Use Three's distribution and correlated Smith visibility for both lobes,
+// sharing the same safely normalized half vector and dielectric Fresnel.
+function ggx(alpha, dotNH, dotNL, dotNV) {
+    // The BSDF functions are declared as untyped OperatorNode results.
+    const distribution = D_GGX({ alpha, dotNH });
+    const visibility = V_GGX_SmithCorrelated({ alpha, dotNL, dotNV });
+    return distribution.mul(visibility);
+}
+function dimensions(map) {
+    // TextureSizeNode returns uvec2 for 2D textures, untyped in @types/three.
+    return vec2(textureSize(map));
+}
+function lipMask(packed) {
+    // High oil can also mean an eyelid. Require low roughness or a wet margin.
+    const glossy = smoothstep(0.29, 0.33, packed.g).oneMinus();
+    return smoothstep(0.68, 0.88, packed.a).mul(glossy.max(smoothstep(0.83, 0.97, packed.a)));
+}
+function detailNodes(skin, packed, lips) {
+    const scale = uniform(skin.normalScale).mul(skin.uPoreNormalStrength.max(0));
+    const baseMap = skin.normalMap && texture(skin.normalMap, uv());
+    let ao = mix(float(1), packed.r, skin.uCavityStrength.clamp());
+    let surfaceRoughness = packed.g.mul(uniform(skin.roughness).onObjectUpdate(() => skin.roughness));
+    // The ORM already bakes in gloss. Lift its roughness floor on bare lips
+    // without smoothing away the normal map's creases or wetting drier legacy maps.
+    const lipRoughness = mix(surfaceRoughness.max(0.50), surfaceRoughness.min(0.28), skin.lipGlossScale);
+    surfaceRoughness = mix(surfaceRoughness, lipRoughness, lips);
+    if (!skin.microPoreMap && !skin.wrinkleMap) {
+        return { ao, surfaceRoughness, normal: baseMap ? normalMap(baseMap, scale) : materialNormal };
+    }
+    const base = baseMap ? baseMap.rgb.mul(2).sub(1) : vec3(0, 0, 1);
+    let tangent = vec3(base.xy.mul(scale), base.z.max(1e-4)).normalize();
+    let creaseShade;
+    if (skin.wrinkleMap) {
+        const wrinkle = sampleWrinkleDetail({
+            wrinkleMap: skin.wrinkleMap,
+            weights: skin.uWrinkleWeights,
+            strength: skin.uWrinkleStrength,
+            baseTangent: tangent,
+            asymmetry: skin.uWrinkleAsymmetry,
+        });
+        tangent = wrinkle.tangent;
+        surfaceRoughness = surfaceRoughness.add(wrinkle.roughnessDelta);
+        ao = ao.mul(wrinkle.aoFactor);
+        creaseShade = wrinkle.creaseShade ?? undefined;
+    }
+    if (skin.microPoreMap) {
+        const eyelids = smoothstep(0.45, 0.72, packed.b).mul(smoothstep(0.24, 0.47, packed.a));
+        const zone = skin.microPoreMaskMap ? texture(skin.microPoreMaskMap, uv()).r
+            : smoothstep(0.2, 0.38, packed.g).mul(smoothstep(0.13, 0.46, packed.r))
+                .mul(lips.oneMinus()).mul(eyelids.oneMinus());
+        const pores = sampleMicroPoreDetail({
+            microPoreMap: skin.microPoreMap,
+            tiling: skin.uMicroPoreTiling,
+            strength: skin.uMicroPoreStrength.mul(skin.uMicroPoreEnabled.clamp()),
+            baseTangent: tangent,
+            zoneMask: zone,
+            cavityStrength: skin.uCavityStrength,
+        });
+        tangent = pores.tangent;
+        ao = ao.mul(pores.aoFactor);
+        surfaceRoughness = surfaceRoughness.add(pores.roughnessDelta);
+    }
+    return { ao, surfaceRoughness, creaseShade, normal: normalMap(tangent.mul(0.5).add(0.5)) };
+}
+function rimTransmission(skin, map, thickness) {
+    const m = skin.uRimLightViewProj;
+    const clip = m.mul(vec4(positionWorld, 1));
+    const w = clip.w.max(1e-6);
+    const ndc = clip.xyz.div(w);
+    // WebGPU has a top-left texture origin and a zero-to-one clip depth.
+    const coord = ndc.xy.mul(vec2(0.5, -0.5)).add(0.5);
+    const size = dimensions(map);
+    const pixel = ivec2(coord.clamp().mul(size).min(size.sub(1)));
+    const tagScale = map.value.userData.rimDepthBlockerScale;
+    const rawDepth = textureLoad(map.value, pixel).r;
+    // The kit always exposes a forward WebGPU projection, even when the
+    // renderer stores reversed depth. Resolve this choice at shader build time.
+    const entry = typeof tagScale === 'number'
+        ? Fn(({ renderer }) => renderer.reversedDepthBuffer ? rawDepth.oneMinus() : rawDepth)() : rawDepth;
+    let valid = clip.w.greaterThan(0).and(ndc.x.abs().max(ndc.y.abs()).lessThanEqual(1))
+        .and(ndc.z.greaterThanEqual(0)).and(ndc.z.lessThanEqual(1)).and(entry.lessThan(1));
+    // webgpu-kit reserves a fractional bit for non-skin hits. Raw depth
+    // textures from other cameras still work without this optional tag.
+    if (typeof tagScale === 'number')
+        valid = valid.and(rawDepth.mul(tagScale).fract().lessThan(0.25));
+    const near = skin.uRimDepthNearFar.x, far = skin.uRimDepthNearFar.y;
+    const range = far.sub(near);
+    const ray = skin.uRimLightPos.sub(positionWorld);
+    const ortho = skin.uRimIsOrthographic;
+    // For a perspective camera, clip.w is axial distance. Project the depth
+    // difference onto the actual ray, including off-axis foreshortening.
+    const entryZ = near.mul(far).div(far.sub(entry.mul(range)).max(1e-6));
+    const distance = ortho.select(ndc.z.sub(entry).mul(range), w.sub(entryZ).mul(ray.length().div(w)));
+    valid = valid.and(distance.greaterThan(0.0002)).and(distance.lessThanEqual(0.042));
+    const axis = vec4(0, 0, -1, 0).mul(m).xyz;
+    const lightView = ortho.select(axis, ray).transformDirection(cameraViewMatrix);
+    // Widen the exit lobe at grazing angles on the nasal alae. Front-lit
+    // surfaces still receive zero transmission.
+    const alignment = dot(lightView.negate(), positionViewDirection).clamp()
+        .mul(dot(lightView.negate(), normalViewGeometry).clamp().sqrt());
+    const transmission = skin.uRimSigmaRgb.max(0).mul(distance.clamp(0, 0.042)).negate().exp();
+    // Peak at 5-8 mm. Fade near the entry surface to avoid amplifying
+    // quantization, then roll off to zero before a ray can cross the skull.
+    const thin = smoothstep(0.0014, 0.004, distance).mul(smoothstep(0.008, 0.026, distance).oneMinus());
+    // Vermilion already contributes strong red pigment. Limit the added warmth
+    // there and keep thin ear/lid glow natural under warm studio rim lighting + AgX Medium-High.
+    const warmth = vec3(2.35, 0.64, 0.16).mul(thin).mul(skin.lipZone.mul(0.65).oneMinus());
+    const tint = vec3(1).add(warmth).mul(smoothstep(0.026, 0.042, distance).oneMinus());
+    const scattered = transmission.mul(tint).mul(skin.uRimLightColor).mul(diffuseContribution)
+        .mul(thickness).mul(alignment).mul(skin.uRimTransmissionStrength.clamp()).mul(1 / Math.PI);
+    return { lightView, color: valid.select(scattered, vec3(0)) };
+}
+function skinSurface(skin, packed) {
+    // Change in geometric normal per meter, independent of distance to camera.
+    // Pore detail belongs to the specular normal, not the curvature estimate.
+    const tint = skin.uSssTint.rgb.clamp();
+    const wrap = skin.uSssWrap.clamp();
+    const curvature = computeSkinCurvature(wrap);
+    const weight = packed.b.mul(skin.uSssStrength.clamp());
+    // Keep the original channels for lip detection and oral shading. As the
+    // coating dries, attenuate only lip oil and merge its lobe into the base.
+    const dryDown = skin.lipZone.mul(skin.lipGlossScale.oneMinus());
+    const oil = packed.a.mul(skin.uSecondarySpecStrength.clamp()).mul(mix(1, 0.2, dryDown));
+    const edge = smoothstep(0.32, 0.96, packed.r).oneMinus();
+    const innerLip = skin.lipZone.mul(edge);
+    const wet = skin.lipZone.mul(skin.uLipWetStrength.clamp()).mul(mix(0.35, 1, edge.max(packed.a)));
+    const coated = mix(skin.uSecondaryRoughness, skin.uLipWetRoughness, wet.mul(3).min(1));
+    const secondary = mix(coated, roughness, dryDown);
+    // The area-light broadening is already in squared-roughness space.
+    // Share the GGX slopes across all lights without sqrt then squaring again.
+    const dry = wet.oneMinus();
+    const broadAlpha = roughness.mul(roughness).add(dry.mul(0.010)).clamp(0.045 ** 2, 1);
+    const oilAlpha = secondary.mul(secondary).add(dry.mul(0.014)).clamp(0.045 ** 2, 1);
+    const nv = dot(normalView, positionViewDirection).clamp();
+    // Cavity AO in the indirect BRDF alone leaves a hard glint where the
+    // raking light catches the underside of the nostril. Filter both GGX lobes.
+    const cavity = smoothstep(0.95, 1, packed.r).oneMinus().mul(skin.uCavityStrength.clamp());
+    const specVisibility = smoothstep(0.48, 0.86, nv).oneMinus().mul(cavity).mul(0.76).oneMinus();
+    const velvet = skin.uPeachFuzzColor.rgb.mul(nv.oneMinus().pow2().pow2())
+        .mul(skin.uPeachFuzzStrength.clamp()).mul(ambientOcclusion).mul(skin.lipZone.oneMinus());
+    const rim = skin.rimDepthNode && rimTransmission(skin, skin.rimDepthNode, packed.b);
+    return { tint, wrap, curvature, weight, oil: mix(oil, float(1), wet), broadAlpha, oilAlpha, innerLip, nv, specVisibility, velvet, rim };
+}
+export class RealisticSkinLightingModel extends StudioLightingModel {
+    skin;
+    surface;
+    constructor(skin, packed) {
+        super();
+        this.skin = skin;
+        this.surface = skinSurface(skin, packed);
+    }
+    direct(input, _builder) {
+        const { skin, surface: s } = this;
+        const light = input.lightColor;
+        const l = input.lightDirection;
+        const v = positionViewDirection;
+        const half = l.add(v);
+        // L == -V at a directly backlit rim. WGSL evaluates both sides of select.
+        const h = half.div(dot(half, half).max(1e-12).sqrt());
+        const nl = dot(skin.diffuseNormal, l).clamp(-1, 1);
+        const dotNL = dot(normalView, l).clamp(), dotNH = dot(normalView, h).clamp();
+        const fresnel = F_Schlick({
+            f0: specularColorBlended, f90: specularF90, dotVH: dot(v, h).clamp(),
+        });
+        const lutRgb = samplePreIntegratedSkinLut(skin.skinLutMap, nl, s.curvature);
+        const cosine = mix(vec3(nl.clamp()), lutRgb, s.weight);
+        const backlit = dot(l.negate(), v).clamp();
+        let rim = nl.negate().clamp().mul(backlit.pow2().mul(backlit));
+        if (s.rim) {
+            // The measured rim replaces the matching light's approximate backscatter, and
+            // suppresses unoccluded analytic backscatter from high hair-rim kickers behind the groom.
+            const aligned = smoothstep(0.96, 0.999, dot(l, s.rim.lightView));
+            const highHairRim = smoothstep(0.20, 0.50, l.y).mul(smoothstep(-0.20, -0.50, l.z));
+            const suppress = aligned.max(highHairRim);
+            rim = rim.mul(suppress.mul(skin.uRimTransmissionStrength.greaterThan(0).select(1, 0)).oneMinus());
+        }
+        // Light through thin tissue crosses two dielectric boundaries. Using the
+        // reflection half-vector here would extinguish an exactly opposing light.
+        const back = s.tint.mul(rim).mul(s.weight).mul(skin.uSssBackScatter.clamp()).mul(0.96 * 0.96);
+        const diffuse = diffuseContribution.mul(cosine.mul(fresnel.oneMinus()).add(back));
+        const fuzz = s.velvet.mul(nl.add(s.wrap).div(s.wrap.add(1)).clamp());
+        const directDiffuse = input.reflectedLight.directDiffuse;
+        directDiffuse.addAssign(diffuse.add(fuzz).mul(light).mul(1 / Math.PI));
+        // Partition the reflected energy between the two microfacet populations, applying
+        // subtle sphere-area roughness broadening on dry/satin skin so directional studio
+        // lights read like a soft ~30 deg octabox while wet lip meniscus stays crisp.
+        // PhysicalLightingModel.start supplies the multi-scattering compensation.
+        const broad = ggx(s.broadAlpha, dotNH, dotNL, s.nv);
+        const oil = ggx(s.oilAlpha, dotNH, dotNL, s.nv);
+        const specular = fresnel.mul(mix(broad, oil, s.oil)).mul(this.multiScatteringCompensation);
+        const directSpecular = input.reflectedLight.directSpecular;
+        directSpecular.addAssign(specular.mul(light).mul(dotNL).mul(s.specVisibility));
+    }
+    indirect(builder) {
+        const { ambientOcclusion: ao, reflectedLight } = builder.context;
+        const { innerLip, rim } = this.surface;
+        const aperture = this.skin.uJawOpen.clamp();
+        // As the jaw opens more studio light reaches the occluded inner edge.
+        ao.addAssign(ao.oneMinus().mul(innerLip).mul(aperture.mul(0.32).add(0.18)));
+        super.indirect(builder);
+        // Scale oral bounce by received light so it vanishes in an unlit scene.
+        const bounce = reflectedLight.indirectDiffuse.add(reflectedLight.directDiffuse)
+            .mul(vec3(0.12, 0.043, 0.029)).mul(innerLip).mul(aperture);
+        reflectedLight.indirectDiffuse.addAssign(bounce);
+        if (rim)
+            reflectedLight.directDiffuse.addAssign(rim.color);
+    }
+}
+function unit(v) {
+    return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
+}
+/** Opaque skin. All supplied textures and the shared default LUT are borrowed. */
+export class RealisticSkinMaterial extends StudioStandardNodeMaterial {
+    isRealisticSkinMaterial = true;
+    uSssStrength = uniform(0.55).setName('uSssStrength');
+    uSssWrap = uniform(0.42).setName('uSssWrap');
+    uSssTint = uniform(new Color('#e85a3a')).setName('uSssTint');
+    uSssBackScatter = uniform(0.28).setName('uSssBackScatter');
+    uSecondarySpecStrength = uniform(0.24).setName('uSecondarySpecStrength');
+    uSecondaryRoughness = uniform(0.22).setName('uSecondaryRoughness');
+    uPeachFuzzStrength = uniform(0.16).setName('uPeachFuzzStrength');
+    uPeachFuzzColor = uniform(new Color('#f7e4d8')).setName('uPeachFuzzColor');
+    uCavityStrength = uniform(1).setName('uCavityStrength');
+    uPoreNormalStrength = uniform(1).setName('uPoreNormalStrength');
+    uDiffuseNormalBlend = uniform(0.35).setName('uDiffuseNormalBlend');
+    uMicroPoreEnabled = uniform(1).setName('uMicroPoreEnabled');
+    uMicroPoreTiling = uniform(18).setName('uMicroPoreTiling');
+    uMicroPoreStrength = uniform(0).setName('uMicroPoreStrength');
+    uWrinkleWeights = uniform(new Vector4(0, 0, 0, 0)).setName('uWrinkleWeights');
+    uWrinkleAsymmetry = uniform(new Vector4(0, 0, 0, 0)).setName('uWrinkleAsymmetry');
+    uWrinkleStrength = uniform(0.62).setName('uWrinkleStrength');
+    uLipWetStrength = uniform(FULL_LIP_GLOSS).setName('uLipWetStrength');
+    uLipWetRoughness = uniform(0.14).setName('uLipWetRoughness');
+    lipGlossScale = this.uLipWetStrength.div(FULL_LIP_GLOSS).clamp().toVar('lipGlossScale');
+    uJawOpen = uniform(0).setName('uJawOpen');
+    uRimLightViewProj = uniform(new Matrix4()).setName('uRimLightViewProj');
+    uRimLightPos = uniform(new Vector3()).setName('uRimLightPos');
+    uRimLightColor = uniform(new Vector3(1, 1, 1)).setName('uRimLightColor');
+    uRimDepthNearFar = uniform(new Vector2(0.01, 1)).setName('uRimDepthNearFar');
+    uRimIsOrthographic = uniform(true).setName('uRimIsOrthographic');
+    uRimTransmissionStrength = uniform(0).setName('uRimTransmissionStrength');
+    uRimSigmaRgb = uniform(new Vector3(18, 52, 88)).setName('uRimSigmaRgb');
+    ormSssMap;
+    skinLutMap;
+    microPoreMap;
+    microPoreMaskMap;
+    wrinkleMap;
+    wrinkleChannelOrder = 'portrait';
+    diffuseNormal = mix(normalViewGeometry, normalView, this.uDiffuseNormalBlend.clamp())
+        .normalize().toVar('skinDiffuseNormal');
+    lipZone;
+    rimDepthNode = null;
+    _rimStrength = 0.85;
+    _packed;
+    _detail;
+    _poresEnabled = true;
+    _cachedRimDepthNodes = new WeakMap();
+    constructor(options = {}) {
+        super();
+        validateMaps(options);
+        this.name = 'RealisticSkin';
+        this.map = options.map ?? null;
+        this.normalMap = options.normalMap ?? null;
+        this.ormSssMap = options.ormSssMap ?? null;
+        this.skinLutMap = options.skinLutMap ?? getSharedPreIntegratedSkinLutTexture();
+        this.microPoreMap = options.microPoreMap ?? null;
+        this.microPoreMaskMap = options.microPoreMaskMap ?? null;
+        this.wrinkleMap = options.wrinkleMap ?? null;
+        this.aoMap = this.roughnessMap = this.ormSssMap;
+        this.color.set(options.color ?? 0xffffff);
+        this.roughness = options.roughness ?? (this.ormSssMap ? 1 : 0.5);
+        this.metalness = options.metalness ?? 0;
+        if (options.normalScale)
+            this.normalScale.copy(options.normalScale);
+        this.uSssStrength.value = options.sssStrength ?? this.uSssStrength.value;
+        this.uSssWrap.value = options.sssWrap ?? this.uSssWrap.value;
+        if (options.sssTint !== undefined)
+            this.uSssTint.value.set(options.sssTint);
+        this.uSssBackScatter.value = options.sssBackScatter ?? this.uSssBackScatter.value;
+        this.uSecondarySpecStrength.value = options.secondarySpecStrength ?? this.uSecondarySpecStrength.value;
+        this.uSecondaryRoughness.value = options.secondaryRoughness ?? this.uSecondaryRoughness.value;
+        this.uPeachFuzzStrength.value = options.peachFuzzStrength ?? this.uPeachFuzzStrength.value;
+        if (options.peachFuzzColor !== undefined)
+            this.uPeachFuzzColor.value.set(options.peachFuzzColor);
+        this.uCavityStrength.value = options.cavityStrength ?? this.uCavityStrength.value;
+        this.uPoreNormalStrength.value = options.poreNormalStrength ?? this.uPoreNormalStrength.value;
+        this.uDiffuseNormalBlend.value = options.diffuseNormalBlend ?? this.uDiffuseNormalBlend.value;
+        this.uMicroPoreTiling.value = options.microPoreTiling ?? this.uMicroPoreTiling.value;
+        this.uMicroPoreStrength.value = this.microPoreMap ? options.microPoreStrength ?? 0.45 : 0;
+        this.uWrinkleStrength.value = options.wrinkleStrength ?? this.uWrinkleStrength.value;
+        if (options.wrinkleWeights)
+            this.setWrinkleWeights(...options.wrinkleWeights.toArray());
+        this.uLipWetStrength.value = options.lipWetStrength ?? this.uLipWetStrength.value;
+        this.uLipWetRoughness.value = options.lipWetRoughness ?? this.uLipWetRoughness.value;
+        this.setJawOpen(options.jawOpen ?? 0);
+        this._rimStrength = options.rimTransmissionStrength ?? this._rimStrength;
+        if (options.rimSigmaRgb)
+            this.uRimSigmaRgb.value.copy(options.rimSigmaRgb);
+        if (options.rimDepthMap) {
+            this.setRimDepthTransmission({
+                rimDepthMap: options.rimDepthMap,
+                rimLightViewProj: options.rimLightViewProj ?? this.uRimLightViewProj.value,
+                rimLightPos: options.rimLightPos ?? this.uRimLightPos.value,
+                rimLightColor: options.rimLightColor ?? this.uRimLightColor.value,
+                rimDepthNearFar: options.rimDepthNearFar ?? this.uRimDepthNearFar.value,
+                isOrthographic: options.isOrthographic,
+            });
+        }
+        this.setupSkinNodes();
+    }
+    setupSkinNodes() {
+        const packed = this._packed = this.ormSssMap ? texture(this.ormSssMap, uv()).clamp() : vec4(1, 1, 0.32, 0.3);
+        const albedo = uniform(this.color).rgb;
+        const projected = this.map && texture(this.map, uv()).rgb;
+        this.lipZone = lipMask(packed);
+        const base = projected ? albedo.mul(projected) : albedo;
+        const detail = this._detail = detailNodes(this, packed, this.lipZone);
+        const color = base.mul(mix(vec3(1), vec3(1.07, 1.01, 1.10), this.lipZone.mul(this.lipGlossScale)));
+        this.colorNode = detail.creaseShade ? color.mul(detail.creaseShade) : color;
+        this.applySkinDetail();
+        // EnvironmentNode uses normalWorld for PMREM irradiance and normalView
+        // for reflected radiance. This also smooths hemisphere and SH probe lighting.
+        this.contextNode = overrideNode(normalWorld, this.diffuseNormal.transformNormalByInverseViewMatrix(cameraViewMatrix));
+    }
+    applySkinDetail() {
+        this.normalNode = this._detail.normal;
+        this.aoNode = this._detail.ao;
+        this.roughnessNode = this._detail.surfaceRoughness.clamp();
+    }
+    get microPoreEnabled() {
+        return this._poresEnabled;
+    }
+    /**
+     * Gate the three correlated pore channels via `uMicroPoreEnabled` without rebuilding
+     * the shader graph (0 live pipeline recompiles, 0 `needsUpdate` flips).
+     */
+    setMicroPoreEnabled(enabled) {
+        const next = enabled ? 1 : 0;
+        if (this._poresEnabled === enabled && this.uMicroPoreEnabled.value === next)
+            return;
+        this._poresEnabled = enabled;
+        this.uMicroPoreEnabled.value = next;
+    }
+    copy(source) {
+        if (!(source instanceof RealisticSkinMaterial))
+            return super.copy(source);
+        // NodeMaterial.copy calls Texture.copy on existing textures (including
+        // the singleton) and aliases uniform nodes. Copy standard state and rewire.
+        MeshStandardMaterial.prototype.copy.call(this, source);
+        this.envNode = source.envNode;
+        Object.assign(this, {
+            ormSssMap: source.ormSssMap, skinLutMap: source.skinLutMap, microPoreMap: source.microPoreMap,
+            microPoreMaskMap: source.microPoreMaskMap, wrinkleMap: source.wrinkleMap,
+        });
+        for (const name of [
+            'uSssStrength', 'uSssWrap', 'uSssBackScatter', 'uSecondarySpecStrength', 'uSecondaryRoughness',
+            'uPeachFuzzStrength', 'uCavityStrength', 'uPoreNormalStrength', 'uDiffuseNormalBlend',
+            'uMicroPoreEnabled', 'uMicroPoreTiling',
+            'uMicroPoreStrength', 'uWrinkleStrength', 'uLipWetStrength', 'uLipWetRoughness', 'uJawOpen',
+            'uRimTransmissionStrength', 'uRimIsOrthographic',
+        ])
+            this[name].value = source[name].value;
+        this.uSssTint.value.copy(source.uSssTint.value);
+        this.uPeachFuzzColor.value.copy(source.uPeachFuzzColor.value);
+        this.uWrinkleWeights.value.copy(source.uWrinkleWeights.value);
+        this.uWrinkleAsymmetry.value.copy(source.uWrinkleAsymmetry.value);
+        this.uRimSigmaRgb.value.copy(source.uRimSigmaRgb.value);
+        this.uRimLightPos.value.copy(source.uRimLightPos.value);
+        this.uRimLightColor.value.copy(source.uRimLightColor.value);
+        this.uRimDepthNearFar.value.copy(source.uRimDepthNearFar.value);
+        this.uRimLightViewProj.value.copy(source.uRimLightViewProj.value);
+        this._rimStrength = source._rimStrength;
+        this._poresEnabled = source._poresEnabled;
+        if (source.rimDepthMap) {
+            const clonedNode = texture(source.rimDepthMap);
+            this._cachedRimDepthNodes.set(source.rimDepthMap, clonedNode);
+            this.rimDepthNode = clonedNode;
+        }
+        else {
+            this.rimDepthNode = null;
+        }
+        this.setupSkinNodes();
+        this.needsUpdate = true;
+        return this;
+    }
+    setWrinkleWeights(nasolabial, glabella, forehead, crowsFeet) {
+        this.uWrinkleAsymmetry.value.setScalar(0);
+        this.uWrinkleWeights.value.set(unit(nasolabial), unit(glabella), unit(forehead), unit(crowsFeet));
+    }
+    setJawOpen(v) {
+        this.uJawOpen.value = unit(v);
+    }
+    get rimDepthMap() {
+        return this.rimDepthNode?.value ?? null;
+    }
+    /** Call after updating the pass. Pose and color changes update uniforms in place. */
+    setRimDepthTransmission(config) {
+        const { rimDepthMap, rimDepthNearFar: range, rimLightColor: color } = config;
+        if (!(range.x >= 0 && range.y > range.x && Number.isFinite(range.y)) ||
+            (config.isOrthographic === false && range.x === 0)) {
+            throw new RangeError('Invalid rimDepthNearFar for the rim camera');
+        }
+        if (this.rimDepthMap !== rimDepthMap) {
+            // Reuse the same TextureNode per DepthTexture so re-attaching a parked rim pass
+            // produces an identical NodeMaterial program cache key (0 shader recompiles).
+            let cached = this._cachedRimDepthNodes.get(rimDepthMap);
+            if (!cached) {
+                cached = texture(rimDepthMap);
+                this._cachedRimDepthNodes.set(rimDepthMap, cached);
+            }
+            this.rimDepthNode = cached;
+            this.uRimTransmissionStrength.value = this._rimStrength;
+            this.needsUpdate = true;
+        }
+        this.uRimLightViewProj.value.copy(config.rimLightViewProj);
+        this.uRimLightPos.value.copy(config.rimLightPos);
+        if (color instanceof Color)
+            this.uRimLightColor.value.set(color.r, color.g, color.b);
+        else
+            this.uRimLightColor.value.copy(color);
+        this.uRimDepthNearFar.value.copy(range);
+        this.uRimIsOrthographic.value = config.isOrthographic ?? true;
+        if (config.rimSigmaRgb)
+            this.uRimSigmaRgb.value.copy(config.rimSigmaRgb);
+        if (config.rimTransmissionStrength !== undefined)
+            this.uRimTransmissionStrength.value = config.rimTransmissionStrength;
+    }
+    clearRimDepthTransmission() {
+        if (!this.rimDepthNode)
+            return;
+        this.rimDepthNode = null;
+        this.uRimTransmissionStrength.value = 0;
+        this.needsUpdate = true;
+    }
+    setupLightingModel() {
+        return new RealisticSkinLightingModel(this, this._packed);
+    }
+}
+export function createRealisticSkinMaterial(options = {}) {
+    return new RealisticSkinMaterial(options);
+}
